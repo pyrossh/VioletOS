@@ -1095,13 +1095,21 @@ class DAGRunner:
                     timings.append((name, dur, out))
                     if not ok:
                         failed = True
-                        print(f"\nFAIL [{name}] ({dur:.2f}s):\n{out}", flush=True)
+                        report_failure(name, dur, out)
                     else:
                         for child in dependents[name]:
                             deps_left[child].discard(name)
                             if not deps_left[child]:
                                 heapq.heappush(ready, (self.nodes[child][0], child))
         return not failed, timings
+
+
+def report_failure(name: str, seconds: float, out: str) -> None:
+    """Print a failed test. On GitHub Actions the run's page shows it as well, for who has no login to read the log."""
+    print(f"\nFAIL [{name}] ({seconds:.2f}s):\n{out}", flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        end = out.strip()[-1500:].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error title={name.replace(':', '%3A').replace(',', '%2C')}::{end or 'no output'}", flush=True)
 
 
 def add_rustc_test(
@@ -1897,7 +1905,7 @@ def main() -> None:
         timings.append((node_name, a_dur, a_out))
         if not a_ok:
             ok = False
-            print(f"\nFAIL [{node_name}] ({a_dur:.2f}s):\n{a_out}", flush=True)
+            report_failure(node_name, a_dur, a_out)
     wall = time.monotonic() - t0
     save_durations(dag.results)
     passed = sum(1 for _, (node_ok, _, _) in dag.results.items() if node_ok)
