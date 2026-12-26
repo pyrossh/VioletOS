@@ -129,6 +129,14 @@ def leave_to_home(press=lambda: tap(100, 113), timeout=10):
     n = home_shown()
     press()
     until("back on Home", lambda: home_shown() > n, timeout)
+def swipe_home():
+    """The system's swipe up from the foot, which leaves any app."""
+    # The Touch fixture delivers one report per guest poll. Queue the whole
+    # stroke so a host pause cannot turn the initial edge contact into a hold.
+    # The rise clears the distance threshold even if the release is slow.
+    x = 360
+    reports = [bytes([9, x >> 4, y >> 4, ((x & 15) << 4) | (y & 15), 1, 1]) for y in range(1588, 599, -80)]
+    _os.write(1, b"".join(reports) + bytes(6))
 HOME_SCROLL_LIMIT = int(_os.environ.get("HOME_SCROLL_LIMIT", "0"))
 _AT_REST = "home: tiles rest at "
 _PULL_ENDED = "home: pull "

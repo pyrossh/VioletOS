@@ -5,7 +5,7 @@ A small web server on the Mac stands in for two sites through the host relay
 typed.test. The test drives the app only through the touch screen and reads
 its output from the guest's screen and the Open Runtime's log:
 
-  1. Home opens Ladybird; the start page, parsed by Ladybird's HTML parser, draws.
+  1. Ladybird starts; the start page, parsed by Ladybird's HTML parser, draws.
   2. Tapping the start page's first link loads the "CERN" page over HTTP;
      its <style> sheet and table are applied (checked in the pixels).
   3. Tapping a relative link loads the second page from the right path.
@@ -194,7 +194,7 @@ def type_address(text):
 until("Open Runtime ready", lambda: "[open] ready" in everything(), 60)
 time.sleep(3)
 until("Home", lambda: "home: ready" in everything(), 60)
-open_icon("ladybird")
+open_app("ladybird")
 
 # 1. The start page (Faceplate native about:home).
 until("start page parsed", lambda: re.search(r"ladybird: loaded about:home status=200 elements=\d+ rules=\d+ links=\d+", everything()), 60)
@@ -258,8 +258,8 @@ if ONLINE:
 else:
     print("https: skipped (the Mac is offline)", file=sys.stderr)
 
-# 7. Home.
-leave_to_home()
+# 7. Home (the browser's own Home key opens its start page).
+leave_to_home(swipe_home)
 '''
 
 

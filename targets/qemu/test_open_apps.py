@@ -65,12 +65,6 @@ def tap(x, y):
     # guest polls, so a runner pause cannot turn the tap into a long press.
     os.write(1, contact(x, y) + bytes(6))
     time.sleep(.5)
-def swipe_home():
-    # The Touch fixture delivers one report per guest poll. Queue the whole
-    # stroke so a host pause cannot turn the initial edge contact into a hold.
-    # The rise clears the distance threshold even if the release is slow.
-    reports = [contact(360, y) for y in range(1588, 599, -80)]
-    os.write(1, b"".join(reports) + bytes(6))
 def back():
     tap(100, 113)
 def back_to_menu(what):
