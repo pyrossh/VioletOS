@@ -38,9 +38,10 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import faceplate_host  # noqa: E402
+from violet_toolchain import PINNED_RUST  # noqa: E402
 
 W, H, BAND = 720, 1600, 72
-RUST_TOOLCHAIN = Path("/Users/bigdaddy/.rustup/toolchains/1.98.1-aarch64-apple-darwin")
+RUST_TOOLCHAIN = ROOT / f"build/rust-aarch64/rustup/toolchains/{PINNED_RUST}-aarch64-apple-darwin"  # targets/qemu64/toolchain.py
 DEFAULT_TARGET_DIR = ROOT / "build/ladybird-cargo-host"
 DEFAULT_CARGO_HOME = ROOT / "build/cargo-home"
 

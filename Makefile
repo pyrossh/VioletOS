@@ -259,7 +259,7 @@ build/moto-debug: services/usb-diagnostics/host/moto_debug.c
 
 .PHONY: test-moto-radio
 MOTO_WIFI_STOCK ?= build/xt2163dl/S3RHS32.20-42-13-2-3-2/stock/wifi
-HOST_RUSTC ?= $(or $(shell command -v rustc),build/spike1/rustup/toolchains/1.91.1-aarch64-apple-darwin/bin/rustc)
+HOST_RUSTC ?= $(or $(shell command -v rustc),build/rust-aarch64/rustup/toolchains/1.100.0-aarch64-apple-darwin/bin/rustc)
 test-moto-radio: moto
 	HOST_RUSTC="$(HOST_RUSTC)" $(PYTHON) targets/moto-g-pure/test_supplicant.py
 	"$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_history.rs -o build/sel4/moto-aarch64/test-history

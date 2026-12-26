@@ -50,7 +50,7 @@ def _make_fake_toolchain(
     (data_base / "manifest.json").write_text(json.dumps({
         "schema_version": 1,
         "arch": "arm64",
-        "rust_version": "1.91.1",
+        "rust_version": "1.100.0",
         "llvm_version": "19.0.1",
         "python_version": "3.12",
         "musl_version": "1.2.5",
@@ -94,7 +94,7 @@ def _make_fake_toolchain(
         f'#!/bin/sh\n'
         f'root=$(cd "$(dirname "$0")/.." && pwd)\n'
         f'if [ "$1" = "--print" ] && [ "$2" = "sysroot" ]; then echo "$root"; exit 0; fi\n'
-        f'if [ "$1" = "-vV" ]; then echo "rustc 1.91.1"; echo "host: aarch64-apple-darwin"; exit 0; fi\n'
+        f'if [ "$1" = "-vV" ]; then echo "rustc 1.100.0"; echo "host: aarch64-apple-darwin"; exit 0; fi\n'
         f'exit 0\n'
     )
     py_body = (

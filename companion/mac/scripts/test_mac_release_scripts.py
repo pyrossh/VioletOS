@@ -727,7 +727,7 @@ class SignInsideOutAndPipelineTests(unittest.TestCase):
                 def run(self, name, cmd, **kwargs):
                     recorded.append((name, [str(c) for c in cmd]))
                     if name.startswith("smoke-"):
-                        return subprocess.CompletedProcess(cmd, 0, stdout=f"{Path(cmd[0]).name} 1.91.1\n", stderr="")
+                        return subprocess.CompletedProcess(cmd, 0, stdout=f"{Path(cmd[0]).name} 1.100.0\n", stderr="")
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             res = snm.sign_bundle_inside_out(

@@ -179,7 +179,7 @@ class BundleToolchainTests(unittest.TestCase):
         lock = bt.load_lockfile()
         self.assertEqual(lock["schema_version"], 1)
         self.assertEqual(lock["arch"], "arm64")
-        self.assertEqual(lock["versions"]["rust"]["version"], "1.91.1")
+        self.assertEqual(lock["versions"]["rust"]["version"], "1.100.0")
         self.assertEqual(lock["versions"]["llvm"]["version"], "19.0.1")
         self.assertEqual(lock["versions"]["musl"]["version"], "1.2.5")
 
@@ -196,6 +196,18 @@ class BundleToolchainTests(unittest.TestCase):
         self.assertEqual(bt._crate_cache_relpath("cc").as_posix(), "2/cc")
         self.assertEqual(bt._crate_cache_relpath("pin").as_posix(), "3/p/pin")
         self.assertEqual(bt._crate_cache_relpath("ring").as_posix(), "ri/ng/ring")
+
+    def test_rust_is_staged_with_the_llvm_library_it_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            rust, stage = Path(td) / "rust", Path(td) / "stage"
+            for name in ("bin/rustc", "bin/cargo", "lib/librustc_driver-1.dylib", "lib/libLLVM.dylib", "lib/librustc-stable_rt.asan.dylib"):
+                (rust / name).parent.mkdir(parents=True, exist_ok=True)
+                (rust / name).write_bytes(name.encode())
+            lock = bt.load_lockfile()
+            for target in lock["versions"]["rust"]["rust_targets"]:
+                (rust / "lib/rustlib" / target / "lib").mkdir(parents=True)
+            bt._stage_rust(rust, stage, lock)
+            self.assertEqual(sorted(p.name for p in (stage / "lib").glob("*.dylib")), ["libLLVM.dylib", "librustc_driver-1.dylib"])
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS toolchain and binaries")
     def test_macho_thinning_and_relocation(self) -> None:

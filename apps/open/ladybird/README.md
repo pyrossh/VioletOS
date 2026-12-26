@@ -34,17 +34,16 @@ In Ladybird, the parser calls into LibWeb's C++ DOM and AK's C++ string runtime.
 
 ## Building
 
-[`tools/fetch_ladybird.py`](../../../tools/fetch_ladybird.py) checks out only the needed paths of one pinned Ladybird commit into `build/ladybird` (about 11 MB). The crate is its own Cargo workspace because Ladybird needs Rust 1.98 (from its `rust-toolchain.toml`) while the other apps use 1.91.1:
+[`tools/fetch_ladybird.py`](../../../tools/fetch_ladybird.py) checks out only the needed paths of one pinned Ladybird commit into `build/ladybird` (about 11 MB). The crate is its own Cargo workspace, with Ladybird's dependencies in its own lock file. Ladybird asks for Rust 1.98 or later (its `rust-toolchain.toml`), so the Rust of the other apps builds it too:
 
 ```sh
-rustup toolchain install 1.98.0 --target aarch64-unknown-linux-musl
 make qemu-image
 ```
 
 [`tools/build_initfs.py`](../../../tools/build_initfs.py) fetches Ladybird and builds the browser into `/apps`. Without the toolchain it skips the browser, as it does for other optional toolchains.
 
-On the Mac, `cargo +1.98.0 test --manifest-path apps/open/ladybird/Cargo.toml` runs the unit tests, and a Mac build can render an HTML file the way the phone would: `ladybird --render page.html out.ppm [scroll] [sheet.css…]`.
+On the Mac, `cargo test --manifest-path apps/open/ladybird/Cargo.toml` runs the unit tests, and a Mac build can render an HTML file the way the phone would: `ladybird --render page.html out.ppm [scroll] [sheet.css…]`.
 
 ## Testing
 
-`make test-ladybird` boots QEMU, opens Ladybird from Home and drives it by touch against a local web server standing in for two sites: a link from the start page, a linked style sheet, a relative link, Back, a drag to scroll, and a URL typed on the keyboard, each checked in the Open Runtime's log and the guest's screen pixels. With the Mac online it also loads example.com over HTTPS and reports how a large Wikipedia article loads.
+`make test-ladybird` boots QEMU, starts Ladybird and drives it by touch against a local web server standing in for two sites: a link from the start page, a linked style sheet, a relative link, Back, a drag to scroll, and a URL typed on the keyboard, each checked in the Open Runtime's log and the guest's screen pixels. With the Mac online it also loads example.com over HTTPS and reports how a large Wikipedia article loads.

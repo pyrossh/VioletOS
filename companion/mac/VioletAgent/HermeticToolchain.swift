@@ -153,7 +153,7 @@ struct HermeticToolchainManifest: Equatable {
                                          tools: tools, paths: paths, sha256: sums)
     }
 
-    /// "Rust 1.91.1 + Clang 19 + musl 1.2.5"
+    /// "Rust 1.100.0 + Clang 19 + musl 1.2.5"
     var summary: String {
         let clangMajor = llvmVersion.split(separator: ".").first.map(String.init) ?? llvmVersion
         return "Rust \(rustVersion) + Clang \(clangMajor) + musl \(muslVersion)"
@@ -298,7 +298,7 @@ final class HermeticToolchain {
     var cargoExecutable: String? { executable("cargo") }
     var rustcExecutable: String? { executable("rustc") }
 
-    /// "Hermetic · Rust 1.91.1 + Clang 19 + musl 1.2.5", or the host fallback.
+    /// "Hermetic · Rust 1.100.0 + Clang 19 + musl 1.2.5", or the host fallback.
     var statusLine: String {
         guard let tc = discover() else { return "Host tools (no hermetic toolchain installed)" }
         return "Hermetic · \(tc.manifest.summary)"

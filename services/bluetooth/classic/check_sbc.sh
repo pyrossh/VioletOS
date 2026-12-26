@@ -6,7 +6,7 @@
 # any make target (it needs ffmpeg); run it after changing sbc.rs.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-RUSTC="${HOST_RUSTC:-$(command -v rustc || echo build/spike1/rustup/toolchains/1.91.1-aarch64-apple-darwin/bin/rustc)}"
+RUSTC="${HOST_RUSTC:-$(command -v rustc || echo build/rust-aarch64/rustup/toolchains/1.100.0-aarch64-apple-darwin/bin/rustc)}"
 out=build/tests/sbc
 mkdir -p "$out"
 "$RUSTC" --edition=2021 -O services/bluetooth/classic/tests/check_sbc.rs -o "$out/check_sbc"

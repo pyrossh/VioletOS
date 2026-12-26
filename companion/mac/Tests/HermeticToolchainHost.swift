@@ -69,7 +69,7 @@ enum HermeticToolchainHost {
     private static func manifestJSON(
         schemaVersion: Any = 1,
         arch: String = "arm64",
-        rustVersion: String = "1.91.1",
+        rustVersion: String = "1.100.0",
         llvmVersion: String = "19.0.1",
         pythonVersion: String = "3.12",
         muslVersion: String = "1.2.5",
@@ -94,7 +94,7 @@ enum HermeticToolchainHost {
         return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
     }
 
-    private static func populateToolchain(at root: URL, rustVersion: String = "1.91.1", includeAll: Bool = true) throws {
+    private static func populateToolchain(at root: URL, rustVersion: String = "1.100.0", includeAll: Bool = true) throws {
         let fm = FileManager.default
         let bin = root.appendingPathComponent("bin", isDirectory: true)
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -126,14 +126,14 @@ enum HermeticToolchainHost {
         let valid = try HermeticToolchainManifest.parse(try manifestJSON())
         try check(valid.schemaVersion == 1, "schemaVersion == 1")
         try check(valid.arch == "arm64", "arch == arm64")
-        try check(valid.rustVersion == "1.91.1", "rustVersion parsed")
-        try check(valid.summary == "Rust 1.91.1 + Clang 19 + musl 1.2.5", "summary matches expected format")
+        try check(valid.rustVersion == "1.100.0", "rustVersion parsed")
+        try check(valid.summary == "Rust 1.100.0 + Clang 19 + musl 1.2.5", "summary matches expected format")
 
         // Also supports camelCase keys.
         let camelData = try JSONSerialization.data(withJSONObject: [
             "schemaVersion": 1,
             "arch": "arm64",
-            "rustVersion": "1.91.1",
+            "rustVersion": "1.100.0",
             "llvmVersion": "19.0.1",
             "pythonVersion": "3.12.8",
             "muslVersion": "1.2.5",
@@ -178,9 +178,9 @@ enum HermeticToolchainHost {
         let repoDir = tmp.appendingPathComponent("repo", isDirectory: true)
         let repoTC = repoDir.appendingPathComponent("build/toolchain/staged", isDirectory: true)
 
-        try populateToolchain(at: envRoot, rustVersion: "1.91.1-env")
+        try populateToolchain(at: envRoot, rustVersion: "1.100.0-env")
         // Split bundle layout: executables in Helpers, data symlinked into Contents/Resources/toolchain.
-        try populateToolchain(at: bundleTC, rustVersion: "1.91.1-bundle", includeAll: false)
+        try populateToolchain(at: bundleTC, rustVersion: "1.100.0-bundle", includeAll: false)
         try fm.createDirectory(at: bundleResourcesTC.appendingPathComponent("sysroot/aarch64-unknown-linux-musl/lib"), withIntermediateDirectories: true)
         try Data("!<arch>\n".utf8).write(to: bundleResourcesTC.appendingPathComponent("sysroot/aarch64-unknown-linux-musl/lib/libc.a"))
         try fm.createDirectory(at: bundleResourcesTC.appendingPathComponent("sdk/macosx-tbd/usr/lib"), withIntermediateDirectories: true)
@@ -190,8 +190,8 @@ enum HermeticToolchainHost {
         try fm.createSymbolicLink(atPath: bundleTC.appendingPathComponent("sdk").path, withDestinationPath: "../../Resources/toolchain/sdk")
         try fm.createSymbolicLink(atPath: bundleTC.appendingPathComponent("cargo-home").path, withDestinationPath: "../../Resources/toolchain/cargo-home")
 
-        try populateToolchain(at: supportTC, rustVersion: "1.91.1-support")
-        try populateToolchain(at: repoTC, rustVersion: "1.91.1-repo")
+        try populateToolchain(at: supportTC, rustVersion: "1.100.0-support")
+        try populateToolchain(at: repoTC, rustVersion: "1.100.0-repo")
 
         // 1) VIOLET_TOOLCHAIN_DIR wins.
         let tc1 = HermeticToolchain(fixed: HermeticToolchainContext(
@@ -199,7 +199,7 @@ enum HermeticToolchainHost {
             bundleURL: bundleURL, support: supportDir, repo: repoDir, hasLocalCheckout: true
         ))
         let d1 = tc1.discover()
-        try check(d1?.source == .environment && d1?.manifest.rustVersion == "1.91.1-env", "env var takes highest priority")
+        try check(d1?.source == .environment && d1?.manifest.rustVersion == "1.100.0-env", "env var takes highest priority")
         try check(tc1.verify().ok, "env toolchain verifies cleanly")
 
         // 2) App bundle Helpers/toolchain wins next (including split symlinked data).
@@ -207,7 +207,7 @@ enum HermeticToolchainHost {
             environment: [:], bundleURL: bundleURL, support: supportDir, repo: repoDir, hasLocalCheckout: true
         ))
         let d2 = tc2.discover()
-        try check(d2?.source == .appBundle && d2?.manifest.rustVersion == "1.91.1-bundle", "app bundle takes 2nd priority")
+        try check(d2?.source == .appBundle && d2?.manifest.rustVersion == "1.100.0-bundle", "app bundle takes 2nd priority")
         try check(d2?.url.path == bundleTC.standardizedFileURL.path, "bundle root stays under Contents/Helpers/toolchain")
         try check(tc2.verify().ok, "split Helpers/Resources toolchain verifies cleanly")
 
@@ -217,7 +217,7 @@ enum HermeticToolchainHost {
             support: supportDir, repo: repoDir, hasLocalCheckout: true
         ))
         let d3 = tc3.discover()
-        try check(d3?.source == .support && d3?.manifest.rustVersion == "1.91.1-support", "support/toolchain/active takes 3rd priority")
+        try check(d3?.source == .support && d3?.manifest.rustVersion == "1.100.0-support", "support/toolchain/active takes 3rd priority")
 
         // 4) <repo>/build/toolchain/staged wins only when hasLocalCheckout is true.
         let emptySupport = tmp.appendingPathComponent("empty-support", isDirectory: true)
@@ -261,14 +261,14 @@ enum HermeticToolchainHost {
 
         // Build v1 archive with top-level folder wrapper.
         let srcV1 = tmp.appendingPathComponent("src-v1/toolchain-arm64", isDirectory: true)
-        try populateToolchain(at: srcV1, rustVersion: "1.91.1-v1")
+        try populateToolchain(at: srcV1, rustVersion: "1.100.0-v1")
         let archiveV1 = tmp.appendingPathComponent("tc-v1.tar.gz")
         let tar1 = HermeticProcess.run("/usr/bin/tar", ["-czf", archiveV1.path, "-C", srcV1.deletingLastPathComponent().path, "toolchain-arm64"])
         try check(tar1.status == 0, "created v1 test tarball")
         let shaV1 = try HermeticToolchain.sha256Hex(of: archiveV1)
 
         let installedV1 = try tc.installToolchain(fromArchiveURL: archiveV1, expectedSHA256: shaV1)
-        try check(installedV1.manifest.rustVersion == "1.91.1-v1", "installed v1 toolchain")
+        try check(installedV1.manifest.rustVersion == "1.100.0-v1", "installed v1 toolchain")
         try check(tc.verify().ok, "installed v1 verifies cleanly")
 
         // Build v2 archive and reject on wrong SHA-256 while preserving v1.
@@ -282,7 +282,7 @@ enum HermeticToolchainHost {
         try checkThrows("mismatch sha256 fails install") {
             _ = try tc.installToolchain(fromArchiveURL: archiveV2, expectedSHA256: String(repeating: "0", count: 64))
         }
-        try check(tc.discover()?.manifest.rustVersion == "1.91.1-v1", "v1 preserved after checksum mismatch")
+        try check(tc.discover()?.manifest.rustVersion == "1.100.0-v1", "v1 preserved after checksum mismatch")
 
         // Build incomplete archive (valid SHA-256, missing libc.a) and verify rollback preserves v1.
         let srcBroken = tmp.appendingPathComponent("src-broken", isDirectory: true)
@@ -295,7 +295,7 @@ enum HermeticToolchainHost {
         try checkThrows("incomplete toolchain fails verification before swap") {
             _ = try tc.installToolchain(fromArchiveURL: archiveBroken, expectedSHA256: shaBroken)
         }
-        try check(tc.discover()?.manifest.rustVersion == "1.91.1-v1", "v1 preserved after incomplete archive")
+        try check(tc.discover()?.manifest.rustVersion == "1.100.0-v1", "v1 preserved after incomplete archive")
 
         // Install valid v2 archive atomically.
         let installedV2 = try tc.installToolchain(fromArchiveURL: archiveV2, expectedSHA256: shaV2)

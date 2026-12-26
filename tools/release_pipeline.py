@@ -57,8 +57,8 @@ def _toolchain_env() -> dict[str, str]:
             extras.append(sdk_cmakes[-1])
     if not shutil.which("rustc"):
         for pat in (
-            str(REPO_ROOT / "build" / "*" / "rustup" / "toolchains" / "1.91.1-*" / "bin"),
-            str(REPO_ROOT.parent / "VioletOS" / "build" / "host-tools" / "rustup" / "toolchains" / "1.91.1-*" / "bin"),
+            str(REPO_ROOT / "build" / "*" / "rustup" / "toolchains" / "1.100.0-*" / "bin"),
+            str(REPO_ROOT.parent / "VioletOS" / "build" / "host-tools" / "rustup" / "toolchains" / "1.100.0-*" / "bin"),
             str(REPO_ROOT / "build" / "*" / "rustup" / "toolchains" / "*" / "bin"),
             str(REPO_ROOT.parent / "VioletOS" / "build" / "host-tools" / "rustup" / "toolchains" / "*" / "bin"),
         ):

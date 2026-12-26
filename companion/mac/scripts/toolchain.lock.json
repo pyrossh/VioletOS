@@ -4,10 +4,10 @@
   "min_macos": "15.0",
   "versions": {
     "rust": {
-      "version": "1.91.1",
-      "commit_hash": "ed61e7d7e242494fb7057f2657300d9e77bb4fcb",
+      "version": "1.100.0",
+      "commit_hash": "0ef1bc386059596dada8fb65b50425aab2ea637a",
       "host": "aarch64-apple-darwin",
-      "llvm_version": "21.1.2",
+      "llvm_version": "23.1.5",
       "rust_targets": [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-musl",
@@ -64,8 +64,8 @@
       "~/Library/Android/sdk/ndk/28.2.13676358"
     ],
     "rust": [
-      "~/Documents/Codex/2026-11-23/ok-x20/work/host-tools/rustup/toolchains/1.91.1-aarch64-apple-darwin",
-      "~/.rustup/toolchains/1.91.1-aarch64-apple-darwin"
+      "~/Documents/Codex/2026-11-23/ok-x20/work/host-tools/rustup/toolchains/1.100.0-aarch64-apple-darwin",
+      "~/.rustup/toolchains/1.100.0-aarch64-apple-darwin"
     ],
     "python": [
       "~/.local/share/uv/python/cpython-3.12.14-macos-aarch64-none",

@@ -104,7 +104,7 @@ def _find_rustc(explicit: str | None = None) -> Path:
             p = Path(found)
             if p.exists():
                 return p
-    raise SystemExit("HOST_RUSTC not found (set HOST_RUSTC or install rustc 1.91.1)")
+    raise SystemExit("HOST_RUSTC not found (set HOST_RUSTC or install rustc 1.100.0)")
 
 
 def resolve_cargo(rustc_path: Path, explicit: str | None = None) -> Path:
@@ -443,6 +443,11 @@ class CompileCAS:
         env = dict(os.environ)
         if extra_env:
             env.update(extra_env)
+        # The rust-objcopy that strips Mac programs finds libLLVM.dylib only so in Rust 1.98 to 1.100
+        # (rust-lang/rust#164063, fixed in 1.101); rustup's own rustc sets it too.
+        rust_lib = Path(tool).parent.parent / "lib"
+        if (rust_lib / "libLLVM.dylib").is_file():
+            env.setdefault("DYLD_FALLBACK_LIBRARY_PATH", str(rust_lib))
 
         needs_linker = "--emit=metadata" not in args and "--crate-type=staticlib" not in args and "--crate-type=rlib" not in args
         emit_kind = "metadata" if "--emit=metadata" in args else "link"

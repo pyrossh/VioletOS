@@ -59,14 +59,13 @@ brew install qemu sdl2 cmake ninja dtc
 
 Use QEMU 11.2 or later (`qemu-system-aarch64 --version`; `brew upgrade qemu`). QEMU 11.0.0 aborts under Apple's Hypervisor framework as the AArch64 image boots (`icc_dir_write: code should not be reached`), and `make emulator` then says `QEMU exited early under HVF (status -6); falling back to TCG` and runs the system under emulation, much slower. QEMU 11.2.0 boots it under HVF.
 
-The seL4 targets need Rust 1.91.1 with the `aarch64-unknown-none` target and Android NDK **28.2.13676358** for its ARM cross-compiler. The build looks under `~/Library/Android/sdk/ndk/28.2.13676358`; set `ANDROID_NDK_HOME` if it lives elsewhere. Put `rustc` on PATH (or set `RUSTC`). The first build downloads pinned seL4, libfdt and TLS sources, checks their SHA-256 hashes and installs the Python build dependencies in a local virtual environment. QEMU builds and runs without a handset or factory files.
+The seL4 targets need Rust 1.100.0 with the `aarch64-unknown-none` and `aarch64-unknown-linux-musl` targets (`python3 targets/qemu64/toolchain.py` puts one in this tree's `build/`) and Android NDK **28.2.13676358** for its ARM cross-compiler. The build looks under `~/Library/Android/sdk/ndk/28.2.13676358`; set `ANDROID_NDK_HOME` if it lives elsewhere. Put `rustc` on PATH (or set `RUSTC`). The first build downloads pinned seL4, libfdt and TLS sources, checks their SHA-256 hashes and installs the Python build dependencies in a local virtual environment. QEMU builds and runs without a handset or factory files.
 
 The open apps in [`apps/open`](apps/open) are written in Rust. The browser, and the test programs written in C and Go, need toolchains of their own. Each is optional: a program whose toolchain is missing is left out of the image, and `make test-open` reports it as skipped.
 
 | For | Install |
 | --- | --- |
-| Rust `std` programs | `rustup target add aarch64-unknown-linux-musl`; or `python3 targets/qemu64/toolchain.py` |
-| The Ladybird browser | `rustup toolchain install 1.98.0 --target aarch64-unknown-linux-musl` (Ladybird's Rust version); the build fetches the pinned Ladybird sources |
+| Rust `std` programs, the Ladybird browser | `rustup target add aarch64-unknown-linux-musl`, or `python3 targets/qemu64/toolchain.py`; the build fetches the pinned Ladybird sources |
 | Go test programs | `brew install go` |
 | C test programs | `make qemu-image` builds the musl sysroot with the NDK's clang (`python3 tools/build_musl.py`) |
 
@@ -331,7 +330,7 @@ The older suites (`test-open`, `test-audio`, `test-memory`, `test-wifi-app`, `te
 
 ## Continuous integration
 
-[GitHub Actions](https://github.com/Immortal-Protocols/VioletOS/actions/workflows/ci.yml) runs on pull requests and pushes to `main`, and in a fork on every branch push, so a contributor sees the result before opening a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). The Linux job builds the seL4 kernel with the bring-up image (`make qemu64-image`) and runs the host unit tests (`make test-unit`); the macOS job builds the system with the open apps it needs and runs one QEMU test on it (`make test-ci`: `test_open_apps.py`, whose first boot also makes `test_guest.py --spi normal --watchdog-enabled`'s checks, and a second boot on the same disk). Every other QEMU suite (`make test-open`, `test-agent`, `test-ladybird`, `test-shield`, ...) runs locally.
+[GitHub Actions](https://github.com/Immortal-Protocols/VioletOS/actions/workflows/ci.yml) runs on pull requests and pushes to `main`, and in a fork on every branch push, so a contributor sees the result before opening a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). The Linux job, on an ARM64 machine, builds the seL4 kernel with the bring-up image (`make qemu64-image`) and runs the host unit tests (`make test-unit`); the macOS job builds the system with the open apps it needs and runs one QEMU test on it (`make test-ci`: `test_open_apps.py`, whose first boot also makes `test_guest.py --spi normal --watchdog-enabled`'s checks, and a second boot on the same disk). Every other QEMU suite (`make test-open`, `test-agent`, `test-ladybird`, `test-shield`, ...) runs locally.
 
 On November 30, 2026 CI jobs took 5.5 to 6.5 minutes, and up to 10.6 on a slow macOS runner (the same steps two to three times slower). The macOS job sets the pace. It now boots once fewer (`test_guest.py`'s checks moved into `test_open_apps.py`'s first boot), builds the system's components in parallel (`image/packages/build.py`, the Open Runtime first), and keeps the build's Python packages and the apps' musl C library between runs; the Linux job keeps the apps' host test dependencies (`build/host-tests`).
 

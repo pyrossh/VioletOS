@@ -261,7 +261,7 @@ def _resolve_rust_root(explicit: Path | None, lock: dict, repo_root: Path) -> Pa
     cands.extend(lock["source_hints"]["rust"])
     rust = _resolve_hint(cands, repo_root=repo_root, is_dir=True)
     if rust is None or not (rust / "bin" / "rustc").is_file():
-        raise SystemExit("Rust 1.91.1 aarch64-apple-darwin toolchain not found; pass --rust-dir")
+        raise SystemExit("Rust 1.100.0 aarch64-apple-darwin toolchain not found; pass --rust-dir")
     return rust
 
 
@@ -415,8 +415,9 @@ def _stage_rust(rust_root: Path, stage_dir: Path, lock: dict) -> None:
     driver_libs = sorted((rust_root / "lib").glob("librustc_driver-*.dylib"))
     if not driver_libs:
         raise SystemExit(f"Missing librustc_driver-*.dylib in {rust_root / 'lib'}")
-    for drv in driver_libs:
-        clone_file(drv, lib_dir / drv.name, mode=0o755)
+    # LLVM is a library of its own beside the compiler since Rust 1.98.
+    for lib in (*driver_libs, *sorted((rust_root / "lib").glob("libLLVM*.dylib"))):
+        clone_file(lib, lib_dir / lib.name, mode=0o755)
 
     for target in lock["versions"]["rust"]["rust_targets"]:
         src_lib = rust_root / "lib" / "rustlib" / target / "lib"
@@ -826,7 +827,7 @@ def _write_notices(
 
     notice_sources: list[tuple[str, Path]] = [
         ("LLVM / Clang / LLD / libc++ / compiler-rt (Android NDK LLVM)", ndk_root / "NOTICE.toolchain"),
-        ("Rust 1.91.1 Copyright", rust_root / "share" / "doc" / "rust" / "COPYRIGHT.html"),
+        ("Rust 1.100.0 Copyright", rust_root / "share" / "doc" / "rust" / "COPYRIGHT.html"),
         ("Rust Apache-2.0 License", rust_root / "share" / "doc" / "rust" / "licenses" / "Apache-2.0.txt"),
         ("Rust MIT License", rust_root / "share" / "doc" / "rust" / "licenses" / "MIT.txt"),
         ("Python 3.12 PSF License", python_root / "lib" / "python3.12" / "LICENSE.txt"),

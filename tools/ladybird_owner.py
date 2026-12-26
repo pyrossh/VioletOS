@@ -7,10 +7,8 @@ owner-browser (the start page) and owner-browser-page (a page under the bar), dr
 
 The start page is drawn with the design's Recent (tools/ladybird_owner/history.txt: Seed bank, Violet OS, Berlin)
 and the phone's four favourites; the page is the design's (tools/ladybird_owner/seed-bank.html) as Ladybird lays it
-out, its address https://en.wikipedia.org/wiki/Seed_bank. Ladybird needs Ladybird's Rust (1.98); on 1.91 the Mac
-build is `RUSTC_BOOTSTRAP=1 RUSTFLAGS="-Zcrate-attr=feature(maybe_uninit_write_slice)
--Zcrate-attr=feature(maybe_uninit_slice)" cargo build --release --target-dir ../../../build/ladybird-host`
-in apps/open/ladybird."""
+out, its address https://en.wikipedia.org/wiki/Seed_bank. The Mac build is
+`cargo build --release --target-dir ../../../build/ladybird-host` in apps/open/ladybird."""
 import os
 import subprocess
 import sys

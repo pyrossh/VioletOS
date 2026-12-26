@@ -1,19 +1,17 @@
-"""The Rust standard libraries the build needs, in toolchain copies under this tree's build/.
+"""The Rust the build needs, in this tree's build/.
 
-    python3 targets/qemu64/toolchain.py --check      say which are missing; downloads nothing
-    python3 targets/qemu64/toolchain.py              add the missing ones
-    python3 targets/qemu64/toolchain.py --ladybird   also give Ladybird's Rust the musl target
+    python3 targets/qemu64/toolchain.py --check      say what is missing; downloads nothing
+    python3 targets/qemu64/toolchain.py              add what is missing
 
 The components (supervisor libraries, services, Open Runtime) need
-aarch64-unknown-none; the open apps need aarch64-unknown-linux-musl. The
-toolchain is the pinned 1.91.1. It is never changed where it is (it may be
-another checkout's): it is copied (an APFS clone, so it costs no space) to
-build/rust-aarch64/rustup, and rustup adds the official rust-std components
-from static.rust-lang.org there, checked against the release's signed channel
-manifest as rustup always does. Ladybird's toolchain
-(build/rust198, VIOLET_LADYBIRD_RUSTC) is already this tree's own, so its
-target is added in place. tools/build_initfs.py and targets/qemu64/stack.py
-find both through build/*/rustup/toolchains/*/bin/rustc.
+aarch64-unknown-none; the open apps, Ladybird among them, need
+aarch64-unknown-linux-musl. Both come with the pinned Rust
+(tools/violet_toolchain.py PINNED_RUST) in build/rust-aarch64/rustup: copied
+from the main checkout when this tree is a worktree of one that has it (an APFS
+clone, so it costs no space), otherwise installed there by rustup from
+static.rust-lang.org. A toolchain anywhere else is never changed.
+tools/build_initfs.py and targets/qemu64/stack.py find it through
+build/*/rustup/toolchains/*/bin/rustc.
 """
 import argparse
 import os
@@ -23,99 +21,61 @@ import subprocess
 import sys
 
 REPO = Path(__file__).resolve().parents[2]
-VERSION = "1.91.1"
-HOST = "aarch64-apple-darwin"
-TOOLCHAIN = f"{VERSION}-{HOST}"
+sys.path.insert(0, str(REPO / "tools"))
+from violet_toolchain import PINNED_RUST  # noqa: E402
+
+TOOLCHAIN = f"{PINNED_RUST}-aarch64-apple-darwin"
 TARGETS = ["aarch64-unknown-none", "aarch64-unknown-linux-musl"]
-HOME = REPO / "build/rust-aarch64/rustup"
-LADYBIRD_HOME = REPO / "build/rust198/rustup"
+HOME = Path("build/rust-aarch64/rustup")
 
 
-def checkouts():
-    """This tree, then the main checkout it is a worktree of (whose build/ holds the shared toolchains)."""
-    found = [REPO]
+def main_checkout():
+    """The checkout this tree is a worktree of, or None when it is no worktree."""
     common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=REPO, capture_output=True, text=True).stdout.strip()
-    if common:
-        main = (REPO / common).resolve().parent
-        if main != REPO:
-            found.append(main)
-    return found
+    main = (REPO / common).resolve().parent if common else REPO
+    return None if main == REPO else main
 
 
-def source_toolchain():
-    for root in checkouts():
-        candidate = root / "build/spike1/rustup/toolchains" / TOOLCHAIN
-        if (candidate / "bin/rustc").exists():
-            return candidate
-    return None
+def missing(toolchain):
+    return [t for t in TARGETS if not (toolchain / "lib/rustlib" / t).is_dir()]
 
 
-def rustup():
-    for candidate in [shutil.which("rustup"), *(str(r / "build/spike1/cargo/bin/rustup") for r in checkouts())]:
-        if candidate and Path(candidate).exists():
-            return candidate
-    sys.exit("No rustup found: install it, or set PATH to one")
+def rustup(*args):
+    program = shutil.which("rustup") or sys.exit("No rustup found: install it (https://rustup.rs), or set PATH to one")
+    subprocess.run([program, *args], env=dict(os.environ, RUSTUP_HOME=str(REPO / HOME)), check=True)
 
 
-def missing(toolchain, targets):
-    return [t for t in targets if not (toolchain / "lib/rustlib" / t).is_dir()]
-
-
-def ladybird_toolchain():
-    found = sorted(LADYBIRD_HOME.glob("toolchains/*/bin/rustc"))
-    return found[-1].parents[1] if found else None
-
-
-def add(home, toolchain, targets):
-    env = dict(os.environ, RUSTUP_HOME=str(home), RUSTUP_TOOLCHAIN=toolchain.name)
-    subprocess.run([rustup(), "target", "add", "--toolchain", toolchain.name, *targets], env=env, check=True)
+def copy(source, toolchain):
+    print(f"copying {source} to {toolchain}")
+    toolchain.parent.mkdir(parents=True, exist_ok=True)
+    # macOS's own cp clones (-c); a GNU cp first on PATH does not know the flag.
+    if sys.platform != "darwin" or subprocess.run(["/bin/cp", "-Rc", source, toolchain]).returncode:
+        shutil.rmtree(toolchain, ignore_errors=True)
+        shutil.copytree(source, toolchain, symlinks=True)
+    (REPO / HOME / "settings.toml").write_text(f'version = "12"\ndefault_toolchain = "{TOOLCHAIN}"\n')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="report only")
-    parser.add_argument("--ladybird", action="store_true", help="also Ladybird's toolchain (build/rust198)")
     args = parser.parse_args()
-    copy = HOME / "toolchains" / TOOLCHAIN
-    plan = []
-    if (copy / "bin/rustc").exists():
-        plan.append((HOME, copy, missing(copy, TARGETS)))
-    else:
-        source = source_toolchain()
-        if source is None:
-            sys.exit(f"No Rust {TOOLCHAIN} under build/spike1 here or in the main checkout")
-        plan.append((HOME, copy, missing(source, TARGETS) if args.check else None, source))
-    if args.ladybird:
-        ladybird = ladybird_toolchain()
-        if ladybird is None:
-            sys.exit(f"No toolchain under {LADYBIRD_HOME}")
-        plan.append((LADYBIRD_HOME, ladybird, missing(ladybird, TARGETS[1:])))
-    problems = 0
-    for home, toolchain, need, *source in plan:
-        if source and not args.check:
-            print(f"copying {source[0]} to {toolchain}")
-            toolchain.parent.mkdir(parents=True, exist_ok=True)
-            # macOS's own cp clones (-c); a GNU cp first on PATH does not know the flag.
-            cloned = sys.platform == "darwin" and subprocess.run(["/bin/cp", "-Rc", source[0], toolchain]).returncode == 0
-            if not cloned:
-                shutil.rmtree(toolchain, ignore_errors=True)
-                shutil.copytree(source[0], toolchain, symlinks=True)
-            (home / "settings.toml").write_text(f'version = "12"\ndefault_toolchain = "{TOOLCHAIN}"\n')
-            need = missing(toolchain, TARGETS)
-        where = f"{toolchain}{' (to be copied from ' + str(source[0]) + ')' if source and args.check else ''}"
-        if not need:
-            print(f"{where}: has {', '.join(TARGETS if home == HOME else TARGETS[1:])}")
-            continue
-        if args.check:
-            print(f"{where}: missing {', '.join(need)}")
-            problems += 1
-            continue
-        add(home, toolchain, need)
-        left = missing(toolchain, need)
-        if left:
-            sys.exit(f"{toolchain}: rustup did not install {', '.join(left)}")
-        print(f"{toolchain}: added {', '.join(need)}")
-    sys.exit(1 if problems else 0)
+    toolchain = REPO / HOME / "toolchains" / TOOLCHAIN
+    if args.check:
+        need = missing(toolchain) if (toolchain / "bin/rustc").exists() else ["the toolchain"]
+        print(f"{toolchain}: " + (f"missing {', '.join(need)}" if need else f"has {', '.join(TARGETS)}"))
+        sys.exit(1 if need else 0)
+    if not (toolchain / "bin/rustc").exists():
+        main = main_checkout()
+        source = main and main / HOME / "toolchains" / TOOLCHAIN
+        if source and (source / "bin/rustc").exists():
+            copy(source, toolchain)
+        else:
+            rustup("toolchain", "install", PINNED_RUST, "--profile", "minimal", "--no-self-update")
+    if need := missing(toolchain):
+        rustup("target", "add", "--toolchain", TOOLCHAIN, *need)
+    if left := missing(toolchain):
+        sys.exit(f"{toolchain}: rustup did not install {', '.join(left)}")
+    print(f"{toolchain}: has {', '.join(TARGETS)}")
 
 
 if __name__ == "__main__":

@@ -51,7 +51,7 @@ HERE = Path(os.path.abspath(__file__)).parent
 ROOT = HERE.parent
 
 NDK_VERSION = "28.2.13676358"
-PINNED_RUST = "1.91.1"
+PINNED_RUST = "1.100.0"
 OK_X20_HOST_TOOLS = Path.home() / "Documents/Codex/2026-11-23/ok-x20/work/host-tools"
 UV_PYTHON_ROOT = Path.home() / ".local/share/uv/python"
 
@@ -328,8 +328,8 @@ def rustc_candidates(repo=ROOT, env=None) -> list:
     cands.append(str(hermetic) if hermetic else None)
     cands.append(shutil.which("rustc", path=e.get("PATH", os.defpath)))
     for root in checkout_roots(repo):
-        cands += sorted(glob.glob(str(root / f"build/spike1/rustup/toolchains/{PINNED_RUST}-*/bin/rustc")))
-        # Any rustup toolchain under build/ with the target (Ladybird's, for one).
+        cands += sorted(glob.glob(str(root / f"build/*/rustup/toolchains/{PINNED_RUST}-*/bin/rustc")))
+        # Any other rustup toolchain under build/ with the target.
         cands += sorted(glob.glob(str(root / "build/*/rustup/toolchains/*/bin/rustc")))
     if not _in_app_bundle(HERE) and not hermetic and "Application Support/Violet Agent" not in str(HERE):
         cands += sorted(glob.glob(str(OK_X20_HOST_TOOLS / f"rustup/toolchains/{PINNED_RUST}-*/bin/rustc")))

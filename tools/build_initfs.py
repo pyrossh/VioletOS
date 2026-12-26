@@ -290,33 +290,13 @@ def build_cargo():
 
 
 def ladybird_toolchain(version):
-    """A rustc at least as new as Ladybird's pinned Rust, with the musl target.
-    VIOLET_LADYBIRD_RUSTC names one; otherwise the hermetic toolchain, rustup's
-    toolchain of that version or newer (in ~/.rustup or in a RUSTUP_HOME under build/),
-    or rustc on PATH."""
-    import glob
-    import shutil
+    """A rustc at least as new as Ladybird's pinned Rust, with the musl target: VIOLET_LADYBIRD_RUSTC,
+    or the first that will do of those the build looks at (violet_toolchain.py `rustc_candidates`)."""
     wanted = tuple(int(n) for n in version.split("."))
-    exact = sorted(glob.glob(str(Path.home() / f".rustup/toolchains/{version}-*/bin/rustc")))
-    all_home = sorted(glob.glob(str(Path.home() / ".rustup/toolchains/*/bin/rustc")))
-    all_build = sorted(glob.glob(str(ROOT / "build/*/rustup/toolchains/*/bin/rustc")))
-    hermetic = tc.toolchain_bin("rustc", repo=ROOT)
-    candidates = [os.environ.get("VIOLET_LADYBIRD_RUSTC"), str(hermetic) if hermetic else None,
-                  *exact, *all_home, *all_build, shutil.which("rustc")]
-    seen = set()
-    for rustc in filter(None, candidates):
-        if rustc in seen or not Path(rustc).exists():
-            continue
-        seen.add(rustc)
-        info = cas.tool_version(rustc, "-vV")
-        release = next((line.split()[1] for line in info.splitlines() if line.startswith("release:")), "0")
-        have = tuple(int(n) for n in release.split("-")[0].split(".") if n.isdigit())
-        host = next((line.split()[1] for line in info.splitlines() if line.startswith("host:")), "")
-        sysroot = Path(cas.rust_sysroot(rustc))
-        if have >= wanted and (sysroot / "lib/rustlib" / TARGET).is_dir():
-            return Path(rustc), sysroot, host
-    raise SystemExit(f"Ladybird needs Rust {version} with the musl target: "
-                     f"rustup toolchain install {version} --target {TARGET}")
+    for rustc in filter(None, [os.environ.get("VIOLET_LADYBIRD_RUSTC"), *tc.rustc_candidates(ROOT)]):
+        if tc.rustc_has_target(rustc, TARGET) and tc.rust_version(rustc) >= wanted:
+            return Path(rustc), tc.rust_sysroot(rustc), tc.rust_host(rustc)
+    raise SystemExit(f"Ladybird needs Rust {version} or later with the musl target: python3 targets/qemu64/toolchain.py")
 
 
 def build_ladybird(folder):
