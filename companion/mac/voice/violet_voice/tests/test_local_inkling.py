@@ -567,6 +567,16 @@ class TestBuildTaskIsolation(unittest.TestCase):
 
 
 class TestTextNormAndLocalUpdates(unittest.TestCase):
+    def test_a_built_app_gets_a_name_cargo_takes(self):
+        mac_root = Path(__file__).resolve().parents[3]
+        if str(mac_root) not in sys.path:
+            sys.path.insert(0, str(mac_root))
+        from violet_builder.linter import sanitize_name
+
+        for raw, name in (("Score Keeper", "score-keeper"), ("2048", "app2048"), ("_notes_", "notes"),
+                          ("a very long app name", "a-very-long"), ("!!", "app")):
+            self.assertEqual(sanitize_name(raw), name)
+
     def test_speakable_strips_chariot_and_github_urls(self):
         from violet_voice.textnorm import speakable
 

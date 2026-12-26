@@ -19,8 +19,11 @@ _SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
 
 def sanitize_name(raw: str, fallback: str = "app") -> str:
-    slug = _SLUG_RE.sub("", (raw or "").lower().replace(" ", "-"))[:12].strip("-_")
-    return slug or fallback[:12]
+    """The app's folder, package and phone name. Cargo takes no name that starts with a digit."""
+    slug = _SLUG_RE.sub("", (raw or "").lower().replace(" ", "-")).strip("-_")
+    if slug[:1].isdigit():
+        slug = "app" + slug
+    return slug[:12].strip("-_") or fallback[:12]
 
 
 def parse_model_output(text: str, fallback_name: str = "app", fallback_title: str = "App") -> ParsedOutput:

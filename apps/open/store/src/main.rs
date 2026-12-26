@@ -1464,7 +1464,7 @@ impl Store {
         self.typing = None;
         self.sheet_busy = true;
         self.downloading.insert(SHEET_KEY.into(), github::InstallStage::Checking);
-        github::spawn_install(self.worker_tx.clone(), SHEET_KEY.into(), repo, None, None, branch);
+        github::spawn_install(self.worker_tx.clone(), SHEET_KEY.into(), repo, None, None);
     }
 
     fn input(&mut self, key: Key) {

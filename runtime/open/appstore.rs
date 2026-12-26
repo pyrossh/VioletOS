@@ -273,8 +273,8 @@ fn word(b: &[u8], at: usize) -> u32 {
 }
 
 /// A new install's name is at most this long: Storage keeps /data names of
-/// up to 16 characters, and the app's files are /data/NAME and /data/NAME.KEY
-/// (violet.py `_file`), so a key gets at least three.
+/// up to 16 characters, and the app's files are /data/NAME and /data/NAME.KEY,
+/// so a key gets at least three.
 pub const NEW_NAME: usize = 12;
 
 /// A program name /apps can hold: 1-23 of a-z 0-9 _ -, not starting with '.'.
@@ -1746,8 +1746,8 @@ mod tests {
     }
     fn unpack(fs: &mut Fs, data: &[u8]) -> Result<usize, &'static str> {
         let packed = data.get(8..8 + word(data, 4) as usize).ok_or("package truncated")?;
-        let mut dest = alloc::vec![0; crate::open::inflate::gzip_size(packed).ok_or("package truncated")?];
-        let n = crate::open::inflate::gunzip(packed, &mut dest)?;
+        let mut dest = alloc::vec![0; super::super::inflate::gzip_size(packed).ok_or("package truncated")?];
+        let n = super::super::inflate::gunzip(packed, &mut dest)?;
         dest.truncate(n);
         Ok(fs.add_archive(alloc::boxed::Box::leak(dest.into_boxed_slice()), package_path))
     }

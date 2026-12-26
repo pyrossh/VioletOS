@@ -1342,7 +1342,7 @@ fn install_or_update_from_github(
         }
         versions::fresh_only(&pkg_id, asset)
     };
-    let (asset, mut commit, fresh_only) = if let Some(version) = selected {
+    let (asset, commit, fresh_only) = if let Some(version) = selected {
         if version.repo != repo || version.asset.digest.is_none() {
             return failed("Version no longer matches this repository".into());
         }
@@ -1388,7 +1388,7 @@ fn install_or_update_from_github(
         return failed(e);
     }
 
-    let mut title = default_title;
+    let title = default_title;
     let outcome = match asset {
         Some(ref asset) if asset.kind == AssetKind::Vbdl => {
             if let Err(e) = ensure_install_consent() { return failed(e); }
