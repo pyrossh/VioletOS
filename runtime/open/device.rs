@@ -175,7 +175,6 @@ impl Surface {
         while bytes != 0 {
             let chunk = (PAGE - offset % PAGE).min(bytes);
             let src = self.byte(offset);
-            #[cfg(target_feature = "neon")]
             unsafe {
                 let blocks = chunk / 64;
                 let mut d = dest as *mut u8;
@@ -200,8 +199,6 @@ impl Surface {
                     sys::copy_words(d, s, rem);
                 }
             }
-            #[cfg(not(target_feature = "neon"))]
-            sys::copy_words(dest as *mut u8, src, chunk);
             offset += chunk;
             dest += chunk;
             bytes -= chunk;

@@ -59,7 +59,8 @@ fn configure_ffmpeg_video(manifest: &Path, out_dir: &Path) {
         .map(PathBuf::from)
         .and_then(|ndk| {
             let prebuilt = ndk.join("toolchains/llvm/prebuilt");
-            ["darwin-arm64", "darwin-x86_64", "linux-x86_64"]
+            // The NDK's Mac folder is called x86_64, but its tools run on Apple silicon too.
+            ["darwin-arm64", "darwin-x86_64"]
                 .iter()
                 .map(|host| prebuilt.join(host).join("bin"))
                 .find(|d| d.join("clang").is_file())

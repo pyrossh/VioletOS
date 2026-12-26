@@ -166,7 +166,6 @@ enum CloudDiscoveryPolicy {
 
 /// What is known about this Mac for the local models.
 struct MacFacts: Equatable {
-    var appleSilicon = true
     var memoryBytes: UInt64 = 0
     /// free space on the volume the models go to (nil: not known)
     var freeBytes: Int64?
@@ -174,11 +173,6 @@ struct MacFacts: Equatable {
     var localInstalled = false
 
     static func live(installed: Bool, volume: URL) -> MacFacts {
-        #if arch(arm64)
-        let silicon = true
-        #else
-        let silicon = false
-        #endif
         // Important-usage capacity includes purgeable data that the Python installers
         // cannot allocate yet. File-system free space matches shutil.disk_usage().free.
         // First run can precede creation of the model directory.
@@ -190,18 +184,16 @@ struct MacFacts: Equatable {
         }
         let attributes = try? FileManager.default.attributesOfFileSystem(forPath: directory.path)
         let free = (attributes?[.systemFreeSize] as? NSNumber)?.int64Value
-        return MacFacts(appleSilicon: silicon, memoryBytes: ProcessInfo.processInfo.physicalMemory,
-                        freeBytes: free, localInstalled: installed)
+        return MacFacts(memoryBytes: ProcessInfo.processInfo.physicalMemory, freeBytes: free, localInstalled: installed)
     }
 
-    /// `VIOLET_MAC_FIXTURE=supported|memory16|intel|lowdisk`: a Mac made up for previews and tests.
+    /// `VIOLET_MAC_FIXTURE=supported|memory16|lowdisk`: a Mac made up for previews and tests.
     static func fixture(_ environment: [String: String]) -> MacFacts? {
         let gb: UInt64 = 1 << 30
         switch environment["VIOLET_MAC_FIXTURE"] {
-        case "supported": return MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 400_000_000_000)
-        case "memory16": return MacFacts(appleSilicon: true, memoryBytes: 16 * gb, freeBytes: 400_000_000_000)
-        case "intel": return MacFacts(appleSilicon: false, memoryBytes: 32 * gb, freeBytes: 400_000_000_000)
-        case "lowdisk": return MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 9_000_000_000)
+        case "supported": return MacFacts(memoryBytes: 64 * gb, freeBytes: 400_000_000_000)
+        case "memory16": return MacFacts(memoryBytes: 16 * gb, freeBytes: 400_000_000_000)
+        case "lowdisk": return MacFacts(memoryBytes: 64 * gb, freeBytes: 9_000_000_000)
         default: return nil
         }
     }
@@ -210,7 +202,6 @@ struct MacFacts: Equatable {
 /// Whether the supported local models (Inkling 2 Mini and the voice models) can run here, and if not, why.
 enum LocalSupport: Equatable {
     case supported
-    case needsAppleSilicon
     case needsMemory(haveGB: Int)
     /// the one limit the user can lift without another Mac
     case needsSpace(freeGB: Int)
@@ -223,7 +214,6 @@ enum LocalSupport: Equatable {
     static let downloadSize = ModelInstallCatalog.downloadSize
 
     static func check(_ mac: MacFacts) -> LocalSupport {
-        if !mac.appleSilicon { return .needsAppleSilicon }
         let have = Int((Double(mac.memoryBytes) / Double(1 << 30)).rounded())
         if have < memoryGB { return .needsMemory(haveGB: have) }
         if mac.localInstalled { return .supported }
@@ -237,7 +227,6 @@ enum LocalSupport: Equatable {
     var limitation: String? {
         switch self {
         case .supported: return nil
-        case .needsAppleSilicon: return "Local models need a Mac with Apple silicon. A cloud account works on this one."
         case .needsMemory(let have):
             return "Local models need \(Self.memoryGB) GB of memory. This Mac has \(have) GB, so a cloud account is the way to chat here."
         case .needsSpace(let free):
@@ -559,7 +548,7 @@ enum LocalWait {
     static func resumes(record: OnboardingRecord, snapshot: ModelInstallSnapshot, support: LocalSupport, fixture: Bool) -> Bool {
         guard !fixture, record.done, record.path?.wantsLocal == true, !record.localPaused else { return false }
         switch support {
-        case .needsAppleSilicon, .needsMemory: return false
+        case .needsMemory: return false
         // the room asked for is for a first install: what is partly here already took its share, and the installer
         // says so itself when the rest does not fit
         case .supported, .needsSpace: break

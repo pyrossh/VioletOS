@@ -66,21 +66,20 @@ struct OnboardingHost {
         try? FileManager.default.removeItem(at: folder)
 
         // what this Mac can run
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 400_000_000_000)) == .supported, "a large Mac is supported")
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 32 * gb, freeBytes: nil)) == .supported, "32 GB is enough; unknown space does not block")
-        check(LocalSupport.check(MacFacts(appleSilicon: false, memoryBytes: 64 * gb)) == .needsAppleSilicon, "Intel is not supported")
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 16 * gb)) == .needsMemory(haveGB: 16), "16 GB is too little")
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 9_000_000_000)) == .needsSpace(freeGB: 9), "9 GB free is too little")
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 9_000_000_000, localInstalled: true)) == .supported,
+        check(LocalSupport.check(MacFacts(memoryBytes: 64 * gb, freeBytes: 400_000_000_000)) == .supported, "a large Mac is supported")
+        check(LocalSupport.check(MacFacts(memoryBytes: 32 * gb, freeBytes: nil)) == .supported, "32 GB is enough; unknown space does not block")
+        check(LocalSupport.check(MacFacts(memoryBytes: 16 * gb)) == .needsMemory(haveGB: 16), "16 GB is too little")
+        check(LocalSupport.check(MacFacts(memoryBytes: 64 * gb, freeBytes: 9_000_000_000)) == .needsSpace(freeGB: 9), "9 GB free is too little")
+        check(LocalSupport.check(MacFacts(memoryBytes: 64 * gb, freeBytes: 9_000_000_000, localInstalled: true)) == .supported,
               "models already here need no more room")
         check(LocalSupport.spaceGB == 24 && LocalSupport.downloadSize == "21.3 GB", "fresh install includes current speech models and reserve")
         for free in [19_000_000_000, 23_999_999_999] as [Int64] {
-            check(!LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: free)).canInstall,
+            check(!LocalSupport.check(MacFacts(memoryBytes: 64 * gb, freeBytes: free)).canInstall,
                   "actual free bytes below 24 decimal GB must block a fresh install")
         }
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 24_000_000_000)).canInstall,
+        check(LocalSupport.check(MacFacts(memoryBytes: 64 * gb, freeBytes: 24_000_000_000)).canInstall,
               "24 decimal GB admits a fresh install")
-        check(LocalSupport.check(MacFacts(appleSilicon: true, memoryBytes: 64 * gb, freeBytes: 0, localInstalled: true)).canInstall,
+        check(LocalSupport.check(MacFacts(memoryBytes: 64 * gb, freeBytes: 0, localInstalled: true)).canInstall,
               "existing model paths and retries stay usable on a full disk")
         // Compare the live onboarding measurement with the installer's actual convention.
         let diskProbe = Process()
@@ -108,7 +107,7 @@ struct OnboardingHost {
         check(OnboardingScreen.resolve(nil, support: .needsMemory(haveGB: 16), chatGPT: .signedOut) == .chatGPT, "an unsupported Mac starts on ChatGPT")
         check(OnboardingScreen.resolve(.local, support: .needsMemory(haveGB: 16), chatGPT: .signedOut) == .chatGPT, "a choice this Mac cannot have gives way")
         check(OnboardingScreen.resolve(nil, support: .supported, chatGPT: .unavailable) == .local, "no Codex, local only")
-        check(OnboardingScreen.resolve(nil, support: .needsAppleSilicon, chatGPT: .unavailable) == nil, "nothing to choose from")
+        check(OnboardingScreen.resolve(nil, support: .needsMemory(haveGB: 16), chatGPT: .unavailable) == nil, "nothing to choose from")
         check(OnboardingScreen.resolve(.local, support: .supported, chatGPT: .waiting) == .local, "the choice stands while signing in")
         var screen = OnboardingScreen(support: .needsMemory(haveGB: 16), chatGPT: .signedOut, pick: .chatGPT)
         check(!screen.enabled(.local) && !screen.enabled(.both) && screen.enabled(.chatGPT), "unsupported: ChatGPT is the path")

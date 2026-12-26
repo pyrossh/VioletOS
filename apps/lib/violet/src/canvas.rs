@@ -30,40 +30,37 @@ pub fn mix_w(a: Color, b: Color, w: u32) -> Color {
 
 /// Fill `dst` with uniform color `c`, using 64-byte NEON stores on Arm and AArch64.
 pub fn fill_u32(dst: &mut [u32], c: Color) {
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        let lead = ((16 - (dst.as_ptr() as usize & 15)) & 15) >> 2;
-        if dst.len() >= lead + 16 {
-            if lead != 0 {
-                dst[..lead].fill(c);
-            }
-            let blocks = (dst.len() - lead) / 16;
-            unsafe {
-                core::arch::asm!(
-                    "dup v0.4s, {c:w}",
-                    "mov v1.16b, v0.16b",
-                    "mov v2.16b, v0.16b",
-                    "mov v3.16b, v0.16b",
-                    "2:",
-                    "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}], #64",
-                    "subs {n}, {n}, #1",
-                    "b.ne 2b",
-                    d = inout(reg) dst.as_mut_ptr().add(lead) => _,
-                    c = in(reg) c,
-                    n = inout(reg) blocks => _,
-                    out("v0") _,
-                    out("v1") _,
-                    out("v2") _,
-                    out("v3") _,
-                    options(nostack),
-                );
-            }
-            let done = lead + blocks * 16;
-            if done < dst.len() {
-                dst[done..].fill(c);
-            }
-            return;
+    let lead = ((16 - (dst.as_ptr() as usize & 15)) & 15) >> 2;
+    if dst.len() >= lead + 16 {
+        if lead != 0 {
+            dst[..lead].fill(c);
         }
+        let blocks = (dst.len() - lead) / 16;
+        unsafe {
+            core::arch::asm!(
+                "dup v0.4s, {c:w}",
+                "mov v1.16b, v0.16b",
+                "mov v2.16b, v0.16b",
+                "mov v3.16b, v0.16b",
+                "2:",
+                "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}], #64",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                d = inout(reg) dst.as_mut_ptr().add(lead) => _,
+                c = in(reg) c,
+                n = inout(reg) blocks => _,
+                out("v0") _,
+                out("v1") _,
+                out("v2") _,
+                out("v3") _,
+                options(nostack),
+            );
+        }
+        let done = lead + blocks * 16;
+        if done < dst.len() {
+            dst[done..].fill(c);
+        }
+        return;
     }
     dst.fill(c);
 }
@@ -71,38 +68,35 @@ pub fn fill_u32(dst: &mut [u32], c: Color) {
 /// Copy `src` into `dst`, using 64-byte NEON preloaded transfers on Arm and AArch64.
 pub fn copy_u32(dst: &mut [u32], src: &[u32]) {
     assert_eq!(dst.len(), src.len());
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        let lead = ((16 - (dst.as_ptr() as usize & 15)) & 15) >> 2;
-        if dst.len() >= lead + 16 {
-            if lead != 0 {
-                dst[..lead].copy_from_slice(&src[..lead]);
-            }
-            let blocks = (dst.len() - lead) / 16;
-            unsafe {
-                core::arch::asm!(
-                    "2:",
-                    "prfm pldl1keep, [{s}, #256]",
-                    "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{s}], #64",
-                    "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}], #64",
-                    "subs {n}, {n}, #1",
-                    "b.ne 2b",
-                    d = inout(reg) dst.as_mut_ptr().add(lead) => _,
-                    s = inout(reg) src.as_ptr().add(lead) => _,
-                    n = inout(reg) blocks => _,
-                    out("v0") _,
-                    out("v1") _,
-                    out("v2") _,
-                    out("v3") _,
-                    options(nostack),
-                );
-            }
-            let done = lead + blocks * 16;
-            if done < dst.len() {
-                dst[done..].copy_from_slice(&src[done..]);
-            }
-            return;
+    let lead = ((16 - (dst.as_ptr() as usize & 15)) & 15) >> 2;
+    if dst.len() >= lead + 16 {
+        if lead != 0 {
+            dst[..lead].copy_from_slice(&src[..lead]);
         }
+        let blocks = (dst.len() - lead) / 16;
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "prfm pldl1keep, [{s}, #256]",
+                "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{s}], #64",
+                "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}], #64",
+                "subs {n}, {n}, #1",
+                "b.ne 2b",
+                d = inout(reg) dst.as_mut_ptr().add(lead) => _,
+                s = inout(reg) src.as_ptr().add(lead) => _,
+                n = inout(reg) blocks => _,
+                out("v0") _,
+                out("v1") _,
+                out("v2") _,
+                out("v3") _,
+                options(nostack),
+            );
+        }
+        let done = lead + blocks * 16;
+        if done < dst.len() {
+            dst[done..].copy_from_slice(&src[done..]);
+        }
+        return;
     }
     dst.copy_from_slice(src);
 }
@@ -115,76 +109,73 @@ pub fn copy_within_u32(buf: &mut [u32], src: usize, end: usize, dst: usize) {
     if len == 0 || src == dst {
         return;
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-    {
-        if dst < src && src - dst >= 16 {
-            let lead = ((16 - (buf[dst..].as_ptr() as usize & 15)) & 15) >> 2;
-            if len >= lead + 16 {
-                if lead != 0 {
-                    buf.copy_within(src..src + lead, dst);
-                }
-                let blocks = (len - lead) / 16;
-                let ptr = buf.as_mut_ptr();
-                unsafe {
-                    core::arch::asm!(
-                        "2:",
-                        "prfm pldl1keep, [{s}, #256]",
-                        "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{s}], #64",
-                        "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}], #64",
-                        "subs {n}, {n}, #1",
-                        "b.ne 2b",
-                        d = inout(reg) ptr.add(dst + lead) => _,
-                        s = inout(reg) ptr.add(src + lead) => _,
-                        n = inout(reg) blocks => _,
-                        out("v0") _,
-                        out("v1") _,
-                        out("v2") _,
-                        out("v3") _,
-                        options(nostack),
-                    );
-                }
-                let done = lead + blocks * 16;
-                if done < len {
-                    buf.copy_within(src + done..end, dst + done);
-                }
-                return;
+    if dst < src && src - dst >= 16 {
+        let lead = ((16 - (buf[dst..].as_ptr() as usize & 15)) & 15) >> 2;
+        if len >= lead + 16 {
+            if lead != 0 {
+                buf.copy_within(src..src + lead, dst);
             }
+            let blocks = (len - lead) / 16;
+            let ptr = buf.as_mut_ptr();
+            unsafe {
+                core::arch::asm!(
+                    "2:",
+                    "prfm pldl1keep, [{s}, #256]",
+                    "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{s}], #64",
+                    "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}], #64",
+                    "subs {n}, {n}, #1",
+                    "b.ne 2b",
+                    d = inout(reg) ptr.add(dst + lead) => _,
+                    s = inout(reg) ptr.add(src + lead) => _,
+                    n = inout(reg) blocks => _,
+                    out("v0") _,
+                    out("v1") _,
+                    out("v2") _,
+                    out("v3") _,
+                    options(nostack),
+                );
+            }
+            let done = lead + blocks * 16;
+            if done < len {
+                buf.copy_within(src + done..end, dst + done);
+            }
+            return;
         }
-        if dst > src && dst - src >= 16 {
-            let tail = ((buf[dst + len..].as_ptr() as usize) & 15) >> 2;
-            if len >= tail + 16 {
-                if tail != 0 {
-                    buf.copy_within(end - tail..end, dst + len - tail);
-                }
-                let rem_len = len - tail;
-                let blocks = rem_len / 16;
-                let ptr = buf.as_mut_ptr();
-                unsafe {
-                    core::arch::asm!(
-                        "2:",
-                        "sub {s}, {s}, #64",
-                        "sub {d}, {d}, #64",
-                        "prfum pldl1keep, [{s}, #-256]",
-                        "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{s}]",
-                        "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}]",
-                        "subs {n}, {n}, #1",
-                        "b.ne 2b",
-                        d = inout(reg) ptr.add(dst + rem_len) => _,
-                        s = inout(reg) ptr.add(src + rem_len) => _,
-                        n = inout(reg) blocks => _,
-                        out("v0") _,
-                        out("v1") _,
-                        out("v2") _,
-                        out("v3") _,
-                        options(nostack),
-                    );
-                }
-                let rem = rem_len - blocks * 16;
-                if rem != 0 {
-                    buf.copy_within(src..src + rem, dst);
-                }
-                return;
+    }
+    if dst > src && dst - src >= 16 {
+        let tail = ((buf[dst + len..].as_ptr() as usize) & 15) >> 2;
+        if len >= tail + 16 {
+            if tail != 0 {
+                buf.copy_within(end - tail..end, dst + len - tail);
             }
+            let rem_len = len - tail;
+            let blocks = rem_len / 16;
+            let ptr = buf.as_mut_ptr();
+            unsafe {
+                core::arch::asm!(
+                    "2:",
+                    "sub {s}, {s}, #64",
+                    "sub {d}, {d}, #64",
+                    "prfum pldl1keep, [{s}, #-256]",
+                    "ld1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{s}]",
+                    "st1 {{v0.4s, v1.4s, v2.4s, v3.4s}}, [{d}]",
+                    "subs {n}, {n}, #1",
+                    "b.ne 2b",
+                    d = inout(reg) ptr.add(dst + rem_len) => _,
+                    s = inout(reg) ptr.add(src + rem_len) => _,
+                    n = inout(reg) blocks => _,
+                    out("v0") _,
+                    out("v1") _,
+                    out("v2") _,
+                    out("v3") _,
+                    options(nostack),
+                );
+            }
+            let rem = rem_len - blocks * 16;
+            if rem != 0 {
+                buf.copy_within(src..src + rem, dst);
+            }
+            return;
         }
     }
     buf.copy_within(src..end, dst);

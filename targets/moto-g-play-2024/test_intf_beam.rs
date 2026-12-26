@@ -837,7 +837,6 @@ fn display_is_told_a_surface_is_in_memory_only_when_every_row_of_it_is() {
 
 // ---- Costs on this Mac (ignored: `intf_beam --ignored --nocapture`) ----
 
-#[cfg(target_arch = "aarch64")]
 unsafe fn maintain(a: usize, end: usize, invalidate: bool) {
     let mut a = a & !63;
     while a < end {
@@ -917,7 +916,6 @@ fn costs_on_this_mac() {
         burst_cost += burst(&tm, &mut sim.r(), &mut sim.now(), BURST_NS).unwrap().samples;
     }
     println!("burst (model clock, 4 ms of model time): {:.0} us of this Mac, {} reads", per(10, t) / 1000.0, burst_cost / 10);
-    #[cfg(target_arch = "aarch64")]
     unsafe {
         // Scanout-sized buffer: rows written then cleaned (Display's `clean`), a whole screen's
         // clean (the runtime's `clean_back` of a full frame), one row's, and a row's copy (`put_row`).

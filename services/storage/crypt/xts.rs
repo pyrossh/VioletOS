@@ -37,7 +37,6 @@ impl Xts {
     /// number of 32-byte pairs (512 bytes in use).
     pub fn sector(&self, n: u64, sector: &mut [u8], decrypt: bool) {
         debug_assert!(sector.len() % 32 == 0);
-        #[cfg(target_arch = "aarch64")]
         if super::aes::instructions() {
             // SAFETY: only once the CPU has been seen to have them.
             unsafe { self.sector_instructions(n, sector, decrypt) };
@@ -48,7 +47,6 @@ impl Xts {
 
     /// The same with the ARMv8 AES instructions: one block at a time, the
     /// round keys held in registers. The caller makes sure the CPU has them.
-    #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "aes")]
     pub unsafe fn sector_instructions(&self, n: u64, sector: &mut [u8], decrypt: bool) {
         use core::arch::aarch64::*;

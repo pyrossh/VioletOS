@@ -5,7 +5,6 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
-import platform
 import re
 import shutil
 import struct
@@ -287,8 +286,7 @@ def inspect_macho(path: Path) -> dict | None:
                     if sl is None:
                         return None
                     slices.append(sl)
-                host_arch = "arm64" if platform.machine() == "arm64" else "x86_64"
-                primary = next((s for s in slices if s["arch"] == host_arch), slices[0])
+                primary = next((s for s in slices if s["arch"] == "arm64"), slices[0])
                 minos = primary["minos"] if primary["minos"] is not None else next((s["minos"] for s in slices if s["minos"] is not None), None)
                 all_libs = list(dict.fromkeys(lib for s in slices for lib in s["libs"]))
                 all_rpaths = list(dict.fromkeys(rp for s in slices for rp in s["rpaths"]))

@@ -203,7 +203,6 @@ mod scalar {
     }
 }
 
-#[cfg(target_feature = "neon")]
 mod simd {
     use core::arch::aarch64::*;
 
@@ -408,9 +407,6 @@ mod simd {
         }
     }
 }
-
-#[cfg(not(target_feature = "neon"))]
-use scalar as simd;
 
 /// Rows `rows` of the half-size frame `out` (HW x HH) from `src`: each pixel the mean of the
 /// four under it. (Never inlined: its two scratch rows stay out of the caller's frame.)

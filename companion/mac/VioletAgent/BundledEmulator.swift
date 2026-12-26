@@ -71,16 +71,12 @@ enum EmulatorHVFPreflight {
     }
 
     static var isHostHypervisorSupported: Bool {
-        #if arch(arm64)
         var val: Int32 = 0
         var size = MemoryLayout<Int32>.size
         guard sysctlbyname("kern.hv_support", &val, &size, nil, 0) == 0 else {
             return false
         }
         return val == 1
-        #else
-        return false
-        #endif
     }
 
     static func hasHypervisorEntitlement(binaryURL: URL) -> Result {
@@ -128,14 +124,10 @@ enum EmulatorHVFPreflight {
     }
 
     static func check(qemuBinary: URL) -> Result {
-        #if !arch(arm64)
-        return Result(supported: false, reason: "Apple Hypervisor (HVF) requires Apple Silicon (arm64).")
-        #else
         guard isHostHypervisorSupported else {
             return Result(supported: false, reason: "Apple Hypervisor (kern.hv_support) is unavailable on this Mac.")
         }
         return hasHypervisorEntitlement(binaryURL: qemuBinary)
-        #endif
     }
 }
 

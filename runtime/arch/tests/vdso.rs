@@ -175,7 +175,7 @@ fn vdso_arithmetic_is_the_runtimes() {
 /// and just after the call, and takes the system call path exactly where
 /// `time` says None (its `svc #0` is replaced by `mov x0, x8` here, so that
 /// path answers the number it would call, 113, and leaves `ts` alone).
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[test]
 fn vdso_code_runs_as_the_model_says() {
     extern "C" {

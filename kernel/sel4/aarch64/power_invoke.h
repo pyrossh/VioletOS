@@ -105,7 +105,7 @@ static inline uint64_t ellis_kernel_pa(const void *p)
 #ifndef ELLIS_PTR
 #define ELLIS_PTR(p) ((uint64_t)(word_t)(p))
 #endif
-// A full barrier (the host tests define their own: they also build on x86).
+// A full barrier (the host tests define their own).
 #ifndef ELLIS_DSB
 #define ELLIS_DSB() __asm__ volatile("dsb sy" ::: "memory")
 #endif

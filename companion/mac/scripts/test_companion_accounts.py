@@ -114,7 +114,7 @@ class AccountTest(unittest.TestCase):
         name = accounts.filename("1.0.0", "arm64")
         release = {"tag_name": "v1.0.0", "assets": [{"name": name, "digest": "sha256:" + digest(newer)}]}
         (self.root / accounts.filename(accounts.VERSION, "arm64")).write_bytes(older)
-        with patch.object(accounts.platform, "machine", return_value="arm64"), patch.dict(accounts.PIN, arm64=digest(older)):
+        with patch.dict(accounts.PIN, arm64=digest(older)):
             first = accounts.managed(installed, self.root)
             with patch.object(accounts, "download", side_effect=[json.dumps(release), b"broken"]):
                 with self.assertRaises(ValueError):

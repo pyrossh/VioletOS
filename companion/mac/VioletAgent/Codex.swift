@@ -124,14 +124,9 @@ final class Codex: CloudAgentSession {
     }
 
     private static func bundledBinary() -> String? {
-        #if arch(arm64)
-        let architecture = "aarch64"
-        #else
-        let architecture = "x86_64"
-        #endif
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codex-" + architecture)
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/codex-aarch64")
         if FileManager.default.isExecutableFile(atPath: helper.path) { return helper.path }
-        if let executable = Bundle.main.url(forResource: "codex-" + architecture, withExtension: nil),
+        if let executable = Bundle.main.url(forResource: "codex-aarch64", withExtension: nil),
            FileManager.default.isExecutableFile(atPath: executable.path) { return executable.path }
         return nil
     }

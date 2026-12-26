@@ -17,7 +17,6 @@ import datetime
 import hashlib
 import json
 import os
-import platform
 import re
 import shutil
 import stat
@@ -1439,7 +1438,7 @@ def _check_smoke_compile(tc_root: Path) -> list[str]:
         r = subprocess.run([str(host_cc), str(host_c), "-o", str(host_out)], env=clean_env, capture_output=True, text=True)
         if r.returncode != 0 or not host_out.is_file():
             problems.append(f"host-cc compile/link failed: {r.stderr.strip()}")
-        elif platform.machine() == "arm64":
+        else:
             rr = subprocess.run([str(host_out)], env=clean_env, capture_output=True, text=True)
             if rr.returncode != 0 or "host-ok" not in rr.stdout:
                 problems.append(f"host-cc binary execution failed: rc={rr.returncode} out={rr.stdout!r} err={rr.stderr!r}")

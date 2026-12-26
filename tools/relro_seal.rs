@@ -59,7 +59,8 @@ pub fn relro_range(phdrs: &[[u64; 7]], at: u64) -> Option<(u64, u64)> {
     Some((start & !(PAGE - 1), end & !(PAGE - 1)))
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+// The phone's programs are musl's; a host test only takes `relro_range`.
+#[cfg(target_env = "musl")]
 mod start {
     extern "C" {
         fn getauxval(kind: u64) -> u64;

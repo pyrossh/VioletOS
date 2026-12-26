@@ -76,14 +76,14 @@ pub fn start_context(pc: Word, sp: Word, arg0: Word, tls: Word) -> Context {
 
 /// The virtual counter of the ARM generic timer, which the kernel lets user
 /// level read (KernelArmExportVCNTUser).
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 pub fn counter() -> u64 {
     let ticks: u64;
     unsafe { core::arch::asm!("isb", "mrs {t}, cntvct_el0", t = out(reg) ticks, options(nomem, nostack, preserves_flags)) };
     ticks
 }
 /// The counter's frequency in Hz, as the firmware (or QEMU) programmed it.
-#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+#[cfg(target_os = "none")]
 pub fn counter_frequency() -> u64 {
     let hz: u64;
     unsafe { core::arch::asm!("mrs {f}, cntfrq_el0", f = out(reg) hz, options(nomem, nostack, preserves_flags)) };

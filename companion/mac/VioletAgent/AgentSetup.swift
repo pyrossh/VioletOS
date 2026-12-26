@@ -48,14 +48,9 @@ enum AgentSetupTool {
     }
 
     static var githubCLI: String? {
-        #if arch(arm64)
-        let suffix = "arm64"
-        #else
-        let suffix = "amd64"
-        #endif
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/gh-" + suffix)
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/gh-arm64")
         if FileManager.default.isExecutableFile(atPath: helper.path) { return helper.path }
-        if let binary = Bundle.main.url(forResource: "gh-" + suffix, withExtension: nil),
+        if let binary = Bundle.main.url(forResource: "gh-arm64", withExtension: nil),
            FileManager.default.isExecutableFile(atPath: binary.path) { return binary.path }
         return executable("gh")
     }

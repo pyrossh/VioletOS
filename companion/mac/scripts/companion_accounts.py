@@ -7,7 +7,6 @@ import hashlib
 import io
 import json
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -23,17 +22,14 @@ from pathlib import Path
 from publishing_account import publishing_account
 
 VERSION = "0.1.22"
-PIN = {"arm64": "081abbc009503271ce97ac8b062803b4d5263f324a696cfa4e7714e0611ba2b0",
-       "amd64": "962f059085fcc783a030861b3e9450ff9d32e8520d68b281dbc41d29c1bbfa2e"}
+PIN = {"arm64": "081abbc009503271ce97ac8b062803b4d5263f324a696cfa4e7714e0611ba2b0"}
 GH_VERSION = "2.106.0"
 GH_PIN = {
     "arm64": "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
-    "amd64": "f43a04a5ffe0717e2e39d7591cbc50db24c6c38d09d0ea4998be27cd197758e3",
 }
 CODEX_VERSION = "0.167.1"
 CODEX_PIN = {
     "aarch64": "4c97fbdafba21e172254107939489691195f34712cf0cb31293e5e21be8f5bfa",
-    "x86_64": "1639c947f200d0ca8094534c910688512b2effc3c4a4ff32b8c8522605cfe064",
 }
 CODEX_NOTICES = {
     "LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
@@ -77,12 +73,11 @@ def bundle(resources, archs, helpers=None, cache_dir=None):
     helpers.mkdir(parents=True, exist_ok=True)
     tasks = []
     for architecture in archs:
-        arch = {"x86_64": "amd64", "arm64": "arm64"}[architecture]
-        codex_arch = {"arm64": "aarch64", "x86_64": "x86_64"}[architecture]
-        tasks.append((bundle_github, (resources, arch, helpers, cache_dir)))
-        tasks.append((bundle_codex, (resources, codex_arch, helpers, cache_dir)))
-        if arch in NODE_PIN:
-            tasks.append((bundle_node, (resources, arch, helpers, cache_dir)))
+        if architecture != "arm64":
+            raise ValueError("Violet Agent is built for Apple silicon only, not " + architecture)
+        tasks.append((bundle_github, (resources, "arm64", helpers, cache_dir)))
+        tasks.append((bundle_codex, (resources, "aarch64", helpers, cache_dir)))
+        tasks.append((bundle_node, (resources, "arm64", helpers, cache_dir)))
     if len(tasks) > 1:
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as pool:
             futs = [pool.submit(fn, *a) for fn, a in tasks]
@@ -400,7 +395,7 @@ def activate(root, data, digest, version):
 
 
 def managed(root, resources, update=False):
-    arch = {"arm64": "arm64", "x86_64": "amd64"}[platform.machine()]
+    arch = "arm64"
     active = root / "active"
     with locked(root):
         if not active.is_file():
@@ -483,11 +478,7 @@ def main(args):
         bundle(resources, rest, helpers=helpers)
         return {}
     if cmd == "github":
-        arch = {"arm64": "arm64", "x86_64": "amd64"}[platform.machine()]
-        candidates = [
-            BUNDLE.parent / "Helpers" / ("gh-" + arch),
-            BUNDLE / ("gh-" + arch),
-        ]
+        candidates = [BUNDLE.parent / "Helpers/gh-arm64", BUNDLE / "gh-arm64"]
         bundled = next((p for p in candidates if os.access(p, os.X_OK)), None)
         return publishing_account(gh=os.environ.get("VIOLET_GH_BIN") or (str(bundled) if bundled else None))
     cli = managed(ROOT, BUNDLE, cmd == "update")

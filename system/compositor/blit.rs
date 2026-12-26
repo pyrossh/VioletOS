@@ -4,8 +4,7 @@
 //! The inner loops are NEON: 64 bytes a pass for copies and fills, four
 //! source pixels a pass for the 3x widening of a built-in app's row. The
 //! kernel is built with CONFIG_HAVE_FPU and switches the registers with the
-//! thread. An Arm host (a Mac) runs the same loops in the tests at the end,
-//! against the plain ones, which are all an x86_64 host has.
+//! thread. The host tests at the end run the same loops against the plain ones.
 
 /// Copy `src` over `dst` (as many pixels as the shorter holds).
 pub fn copy(dst: &mut [u32], src: &[u32]) {
@@ -36,10 +35,10 @@ pub fn widen3(dst: &mut [u32], src: &[u32]) {
     }
 }
 
-/// The plain loops alone, to check the NEON ones against. On Arm they only
-/// finish what the NEON loops left (under 16 pixels), so there they are
-/// kept as loops: the compiler would otherwise call a general memcpy and
-/// memset, which cost Display more code than everything else here.
+/// The plain loops: they finish what the NEON loops left (under 16 pixels),
+/// and the tests check the NEON ones against them. They are kept as loops:
+/// the compiler would otherwise call a general memcpy and memset, which cost
+/// Display more code than everything else here.
 pub mod plain {
     // On the phone they stay one 32-bit store a pixel: the compiler would
     // otherwise widen them to 16-byte vector stores or memset, which fault
@@ -47,11 +46,11 @@ pub mod plain {
     // be aligned to its own size.
     #[inline(always)]
     fn put(d: &mut u32, p: u32) {
-        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        #[cfg(target_os = "none")]
         unsafe {
             core::ptr::write_volatile(d, p)
         }
-        #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+        #[cfg(not(target_os = "none"))]
         {
             *d = p;
         }
@@ -79,7 +78,6 @@ pub mod plain {
 /// (48 bytes) a pass for 3x widening. Destination pointers are aligned to 16
 /// bytes via the scalar loop first so every vector store is 16-byte aligned
 /// and safe on both Normal memory and Device-mapped scanout surfaces.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon {
     use core::arch::asm;
 
@@ -187,19 +185,6 @@ mod neon {
             }
         }
         lead + blocks * 4
-    }
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-mod neon {
-    pub fn copy(_: &mut [u32], _: &[u32]) -> usize {
-        0
-    }
-    pub fn fill(_: &mut [u32], _: u32) -> usize {
-        0
-    }
-    pub fn widen3(_: &mut [u32], _: &[u32]) -> usize {
-        0
     }
 }
 

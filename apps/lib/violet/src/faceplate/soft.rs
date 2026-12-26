@@ -127,9 +127,7 @@ pub struct Glass {
     line: Vec<u32>,
     sums: Vec<u32>,
     /// 4-row-packed horizontal box scratch buffers for NEON `across_4rows`.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     pad4: Vec<[u32; 4]>,
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     out4: Vec<[u32; 4]>,
     /// One row of a blur between two of its rows, its colours packed as a pixel's; for the
     /// two pictures a row mixes.
@@ -232,10 +230,7 @@ impl Glass {
     /// Each blur of `LEVELS` over the one before, its passes of the box each way over the
     /// small picture, its edges held beyond it.
     fn blur(&mut self, qw: usize, qh: usize) {
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
         let Glass { planes, levels, tmp, line, sums, pad4, out4, .. } = self;
-        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-        let Glass { planes, levels, tmp, line, sums, .. } = self;
         levels.resize_with(LEVELS.len(), Default::default);
         tmp.resize(qw * qh, 0);
         for (k, &(r, passes)) in LEVELS.iter().enumerate() {
@@ -250,21 +245,11 @@ impl Glass {
                 let plane = &mut level[c];
                 plane.clear();
                 plane.extend_from_slice(&from[..qw * qh]);
-                #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-                {
-                    let aligned = qh & !3;
-                    for j in (0..aligned).step_by(4) {
-                        across_4rows_neon(&mut plane[j * qw..(j + 4) * qw], qw, r, passes, pad4, out4);
-                    }
-                    for j in aligned..qh {
-                        let row = &mut plane[j * qw..(j + 1) * qw];
-                        for _ in 0..passes {
-                            across(row, line, r);
-                        }
-                    }
+                let aligned = qh & !3;
+                for j in (0..aligned).step_by(4) {
+                    across_4rows_neon(&mut plane[j * qw..(j + 4) * qw], qw, r, passes, pad4, out4);
                 }
-                #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-                for j in 0..qh {
+                for j in aligned..qh {
                     let row = &mut plane[j * qw..(j + 1) * qw];
                     for _ in 0..passes {
                         across(row, line, r);
@@ -658,27 +643,12 @@ impl Glass {
                 let (sub0_g, add0_g) = (&col0_g[edge_lo - b0..edge_hi - b0 - 1], &col0_g[edge_lo + b0 + 1..edge_hi + b0]);
                 let (sub1_rb, add1_rb) = (&col1_rb[edge_lo - b1..edge_hi - b1 - 1], &col1_rb[edge_lo + b1 + 1..edge_hi + b1]);
                 let (sub1_g, add1_g) = (&col1_g[edge_lo - b1..edge_hi - b1 - 1], &col1_g[edge_lo + b1 + 1..edge_hi + b1]);
-                #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
                 roll_prefix_2_neon(
                     s0rb, sub0_rb, add0_rb, &mut roll0_rb[..span_len],
                     s0g, sub0_g, add0_g, &mut roll0_g[..span_len],
                     s1rb, sub1_rb, add1_rb, &mut roll1_rb[..span_len],
                     s1g, sub1_g, add1_g, &mut roll1_g[..span_len],
                 );
-                #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
-                {
-                    let (mut s0rb, mut s0g, mut s1rb, mut s1g) = (s0rb, s0g, s1rb, s1g);
-                    for k in 0..(span_len - 1) {
-                        s0rb = s0rb.wrapping_sub(sub0_rb[k]).wrapping_add(add0_rb[k]);
-                        s0g = s0g.wrapping_sub(sub0_g[k]).wrapping_add(add0_g[k]);
-                        s1rb = s1rb.wrapping_sub(sub1_rb[k]).wrapping_add(add1_rb[k]);
-                        s1g = s1g.wrapping_sub(sub1_g[k]).wrapping_add(add1_g[k]);
-                        roll0_rb[k + 1] = s0rb;
-                        roll0_g[k + 1] = s0g;
-                        roll1_rb[k + 1] = s1rb;
-                        roll1_g[k + 1] = s1g;
-                    }
-                }
                 fine_pass_2(
                     &mut fine[edge_lo..edge_hi],
                     &roll0_rb[..span_len],
@@ -974,7 +944,6 @@ fn across(row: &mut [u32], pad: &mut [u32], r: usize) {
 
 /// Vectorized 4-row parallel horizontal box blur across `passes` passes using NEON `ST4`/`LD4`
 /// transpose and 4-lane `umull`/`shrn` fixed-point division, bit-exact with `across`.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 fn across_4rows_neon(plane: &mut [u32], qw: usize, r: usize, passes: usize, pad4: &mut Vec<[u32; 4]>, out4: &mut Vec<[u32; 4]>) {
     if qw == 0 || passes == 0 {
         return;
@@ -1107,7 +1076,6 @@ fn across_4rows_neon(plane: &mut [u32], qw: usize, r: usize, passes: usize, pad4
 
 /// 4-stream parallel Hillis-Steele NEON rolling prefix scan for `fine_row_rolling` (`t != 0`),
 /// removing the scalar loop-carried dependency while staying bit-exact mod 2^32.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[allow(clippy::too_many_arguments)]
 fn roll_prefix_2_neon(
     s0rb: u32, sub0_rb: &[u32], add0_rb: &[u32], roll0_rb: &mut [u32],
@@ -1539,7 +1507,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     #[test]
     fn neon_across_matches_scalar_over_sizes_and_passes() {
         for &qw in &[1usize, 3, 4, 13, 180] {

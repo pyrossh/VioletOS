@@ -163,9 +163,8 @@ fn region_keys_match_the_reference() {
 }
 
 /// The AES-instruction path gives the bitsliced path's answers, sector by
-/// sector, both ways (on an AArch64 host with the instructions).
+/// sector, both ways (on a host that has the instructions).
 #[test]
-#[cfg(target_arch = "aarch64")]
 fn xts_instructions_match_bitsliced() {
     if !std::arch::is_aarch64_feature_detected!("aes") {
         return;

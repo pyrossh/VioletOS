@@ -18,10 +18,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// a CPU without them never executes one.
 static INSTRUCTIONS: AtomicBool = AtomicBool::new(false);
 pub fn use_instructions(on: bool) {
-    INSTRUCTIONS.store(on && cfg!(target_arch = "aarch64"), Ordering::Relaxed);
+    INSTRUCTIONS.store(on, Ordering::Relaxed);
 }
 pub fn instructions() -> bool {
-    cfg!(target_arch = "aarch64") && INSTRUCTIONS.load(Ordering::Relaxed)
+    INSTRUCTIONS.load(Ordering::Relaxed)
 }
 
 fn sbox(q: &mut [u32; 8]) {
