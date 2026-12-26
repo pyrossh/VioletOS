@@ -11,12 +11,12 @@ The slot image is what the bootloader starts:
 
 - fogona: the Android v4 boot image VioletOS's build writes (build/sel4/fogona/
   boot.img), validated for its v4 header, ARM64 magic, and FGIMAGE1 stamp.
-- moto: the Android v2 boot image VioletOS's build writes (build/sel4/moto/
-  boot.img) up to the end of its payload. The storage volume, boot history
+- moto: the Android v2 boot image VioletOS's build writes (build/sel4/
+  moto-aarch64/boot.img) up to the end of its payload. The storage volume, boot history
   and catalog banks that follow it in boot_b are not part of a slot.
-- qemu: a small container of the four files QEMU is started with (zImage,
-  entry.bin, handoff.dtb, initfs.cpio), which tools/ota_boot.py (the QEMU
-  model of a bootloader) unpacks:
+- qemu: a small container of the files QEMU is started with (qemu64.bin, its
+  plan qemu64.json and initfs.cpio: targets/qemu64/README.md), which
+  tools/ota_boot.py (the QEMU model of a bootloader) unpacks:
 
       "VSL1" | count u32 | count x (name[16], offset u32, length u32) | data
 
@@ -57,7 +57,7 @@ LAYOUT_QEMU = 1
 LAYOUT_ANDROID = 2
 LAYOUT_ANDROID_V4 = 3
 LAYOUTS = (LAYOUT_QEMU, LAYOUT_ANDROID, LAYOUT_ANDROID_V4)
-QEMU_FILES = ("zImage", "entry.bin", "handoff.dtb", "initfs.cpio")
+QEMU_FILES = ("qemu64.bin", "qemu64.json", "initfs.cpio")
 CONTAINER = b"VSL1"
 # ota.rs version_note: magic, version and its complement (u32 LE).
 VERSION_NOTE = b"VIOLETSYSVER"
@@ -281,7 +281,8 @@ def main(argv=None):
     p.add_argument("target", choices=("qemu", "moto", "fogona"))
     p.add_argument("--version", type=int, help="security version of this system; must be the VIOLET_SYSTEM_VERSION "
                    "the image was built with (the default: read from the image)")
-    p.add_argument("--image", help="QEMU image directory (default build/sel4/qemu), Moto boot.img (default build/sel4/moto/boot.img), "
+    p.add_argument("--image", help="QEMU image directory (default build/sel4/qemu-aarch64), Moto boot.img "
+                   "(default build/sel4/moto-aarch64/boot.img), "
                    "or Fogona boot.img (default build/sel4/fogona/boot.img)")
     p.add_argument("--owner-key", help="sign as the phone's owner with this P-256 private key (PEM) instead of the build's key")
     p.add_argument("--owner-name", help="with --owner-key: the Mac's name the phone shows (at most 24 ASCII characters)")
@@ -290,7 +291,7 @@ def main(argv=None):
     if (a.owner_key is None) != (a.owner_name is None):
         p.error("--owner-key and --owner-name go together")
     if a.target == "qemu":
-        image = qemu_image(a.image or ROOT / "build/sel4/qemu")
+        image = qemu_image(a.image or ROOT / "build/sel4/qemu-aarch64")
         layout = LAYOUT_QEMU
     elif a.target == "fogona":
         image = fogona_image(a.image or ROOT / "build/sel4/fogona/boot.img")
@@ -300,7 +301,7 @@ def main(argv=None):
         verify_touch(image[V4_PAGE_SIZE:V4_PAGE_SIZE + kernel_size], require_touch(touch_path()))
         layout = LAYOUT_ANDROID_V4
     else:
-        image = moto_image(a.image or ROOT / "build/sel4/moto/boot.img")
+        image = moto_image(a.image or ROOT / "build/sel4/moto-aarch64/boot.img")
         layout = LAYOUT_ANDROID
     try:
         version = image_version(image)

@@ -1257,7 +1257,7 @@ fn measure_small_mappings_and_thread_stacks() {
 }
 
 /// Real programs, if PAGING_ELF names some (':'-separated paths, as built
-/// into build/sel4/qemu/initfs-build): what each holds once loaded, before
+/// into build/sel4/qemu-aarch64/initfs-build): what each holds once loaded, before
 /// it has run an instruction. Without the variable this measures nothing.
 #[test]
 fn measure_real_programs_at_load() {

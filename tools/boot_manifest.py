@@ -3,7 +3,7 @@
     build(signer, version, kernel, root, apps=None) -> 192 bytes
     parse(blob) -> Manifest          fields only: no signature check
     verify(blob, keys, target, kernel, root, apps=None, floor=0) -> Manifest
-    find(zimage) -> Manifest or None the manifest an image's loader carries
+    find(image) -> Manifest or None  the manifest an image's loader carries
 
 and the rollback floor record the QEMU bootloader model keeps and hands to
 the loader (tools/ota_boot.py, tools/run.py):
@@ -14,7 +14,7 @@ the loader (tools/ota_boot.py, tools/run.py):
 `verify` mirrors the loader's check with openssl, for build-time checks and
 the tests; the loader itself uses BearSSL.
 
-    python3 tools/boot_manifest.py show build/sel4/qemu/zImage
+    python3 tools/boot_manifest.py show build/sel4/qemu-aarch64/qemu64.bin
 """
 from collections import namedtuple
 from pathlib import Path
@@ -91,17 +91,17 @@ def verify(blob, keys, target, kernel, root, apps=None, floor=0, require_apps=Fa
     return m
 
 
-def find(zimage):
+def find(image):
     """The manifest inside a loader image, or None (an image built before
     verified boot, or a handset image, which carries none). The loader links
     it last, so the last well-formed candidate is taken."""
-    zimage = bytes(zimage)
-    at = zimage.rfind(MAGIC)
+    image = bytes(image)
+    at = image.rfind(MAGIC)
     while at >= 0:
         try:
-            return parse(zimage[at:at + MANIFEST])
+            return parse(image[at:at + MANIFEST])
         except ValueError:
-            at = zimage.rfind(MAGIC, 0, at)
+            at = image.rfind(MAGIC, 0, at)
     return None
 
 
@@ -131,16 +131,16 @@ def system_version(root_bin, requested=None, release=False):
 LOADER_MARKS = (b"VioletOS loader: verified boot, system version ", b"VioletOS loader: boot refused, reason ")
 
 
-def check_loader(zimage, manifest):
+def check_loader(image, manifest):
     """Refuse a QEMU loader image that does not run the check: it must carry
     `manifest` exactly once and the verified-boot code that reads it."""
-    zimage = bytes(zimage)
-    if zimage.count(bytes(manifest)) != 1:
+    image = bytes(image)
+    if image.count(bytes(manifest)) != 1:
         raise ValueError("the loader image does not carry its boot manifest exactly once")
     for mark in LOADER_MARKS:
-        if mark not in zimage:
+        if mark not in image:
             raise ValueError("the loader image does not run verified boot (VIOLET_VERIFIED_BOOT missing?)")
-    if find(zimage) != parse(manifest):
+    if find(image) != parse(manifest):
         raise ValueError("the loader image's last boot manifest is not the signed one")
 
 

@@ -236,7 +236,7 @@ class Floor(unittest.TestCase):
 
     def image(self, version, inner=None, signer=None):
         files = {name: b"F" for name in ota_bundle.QEMU_FILES}
-        files["zImage"] = b"loader" + note(version) + KERNEL + ROOT_TASK + boot_manifest.build(
+        files["qemu64.bin"] = b"loader" + note(version) + KERNEL + ROOT_TASK + boot_manifest.build(
             signer or self.keys.dev, version if inner is None else inner, KERNEL, ROOT_TASK)
         return ota_bundle.container(files)
 
@@ -361,11 +361,11 @@ class Floor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             g, disk, out = self.at_floor_five(directory, fallback=True)
             # B's verified image with a well-formed but unsigned VBM1 block of
-            # version 0xFFFFFFFF appended to its zImage, still marked successful.
+            # version 0xFFFFFFFF appended to its qemu64.bin, still marked successful.
             files = ota_bundle.unpack(self.image(5))
             forged = bytearray(boot_manifest.build(self.keys.dev, 5, KERNEL, ROOT_TASK))
             struct.pack_into("<I", forged, 8, 0xFFFFFFFF)
-            files["zImage"] += bytes(forged)
+            files["qemu64.bin"] += bytes(forged)
             image = ota_bundle.container(files)
             with disk.open("r+b") as f:
                 f.seek(g.first[1] * 512)

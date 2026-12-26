@@ -31,7 +31,7 @@ slot would otherwise choose what is trusted):
                phone's key is fused at the factory
 
 The slot boots only if its manifest is signed for QEMU by a trusted key, its
-digest covers the whole slot image (loader, entry, device tree, /apps), its
+digest covers the whole slot image (loader, kernel, supervisor, /apps), its
 version is at least the floor, and the boot manifest the loader carries
 (boot/loader/verified.rs) states the same version. A slot that fails is
 marked unbootable and the other slot is tried in the same power-on, so a
@@ -298,7 +298,7 @@ def verified_slot(disk, slot, keys, floor, g=QEMU):
     for name in ota_bundle.QEMU_FILES:
         if name not in files:
             raise ValueError(f"slot image has no {name}")
-    inner = boot_manifest.find(files["zImage"])
+    inner = boot_manifest.find(files["qemu64.bin"])
     if inner is None or inner.version != version:
         raise ValueError("the loader's boot manifest does not state the slot's version")
     return files, version

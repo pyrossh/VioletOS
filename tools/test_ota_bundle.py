@@ -268,7 +268,7 @@ class Bundle(unittest.TestCase):
             ota_bundle.bundle(self.keys.dev, 4, ota_bundle.LAYOUT_QEMU, IMAGE)
         # The command line reads the version from the image and refuses another.
         with tempfile.TemporaryDirectory() as d:
-            files = {name: (b"Z" * 64 + note(6) if name == "zImage" else b"F") for name in ota_bundle.QEMU_FILES}
+            files = {name: (b"Z" * 64 + note(6) if name == "qemu64.bin" else b"F") for name in ota_bundle.QEMU_FILES}
             for name, data in files.items():
                 (Path(d) / name).write_bytes(data)
             container = ota_bundle.qemu_image(d)
@@ -278,7 +278,7 @@ class Bundle(unittest.TestCase):
             self.assertFalse((Path(d) / "out.vota").exists())
 
     def test_container_round_trip_and_damage(self):
-        files = {"zImage": b"Z" * 1000, "entry.bin": b"E" * 76, "handoff.dtb": b"\xd0\x0d" * 9, "initfs.cpio": b"C" * 4097}
+        files = {"qemu64.bin": b"Z" * 1000, "qemu64.json": b"{" * 76, "initfs.cpio": b"C" * 4097}
         image = ota_bundle.container(files)
         self.assertEqual(len(image) % 512, 0)
         self.assertEqual(ota_bundle.unpack(image), files)
@@ -286,7 +286,7 @@ class Bundle(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ota_bundle.unpack(bad)
         cut = bytearray(image)
-        struct.pack_into("<I", cut, 8 + 16 + 4, len(image))  # zImage length past the end
+        struct.pack_into("<I", cut, 8 + 16 + 4, len(image))  # qemu64.bin length past the end
         with self.assertRaises(ValueError):
             ota_bundle.unpack(bytes(cut))
         for name in ("", "a/b", ".hidden", "x" * 17):
@@ -586,7 +586,7 @@ class Bootloader(unittest.TestCase):
             # The model checks the slot's signed manifest and the version the loader states.
             import boot_manifest
             keys = Keys(d)
-            files["zImage"] += ota_bundle.VERSION_NOTE + struct.pack("<2I", 1, 0xFFFFFFFE) + \
+            files["qemu64.bin"] += ota_bundle.VERSION_NOTE + struct.pack("<2I", 1, 0xFFFFFFFE) + \
                 boot_manifest.build(keys.dev, 1, b"kernel", b"root task")
             disk.write_bytes(b"\x5a" * (1 << 20))  # existing data must stay
             ota_boot.provision(disk, ota_bundle.container(files), geometry=ota_boot.SMALL, signer=keys.dev)
