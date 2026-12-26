@@ -5,6 +5,9 @@
 - with any one protection taken out it objects, so a promise that holds is no accident;
 - the shipped Rust does in each of these states what the model says (conform/).
 
+Phone.tla puts them together, on the wiring that the supervisor's source gives the phone's parts
+(wiring.py): what is lost if one of them is in evil hands. README.md has its answer as a table.
+
 Needs Java 11 or later and, the first time, the network for the checker (TLC, pinned below).
 What the checker said is kept in build/tests/tla/said by what it was asked (the model's text, the
 constants), so only a model that changed is checked again; the shipped code is run every time.
@@ -30,6 +33,7 @@ OUT = ROOT / "build/tests/tla"
 SAID = OUT / "said"
 sys.path.insert(0, str(ROOT / "tools"))
 import run_unit_tests  # noqa: E402  (its compile cache, and which rustc)
+import wiring  # noqa: E402
 
 # TLC 2.19, MIT licence.
 CHECKER = ("tla2tools-1.7.4.jar", "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
@@ -64,6 +68,16 @@ def calls(has, threads=2):
     return {"Has": names(has), "Threads": threads}
 
 
+def phone(taken="", cellular=False, fingers=False):
+    return {"Taken": names(taken), "Cellular": str(cellular).upper(), "Fingers": str(fingers).upper()}
+
+
+WIRED = wiring.wiring()
+PARTS = WIRED[0]
+# Whoever has one of the first has everything; who has all of the second has nothing.
+KEEPERS = "DISPLAY GPU STORAGE TOUCH"
+IDLE = "FINGERPRINT LAUNCHER PACKAGES POWER WATCH WIFI WORKER_DISPLAY WORKER_PACKAGES WORKER_POWER WORKER_TOUCH"
+
 PLAY, PURE = True, False
 # (model, constants): every promise, or those named after them, holds in every state.
 HOLDS = [
@@ -86,6 +100,10 @@ HOLDS = [
     ("Calls", calls("failures")),
     ("Calls", calls("pages")),
     ("Calls", calls("own")),
+    ("Phone", phone()),
+    ("Phone", phone(IDLE)),
+    # All but four of the phone's parts at once, and every app.
+    ("Phone", phone(" ".join(sorted(PARTS - set(KEEPERS.split())))), "PasscodeStays LockHolds OffMeansOff OnlyYourSystem"),
 ]
 # With --all: the real number of tries, and more than one system at a time.
 MORE = [
@@ -178,6 +196,23 @@ BROKEN = [
     ("Calls", calls("failures"), "Done", "OthersUnharmed"),
     ("Calls", calls("own"), "Forged", "NothingIsLost"),
     ("Calls", calls("pages"), "Fits", "RightAnswer"),
+    ("Phone", phone(), "PadStaysInside", "PasscodeStays"),
+    ("Phone", phone("RUNTIME"), "FingerOnItsScreen", "PasscodeStays"),
+    ("Phone", phone(), "TriesRunOut", "LockHolds"),
+    ("Phone", phone(), "DataNeedPasscode", "OffMeansOff"),
+    ("Phone", phone(), "PowersAreAsked", "NobodyListens"),
+    ("Phone", phone(), "ReadFirst", "NobodyListens"),
+    ("Phone", phone(), "NotOverTheLock", "NobodyListens"),
+    ("Phone", phone(), "ScreensAreAsked", "ScreensApart"),
+    ("Phone", phone(), "CableIsOff", "ScreensApart"),
+    ("Phone", phone(), "OwnFilesOnly", "FilesApart"),
+    ("Phone", phone(), "OwnMemoryOnly", "FilesApart"),
+    ("Phone", phone(), "SystemsAreJudged", "OnlyYourSystem"),
+    ("Phone", phone(), "ServicesAreJudged", "OnlyYourSystem"),
+    ("Phone", phone(), "ChipIsTheSystems", "OnlyYourSystem"),
+    # Two that are known (README.md): mobile data's mover, and a lock that opens to a finger.
+    ("Phone", phone("RADIO", cellular=True), "", "OnlyYourSystem"),
+    ("Phone", phone("OPEN_RT", fingers=True), "", "LockHolds"),
 ]
 # (model, constants, which code conform/ plays it against)
 TABLES = [
@@ -261,7 +296,7 @@ def checker():
 
 
 def spec(model):
-    return (HERE / f"{model}.tla").read_text()
+    return (HERE / f"{model}.tla").read_text() if model != "Wiring" else wiring.module(*WIRED)
 
 
 def promises(model):
@@ -286,8 +321,9 @@ def stands_in(model, wanted):
     return found
 
 
-def ask(java, jar, model, constants, wanted=None, broken=(), table=False, short=False):
-    """What the checker says: (the promise that broke or None, distinct states, its output, seconds or None if it had said so before)."""
+def ask(java, jar, model, constants, wanted=None, broken=(), table=False, short=False, wired=None):
+    """What the checker says: (the promise that broke or None, distinct states, its output, seconds or None if it had said so before).
+    `wired`: another text for the module Wiring."""
     module = f"{model}Table" if table else model
     config = ["SPECIFICATION TSpec", "VIEW Same", "INVARIANT Emit"] if table else [
         "SPECIFICATION Spec", "VIEW Apart", *(f"INVARIANT {p}" for p in (wanted.split() if wanted else promises(model)))]
@@ -295,6 +331,8 @@ def ask(java, jar, model, constants, wanted=None, broken=(), table=False, short=
     config += [f"CONSTANT {k} <- {v}" for k, v in dict(broken).items()]
     # It gets to see nothing else, so its answer depends on nothing else.
     given = {f"{module}.cfg": "\n".join(config) + "\n", **{f"{m}.tla": spec(m) for m in {model, module}}}
+    if "EXTENDS Wiring" in given[f"{model}.tla"]:
+        given["Wiring.tla"] = wired or spec("Wiring")
     options = ["-nowarning", "-deadlock", "-difftrace"]
     before = SAID / (hashlib.sha256(repr((CHECKER, sorted(given.items()), options)).encode()).hexdigest() + ".gz")
     if before.exists():
@@ -365,8 +403,33 @@ def harness():
     return out
 
 
+def before_december():
+    """The wiring as it was until December 2026: Runtime's touch worker called Touch itself, and heard the passcode being typed."""
+    now, then = "procs[lane == TOUCH ? DISPLAY : lane].ep", "procs[lane].ep"
+    before, source, after = (ROOT / "system/supervisor/supervisor.c").read_text().partition(now)
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "supervisor.c").write_text(before + (source and then) + after)
+        return wiring.module(*wiring.wiring(Path(tmp, "supervisor.c")))
+
+
 def show(model, constants, broken=""):
     return " ".join([model, *(f"{k}={v}" for k, v in constants.items()), *(["without", broken] if broken else [])])
+
+
+LOSSES = "passcode lock cold files screens typing microphone camera location network system".split()
+
+
+def costs(out):
+    """README.md's table, from what PhoneTable printed."""
+    lost = {part: set() for part in PARTS - {"OPEN_APP"}}
+    for part, what in re.findall(r'^"<<\\"(\w+)\\", \\"(\w+)\\">>"$', out, re.M):
+        lost[part].add(what)
+    rows = {}
+    for part in sorted(lost):
+        rows.setdefault(tuple(x for x in LOSSES if x in lost[part]), []).append(f"`{part}`")
+    return ["| In evil hands | What that costs |", "|:--|:--|"] + [
+        f"| {' '.join(rows[what])} | {'everything' if len(what) == len(LOSSES) else ', '.join(what) or 'nothing'} |"
+        for what in sorted(rows, key=lambda what: (-len(what), rows[what]))]
 
 
 def took(seconds):
@@ -397,6 +460,10 @@ class Models(unittest.TestCase):
             cls.wrong = [(r, pool.submit(cls.play, built, r[0], r[1], r[3], stands_in(r[0], r[2]))) for r in mine[3]]
             cls.holds = [(r, pool.submit(ask, cls.java, cls.jar, *r)) for r in mine[0]]
             cls.broken = [(r, pool.submit(ask, cls.java, cls.jar, r[0], r[1], r[3], stands_in(r[0], r[2]), short=True)) for r in mine[1]]
+            cls.costs = cls.unknown = None
+            if not only or "Phone" in only:
+                cls.costs = pool.submit(ask, cls.java, cls.jar, "Phone", phone(), table=True)
+                cls.unknown = pool.submit(ask, cls.java, cls.jar, "Phone", phone(), short=True, wired=before_december())
         built.result()
         for old in SAID.iterdir():
             if time.time() - old.stat().st_mtime > 30 * 86400:   # (used ones were touched)
@@ -448,6 +515,33 @@ class Models(unittest.TestCase):
             objection, out, _ = result.result()
             with self.subTest(show(model, constants, broken)):
                 self.assertEqual(objection, "the shipped code differs", out[-6000:])
+
+    def test_what_each_part_costs_is_what_the_readme_says(self):
+        if not self.costs:
+            self.skipTest("not one of the models asked for")
+        objection, states, out, seconds = self.costs.result()
+        self.assertIsNone(objection, out[-6000:])
+        table = "\n".join(costs(out))
+        self.assertIn(f"\n\n{table}\n\n", (HERE / "README.md").read_text(), f"README.md should say:\n{table}\n")
+        print(f"Phone: what each of {len(PARTS) - 1} parts costs, in {states:,} states ({took(seconds)})")
+
+    def test_a_channel_nobody_has_looked_at_stops_the_checker(self):
+        if not self.unknown:
+            self.skipTest("not one of the models asked for")
+        objection, _, out, _ = self.unknown.result()
+        self.assertEqual(objection, "the checker failed")
+        self.assertRegex(out, r'"new here:",\s+\{[^}]*"TOUCH_for_WORKER_TOUCH"')
+
+    def test_the_whole_phone_names_what_it_rests_on(self):
+        """Phone.tla uses or sets aside every promise of the other models, and the tests it names are there."""
+        text = spec("Phone")
+        for model in sorted({r[0] for r in HOLDS} - {"Phone"}):
+            named = " ".join(re.findall(rf"^\\\* {model}: (.*)$", text, re.M)).split()
+            self.assertEqual(sorted(named), sorted(promises(model)), model)
+        tests = re.findall(r"^\\\* (\S+\.rs) (\w+)$", text, re.M)
+        self.assertGreaterEqual(len(tests), 6)
+        for file, name in tests:
+            self.assertRegex((ROOT / file).read_text(), rf"#\[test\]\s+fn {name}\(", file)
 
 
 ONLY = [a for a in sys.argv[1:] if (HERE / f"{a}.tla").exists()]

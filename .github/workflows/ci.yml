@@ -58,14 +58,14 @@ jobs:
           key: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('apps/Cargo.lock', 'apps/Cargo.toml', 'runtime/verify/Cargo.lock', 'tests/formal/Cargo.toml') }}
           restore-keys: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
       # What the TLA+ checker said of each model, by what it was asked: only a changed model is
-      # checked again (about a minute for all of them); the shipped code is compared every time.
+      # checked again (a minute and a half for all of them); the shipped code is compared every time.
       - name: Cache the TLA+ checker and its answers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/sel4/downloads/tla2tools-1.7.4.jar
             build/tests/tla/said
-          key: tla-${{ hashFiles('tests/tla/*.tla', 'tests/tla/test_tla.py') }}
+          key: tla-${{ hashFiles('tests/tla/*.tla', 'tests/tla/*.py') }}
           restore-keys: tla-
       # The kernel and its bring-up image: the unit tests compile the supervisor's C
       # against its headers (services/check_aarch64.py). The mac job builds and boots

@@ -69,6 +69,8 @@ The open apps in [`apps/open`](apps/open) are written in Rust. The browser, and 
 | Go test programs | `brew install go` |
 | C test programs | `make qemu-image` builds the musl sysroot with the NDK's clang (`python3 tools/build_musl.py`) |
 
+The [TLA+ models](tests/tla/README.md) in `make test-unit` need Java (`brew install openjdk`). Without it they are skipped.
+
 ## Architecture
 
 ![The open VioletOS stack: apps and the Open Runtime above Rust services, all on seL4, on QEMU and the Moto G Pure.](docs/open-violetos-app-stack.png)
@@ -184,7 +186,7 @@ Code that differs between QEMU and the handset lives under `targets/` behind a c
 | Bluetooth on the handset | [bt.rs](targets/moto-g-pure/bt.rs) (the controller and the HCI pages) and [wmt.rs](targets/moto-g-pure/wmt.rs) (STP and WMT); [hci.rs](runtime/open/hci.rs) is `/dev/violet/hci`, run by the Bluetooth service. | Moto |
 | The Bluetooth host: pairing, GATT, HID, `/dev/violet/bluetooth` | [services/bluetooth](services/bluetooth/README.md) (host.rs, smp.rs, gatt.rs, hid.rs; the service's process.rs, server.rs and proto.rs); its pass is [bluetooth.rs](runtime/open/bluetooth.rs); the Open Runtime's side is [btremote.rs](runtime/open/btremote.rs); Settings' page is [bluetooth.rs](apps/open/settings/src/bluetooth.rs). | Moto (QEMU has no controller) |
 | Networking in QEMU | [services/radio](services/radio/README.md) with the Mac-side [emulator_endpoint.py](tools/emulator_endpoint.py) and, for open apps' sockets, [net_relay.py](tools/net_relay.py). | QEMU and the Mac |
-| The power key, the screen lock and power off | [power.rs](runtime/open/power.rs) and its rules in [lock.rs](runtime/open/lock.rs); Home's lock screen is [lock.rs](apps/open/home/src/lock.rs); the key itself comes from [Power](services/power/README.md). | Moto and QEMU |
+| The power key, the screen lock and power off | [power.rs](runtime/open/power.rs) and its rules in [lock.rs](runtime/open/lock.rs); the lock screen is Display's, drawn in [ui.rs](system/compositor/ui.rs); the key itself comes from [Power](services/power/README.md). | Moto and QEMU |
 | The band, the passcode pad, the lock screen and the prompts | Display's: [server.rs](system/compositor/server.rs), [trusted.rs](system/compositor/trusted.rs) (the rules) and [ui.rs](system/compositor/ui.rs) (the drawing); the Open Runtime's side is [trusted_ui.rs](runtime/open/trusted_ui.rs). | Moto and QEMU |
 | Sound and the microphone | [services/audio](services/audio/README.md) and the board backend under `targets/`. | Moto and QEMU |
 | Watchdog behavior | [watchdog.c](platform/sel4/board/watchdog.c) | Moto and QEMU |
@@ -316,7 +318,7 @@ The [handset README](targets/moto-g-pure/README.md) records the bring-up and eac
 
 | Part | What |
 | --- | --- |
-| `make test-unit` | Every host test, starting with the [integration tests](tests/integration/README.md): the shipped sources of the Open Runtime, Storage, Power and the package manager, built for the Mac and joined by in-memory fakes of the kernel and hardware edges, twice (the shipped 4 KiB pages and the 64 KiB configuration). CI runs this. The whole of `test-unit`: about 50 s measured. |
+| `make test-unit` | Every host test, starting with the [integration tests](tests/integration/README.md): the shipped sources of the Open Runtime, Storage, Power and the package manager, built for the Mac and joined by in-memory fakes of the kernel and hardware edges, twice (the shipped 4 KiB pages and the 64 KiB configuration). The [TLA+ models](tests/tla/README.md) of updates, the passcode, permissions and app memory are checked here too, and the shipped code against them. CI runs this. The whole of `test-unit`: about 50 s measured. |
 | `make test-system` | The end-to-end test: four short verified-boot boots, then two boots of one image, for what needs the real kernel, MMU, boot path or the real system call dispatch; it rebuilds the normal image afterwards. |
 | `make test-ci` | The QEMU test CI runs (`test_open_apps.py`, two boots), on the normal image `test-system` leaves behind. |
 
@@ -332,7 +334,7 @@ The older suites (`test-open`, `test-audio`, `test-memory`, `test-wifi-app`, `te
 
 [GitHub Actions](https://github.com/Immortal-Protocols/VioletOS/actions/workflows/ci.yml) runs on pull requests and pushes to `main`, and in a fork on every branch push, so a contributor sees the result before opening a pull request ([CONTRIBUTING.md](CONTRIBUTING.md)). The Linux job, on an ARM64 machine, builds the seL4 kernel with the bring-up image (`make qemu64-image`) and runs the host unit tests (`make test-unit`); the macOS job builds the system with the open apps it needs and runs one QEMU test on it (`make test-ci`: `test_open_apps.py`, whose first boot also makes `test_guest.py --spi normal --watchdog-enabled`'s checks, and a second boot on the same disk). Every other QEMU suite (`make test-open`, `test-agent`, `test-ladybird`, `test-shield`, ...) runs locally.
 
-On November 30, 2026 CI jobs took 5.5 to 6.5 minutes, and up to 10.6 on a slow macOS runner (the same steps two to three times slower). The macOS job sets the pace. It now boots once fewer (`test_guest.py`'s checks moved into `test_open_apps.py`'s first boot), builds the system's components in parallel (`image/packages/build.py`, the Open Runtime first), and keeps the build's Python packages and the apps' musl C library between runs; the Linux job keeps the apps' host test dependencies (`build/host-tests`).
+On November 30, 2026 CI jobs took 5.5 to 6.5 minutes, and up to 10.6 on a slow macOS runner (the same steps two to three times slower). The macOS job sets the pace. It now boots once fewer (`test_guest.py`'s checks moved into `test_open_apps.py`'s first boot), builds the system's components in parallel (`image/packages/build.py`, the Open Runtime first), and keeps the build's Python packages and the apps' musl C library between runs; the Linux job keeps the apps' host test dependencies (`build/host-tests`) and what the TLA+ checker said of each model, so only a changed model is checked again (all of them take about a minute and a half).
 
 **Keep CI under 5 minutes.** Don't add QEMU suites to `test-ci` or new jobs to the workflow. If CI must cover something new, add a host integration test (`tests/integration`, run by `make test-unit`) or another host test that runs in seconds, and leave apps CI doesn't need out of its build (`VIOLET_OPEN_SKIP` in the workflow).
 
@@ -351,6 +353,7 @@ Made by others with VioletOS, and not run by the VioletOS project. To add yours,
 - [Cellular relay plan](docs/cellular-relay-plan.md) for Phone Internet.
 - [Cellular](docs/cellular.md), [Biometrics](docs/biometrics.md) and [GPU, video and the display engine](docs/gpu-video.md): what the device has, what VioletOS drives of it, and why the rest is not done.
 - [Shield data](docs/shield-data.md) and [Shield pairing](docs/shield-pairing.md): collecting real traces, and enrolling a companion's key.
+- [Formal verification](docs/formal-verification.md): what is proved or checked of the wiring, the Rust code and the protocols between the services, the bugs this found, and what is taken as given. The [TLA+ models](tests/tla/README.md) also say what each part of the system would cost you if somebody took it over.
 - [Verified boot](docs/verified-boot.md): what the loader checks on QEMU, and why the handset stays unlocked and unverified.
 - [Locking the Moto G Play's bootloader to its owner's key](docs/fogona-bootloader-lock.md): a plan, not a feature: what is known, what has to be built first, and the order to try it in.
 - [Encryption at rest](docs/encryption-at-rest.md): `/data` and the installed apps under the passcode, and what the handset's root key is not.
