@@ -383,7 +383,7 @@ const SERVING: u32 = 0x5652_4553;
 #[cfg(fogona_slot_health)]
 const ON_TRIAL: u32 = 0x4149_5254;
 
-/// AArch64: the page Storage shares with the Bluetooth service alone
+/// The page Storage shares with the Bluetooth service alone
 /// (supervisor.c STORAGE_BT_KEY; the service maps it read-only), for that
 /// service's sealing key: HMAC(device root key, mount.rs BLUETOOTH_SEAL),
 /// written once the volume is open. The Open Runtime, which carries the

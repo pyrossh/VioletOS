@@ -1,10 +1,10 @@
-// Verified boot for the AArch64 system on QEMU (stack.py): what the AArch32
-// loader's verified() does (boot/loader/loader.c), for the qemu64 entry stub.
+// Verified boot for the system on QEMU (stack.py): what the handset loader's
+// verified() does (boot/loader/loader.c), for the qemu64 entry stub.
 // entry.S calls verify64() with the MMU and caches on, after stage.S has put
 // the kernel and the supervisor where they run and before either starts. It
 // checks them in place against the boot manifest linked beside this code
 // (tools/boot_manifest.py, signed by a key the supervisor's build pins) with
-// the same code as the AArch32 loader (boot/loader/verified_lib.rs over
+// the same code as the handset's loader (boot/loader/verified_lib.rs over
 // BearSSL), and the bootloader's rollback floor where tools/run.py puts it
 // (tools/boot_manifest.py FLOOR_ADDRESS). The kernel's region and the root
 // task's whole window (its image, zeroed stack included) are what is signed.

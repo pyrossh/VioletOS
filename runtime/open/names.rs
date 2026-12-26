@@ -43,7 +43,7 @@ pub fn is_stand_in(ip: u32) -> bool {
 }
 
 /// The stand-in addresses live sockets hold, as the Open Runtime saw them
-/// when it asked (it alone knows its apps' sockets; on AArch64 the
+/// when it asked (it alone knows its apps' sockets; the
 /// resolver is in another process, services/net). `all`: some socket could
 /// not be looked at, so every address counts as held.
 pub struct Live {

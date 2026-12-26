@@ -100,7 +100,7 @@ pub struct OpenFile {
     /// `(tx, rx)` ancillary FD queues for AF_UNIX stream socketpairs.
     pub unix_fds: Option<(FdQueue, FdQueue)>,
     /// A `Kind::File` under /data that Storage holds open for this
-    /// description (AArch64: the file bridge's OPEN): reads, writes and
+    /// description (the file bridge's OPEN): reads, writes and
     /// sizes go by the handle, so the description is the file itself, not
     /// whatever its path names now. The path is kept for the policy.
     pub stored: Option<Stored>,
@@ -271,7 +271,7 @@ fn half_step<'h>(half: &'h mut Option<Half>, owner: u32, app: &Surface) -> Optio
 
 // Never inlined: its scratch rows are kept out of the event loop's own frame (Runtime::run),
 // which with `run`'s 36 KiB once left 7 KiB of the then 64 KiB stack (supervisor.c
-// OPEN_STACK_PAGES, now 128 KiB) for every system call: on the 64-bit handset "open /apps/NAME"
+// OPEN_STACK_PAGES, now 128 KiB) for every system call: on the Moto G Pure "open /apps/NAME"
 // from Home ran off its end. `home` is what is drawn round the movement (Home, or the app that
 // opened this one) and where its face comes from; `over`: the rows round it are drawn already (an
 // app still closing under this one), and only the cut is drawn. `small`: the app's frame made

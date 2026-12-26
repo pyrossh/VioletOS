@@ -1,7 +1,6 @@
 // QEMU writes its own device tree at the start of RAM when the machine
-// resets, so the image cannot be loaded there directly (the AArch32 entry
-// stub has the same problem). QEMU loads this stub and the image at a staging
-// address; the stub copies the image to the start of RAM and jumps to the
+// resets, so the image cannot be loaded there directly. QEMU loads this stub
+// and the image at a staging address; the stub copies the image to the start of RAM and jumps to the
 // entry stub inside it. Position independent: it runs where QEMU put it.
 .section .text
 .global _start

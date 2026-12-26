@@ -1,4 +1,4 @@
-// Host test of the supervisor's AArch64 allocator (platform/sel4/board/
+// Host test of the supervisor's allocator (platform/sel4/board/
 // memory.h with platform/sel4/include/vm.h): make test-unit. memory.h is
 // compiled unchanged, on any host, against a model of the seL4 calls it makes
 // (tests/model/sel4/sel4.h): untyped memory with the kernel's watermark rule,
@@ -12,7 +12,6 @@
 // 2 MiB frame, none where the space already has them); device memory skipped
 // by plain untypeds, above 4 GiB and with untypeds of 2^32 bytes and more;
 // and that out-of-order and misaligned requests stop instead of mapping.
-#define VIOLET_HOST_MODEL_AARCH64 1
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>

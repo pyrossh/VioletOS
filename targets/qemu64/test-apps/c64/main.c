@@ -1,11 +1,11 @@
-/* A 64-bit C program under the Open Runtime on AArch64 (targets/qemu/
- * test_system.py --arch aarch64 opens it from Home, twice):
+/* A C program under the Open Runtime (targets/qemu/test_system.py opens it
+ * from Home, twice):
  *
  * - fork without CLONE_VM: the child gets a copy of the caller's memory (a
  *   global, the heap, the stack) and of its FP/SIMD registers (through the
  *   A64 fork gate), writes to its copy and exits with a status; the parent's
  *   memory is unchanged and wait reports the status;
- * - the 64-bit layout (vma::Layout64): the program, its stack, heap and
+ * - the layout (vma::Layout): the program, its stack, heap and
  *   mmap areas all above 4 GiB (their addresses are printed, and the test
  *   compares two launches: each part moves); a 64 GiB PROT_NONE reservation;
  *   mmap at a fixed address far above 4 GiB, a system call copying from it,

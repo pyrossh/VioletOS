@@ -1,5 +1,5 @@
-//! Socket system calls: IPv4 TCP and UDP through Radio (net.rs: on AArch64
-//! in the network bridge, component 28, which netlink.rs asks), loopback
+//! Socket system calls: IPv4 TCP and UDP through Radio (net.rs, in the
+//! network bridge, component 28, which netlink.rs asks), loopback
 //! TCP and UDP inside the runtime (loopback.rs), and AF_INET6 sockets for the
 //! addresses those carry (sockaddr.rs). DNS questions to the phone's
 //! resolver go to `Net::answer_dns` (names::answer).

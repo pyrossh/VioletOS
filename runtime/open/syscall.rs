@@ -2619,8 +2619,7 @@ impl Runtime {
 // user code, after the runtime has drained its fault queue (`signal_pass`):
 // it is suspended, read, and written to start at the gate. A fault with a
 // handler is delivered by a register write. Handlers enter and leave through
-// the signal gate in the trampoline page (signal.rs); Thumb code resumes
-// through the thread's trampoline, as threads start.
+// the signal gate in the trampoline page (signal.rs).
 
 /// A descriptor to close at execve: its number and the open file it held
 /// when FD_CLOEXEC was set. A number since reused for another file no longer
@@ -3568,8 +3567,7 @@ impl Runtime {
     /// more than one core only; see `fork`). A thread in a call is blocked
     /// in it already; one that was entering the kernel when it was
     /// suspended makes its call again when resumed (seL4 restarts it at its
-    /// svc), which only AArch64, the one system with more than one core,
-    /// relies on: an A32 or Thumb restart would not.
+    /// svc).
     fn stop_siblings(&mut self, i: usize, slot: usize) -> Vec<usize> {
         if sys::cores() == 1 {
             return Vec::new();
@@ -3608,9 +3606,9 @@ impl Runtime {
     /// caller's memory (procmgr.rs `fork_into`), its descriptors (shared open
     /// files, as on Linux), signal actions and mask, and one thread: the
     /// caller's, returning 0. It counts against the app limit and never closes
-    /// another app to make room. AArch64: the same, through the A64 fork
-    /// gate (../arch/signal64.rs FORK_HELPER, abi64.rs `fork_gate64`), the
-    /// child starting from the caller's whole context.
+    /// another app to make room. It goes through the fork gate
+    /// (../arch/signal64.rs FORK_HELPER, abi64.rs `fork_gate64`), and the
+    /// child starts from the caller's whole context.
     fn fork(&mut self, i: usize, slot: usize, exit_signal: u32, flags: u32, ptid: Va, ctid: Va, m: &[u32; 16]) -> Outcome {
         if self.apps[i].as_ref().unwrap().threads[slot].sig.vfork.is_some() {
             return Done(EAGAIN); // a vfork child has no memory of its own to copy
@@ -3639,10 +3637,10 @@ impl Runtime {
         if self.pool.available() < resident + FORK_SPARE {
             return Done(ENOMEM);
         }
-        // The runtime cannot read the caller's VFP (AArch64: SIMD)
-        // registers (d8-d15 are kept across calls, FPSCR holds its modes):
-        // the call goes round the fork gate first, which stores them where
-        // the copy takes them. (A clone with a child stack forks here, without them.)
+        // The runtime cannot read the caller's SIMD registers (d8-d15 are
+        // kept across calls, FPCR holds its modes): the call goes round the
+        // fork gate first, which stores them where the copy takes them. (A
+        // clone with a child stack forks here, without them.)
         let child_stack = if m[7] == 120 { vargs()[1] } else { 0 };
         if m[7] != signal::FORK_NR && child_stack == 0 {
             let gated = self.fork_gate64(i, slot, [Va::from(exit_signal), Va::from(flags), ptid, ctid], m);
@@ -3652,7 +3650,7 @@ impl Runtime {
         }
         let parent = &self.apps[i].as_ref().unwrap().threads[slot];
         let (tcb, blocked, alt) = (parent.tcb, parent.sig.blocked, parent.sig.alt);
-        // AArch64: the caller's whole context, its call registers as the svc
+        // The caller's whole context, its call registers as the svc
         // saw them, x0 = 0, after the svc (in the fork helper, for a gated
         // fork), on the child stack of a clone that names one.
         let start = {
@@ -3776,7 +3774,7 @@ impl Runtime {
         let app = self.apps[i].as_ref().unwrap();
         let parent = &app.threads[slot];
         let (tcb, blocked) = (parent.tcb, parent.sig.blocked);
-        // AArch64: the parent's whole context, its call registers as the svc
+        // The parent's whole context, its call registers as the svc
         // saw them, x0 = 0, after the svc on the child's stack (as clone).
         let start = {
             let Ok(mut c) = sys::tcb_read_context(tcb) else { return Done(EAGAIN) };

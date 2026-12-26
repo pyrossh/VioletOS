@@ -46,7 +46,7 @@
 // RAM, and sockets.c never offers more than the ring has room for. A window
 // caps a connection at a window a round trip: 4 segments (5.8 KB) held a
 // download to about 2 Mbps at a 25 ms round trip; 16 KiB allows about 5 Mbps
-// there, 13 at 10 ms. On the Moto G Pure AArch64 (VIOLET_WIDE_SOCKETS) the ring
+// there, 13 at 10 ms. On the Moto G Pure (VIOLET_WIDE_SOCKETS) the ring
 // is 64 KiB (lwIP's largest unscaled window); on the Moto G Play 2024
 // (VIOLET_FOGONA_WIDE_SOCKETS) it is 256 KiB with RFC 1323 scaling.
 #ifdef VIOLET_FOGONA_WIDE_SOCKETS

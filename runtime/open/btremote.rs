@@ -462,7 +462,7 @@ pub mod btlink {
     #[cfg(target_os = "none")]
     pub fn tick(rt: &mut super::super::Runtime) {
         use super::super::{abi, sys, trusted_ui, vfs};
-        // /data is the file bridge's on AArch64 (vfs.rs): `with` and
+        // /data is the file bridge's (vfs.rs): `with` and
         // `replace` carry the store there under the runtime's own name. The
         // bridge can fail a call (EIO for the one in flight when it faults),
         // so "no store yet" is only a clean ENOENT: on any other failure the

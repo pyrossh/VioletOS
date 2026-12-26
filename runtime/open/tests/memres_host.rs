@@ -406,45 +406,29 @@ fn a_file_the_heap_cannot_hold_is_enospc_and_the_runtime_lives() {
 
 // ---- RELRO: sealed read-only by every static PIE before main ----
 
-fn phdr(kind: u32, vaddr: u32, memsz: u32) -> [u32; 8] {
-    [kind, 0, vaddr, vaddr, memsz, memsz, 4, 4]
-}
-
-#[test]
-fn relro_range_is_the_segment_at_the_load_bias_in_whole_pages() {
-    // `home` as lld lays it out (llvm-readelf -l): PHDR at 0x34, RELRO
-    // 0x1e5640..0x1ed000, loaded at a random base.
-    let headers = [phdr(6, 0x34, 0x160), phdr(1, 0, 0x9d194), phdr(0x6474_e552, 0x1e_5640, 0x79c0)];
-    for base in [0x40_0000u32, 0x40_0000 + 0xfff * 0x1_0000, 0] {
-        let (start, end) = relro_seal::relro_range(&headers, base + 0x34).unwrap();
-        assert_eq!((start, end), (base + 0x1e_5000, base + 0x1ed_000), "{base:#x}");
-    }
-    // A last page that is only partly RELRO stays writable (elf_check refuses such a program).
-    let partial = [phdr(6, 0x34, 0x40), phdr(0x6474_e552, 0x3_0000, 0x1800)];
-    assert_eq!(relro_seal::relro_range(&partial, 0x40_0034), Some((0x43_0000, 0x43_1000)));
-    // Either header missing: None (the seal stops the program).
-    assert_eq!(relro_seal::relro_range(&[phdr(6, 0x34, 0x40)], 0x40_0034), None);
-    assert_eq!(relro_seal::relro_range(&[phdr(0x6474_e552, 0x3_0000, 0x1000)], 0x40_0034), None);
-    assert_eq!(relro_seal::relro_range(&[], 0x40_0034), None);
-    // A range that would wrap the address space.
-    assert_eq!(relro_seal::relro_range(&[phdr(6, 0, 0), phdr(0x6474_e552, 0xffff_f000, 0x2000)], 0x1000), None);
-}
-
-fn phdr64(kind: u32, vaddr: u64, memsz: u64) -> [u64; 7] {
+fn phdr(kind: u32, vaddr: u64, memsz: u64) -> [u64; 7] {
     [kind as u64 | 4 << 32, vaddr, vaddr, vaddr, memsz, memsz, 8]
 }
 
 #[test]
-fn relro_range64_reads_elf64_headers_the_same_way() {
-    // An AArch64 PIE: PHDR at 0x40, loaded far above 4 GiB.
-    let headers = [phdr64(6, 0x40, 0x230), phdr64(1, 0, 0x9d194), phdr64(0x6474_e552, 0x1e_5640, 0x79c0)];
-    for base in [0x40_0000u64, 0x1000_0000_0000, 0] {
-        assert_eq!(relro_seal::relro_range64(&headers, base + 0x40), Some((base + 0x1e_5000, base + 0x1ed_000)), "{base:#x}");
+fn relro_range_is_the_segment_at_the_load_bias_in_whole_pages() {
+    // `home` as lld lays it out (llvm-readelf -l): PHDR at 0x40, RELRO
+    // 0x1e5640..0x1ed000, loaded at a random base, mostly far above 4 GiB.
+    let headers = [phdr(6, 0x40, 0x230), phdr(1, 0, 0x9d194), phdr(0x6474_e552, 0x1e_5640, 0x79c0)];
+    for base in [0x40_0000u64, 0x40_0000 + 0xfff * 0x1_0000, 0x1000_0000_0000, 0] {
+        let (start, end) = relro_seal::relro_range(&headers, base + 0x40).unwrap();
+        assert_eq!((start, end), (base + 0x1e_5000, base + 0x1ed_000), "{base:#x}");
     }
-    // p_flags in the high half of the first word does not hide the type.
-    assert_eq!(relro_seal::relro_range64(&[phdr64(6, 0x40, 0x40)], 0x40_0040), None);
-    assert_eq!(relro_seal::relro_range64(&[], 0x40_0040), None);
-    assert_eq!(relro_seal::relro_range64(&[phdr64(6, 0, 0), phdr64(0x6474_e552, u64::MAX - 0xfff, 0x2000)], 0x1000), None);
+    // A last page that is only partly RELRO stays writable (elf_check refuses such a program).
+    let partial = [phdr(6, 0x40, 0x40), phdr(0x6474_e552, 0x3_0000, 0x1800)];
+    assert_eq!(relro_seal::relro_range(&partial, 0x40_0040), Some((0x43_0000, 0x43_1000)));
+    // Either header missing: None (the seal stops the program). p_flags in
+    // the high half of the first word does not hide the type.
+    assert_eq!(relro_seal::relro_range(&[phdr(6, 0x40, 0x40)], 0x40_0040), None);
+    assert_eq!(relro_seal::relro_range(&[phdr(0x6474_e552, 0x3_0000, 0x1000)], 0x40_0040), None);
+    assert_eq!(relro_seal::relro_range(&[], 0x40_0040), None);
+    // A range that would wrap the address space.
+    assert_eq!(relro_seal::relro_range(&[phdr(6, 0, 0), phdr(0x6474_e552, u64::MAX - 0xfff, 0x2000)], 0x1000), None);
 }
 
 #[test]

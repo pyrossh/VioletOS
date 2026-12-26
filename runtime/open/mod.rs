@@ -219,7 +219,7 @@ pub enum Wait {
     /// between other calls.
     Sync { id: u32 },
     /// A read or write of an open /data file that Storage works on while
-    /// the loop serves other calls (AArch64: datalink.rs `submit`, job
+    /// the loop serves other calls (datalink.rs `submit`, job
     /// `job`). `buf`: where a read's bytes go; `moves`: the descriptor's
     /// offset follows (not pread or pwrite).
     File { job: u32, fd: i32, buf: vma::Va, moves: bool },
@@ -665,7 +665,7 @@ impl Runtime {
             fp: false,
             fp_touch_seen: 0,
             // Radio (handset) or the emulator's host relay serves the socket
-            // pages (on AArch64 to the network bridge, which this asks).
+            // pages to the network bridge, which this asks.
             net: net::Net::new(true),
             shield: ShieldPolicy::new(),
             scorer: guard::ScoreLink::default(),
@@ -1052,7 +1052,7 @@ impl Runtime {
         // ARM-mode trampolines: `ldr pc, [pc, #-4]` then the target, per thread.
         // The app has the page read-execute; the runtime writes it through its own mapping.
         space.add(layout.stubs, layout.stubs + procmgr::WINDOW, procmgr::PROT_READ | procmgr::PROT_EXEC);
-        // AArch64: the A64 signal gate, at the end of the same page (abi64.rs).
+        // The signal gate, at the end of the same page (abi64.rs).
         let gate = abi64::install_gate(&mut space, k, &mut self.pool);
         let Some(_) = space.resolve(k, &mut self.pool, layout.stubs).filter(|_| gate) else {
             self.release_objects(index, core::mem::take(&mut space.object_slots));

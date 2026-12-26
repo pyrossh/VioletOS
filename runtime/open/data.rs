@@ -613,8 +613,8 @@ fn result((r, used): writeback::Synced, app: usize, limit: &mut Limiter) -> i32 
         Err(why) => why as i32,
     }
 }
-/// Threads never wait for a read or write of a file here (AArch64 only:
-/// datalink.rs `submit`).
+/// Threads never wait for a read or write of a file here (in the runtime
+/// they do: datalink.rs `submit`).
 pub fn files_busy() -> bool {
     false
 }

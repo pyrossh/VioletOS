@@ -99,7 +99,7 @@ enum { PROCMGR = SENTINEL + 1, OPEN_SLOT_PROCMGR = 18, OPEN_SLOT_FAULT_EP = 8,
        // Note: slot 15 is FAULT_SLOT (occupied by prepare_process), so KERNEL4 uses free slot 24.
        PM_SLOT_KERNEL2 = 13, PM_SLOT_KERNEL3 = 14, PM_SLOT_KERNEL4 = 24,
        // The pool's untypeds, one slot each (procmgr sys.rs SLOT_POOL): the
-       // 64-bit handset's 21 (moto_pool.h) from 32, clear of its reply slot 31.
+       // Moto G Pure's 21 (moto_pool.h) from 32, clear of its reply slot 31.
 #if defined(VIOLET_MOTO)
        PM_SLOT_POOL = 32,
 #else
@@ -123,7 +123,7 @@ enum { PROCMGR = SENTINEL + 1, OPEN_SLOT_PROCMGR = 18, OPEN_SLOT_FAULT_EP = 8,
 _Static_assert(PM_SLOT_TABLES != FAULT_SLOT && PM_SLOT_KERNEL2 != FAULT_SLOT &&
                    PM_SLOT_KERNEL3 != FAULT_SLOT && PM_SLOT_KERNEL4 != FAULT_SLOT,
                "procmgr untyped slots must not collide with FAULT_SLOT");
-// The network bridge (28, services/net/), AArch64 only: open apps' sockets
+// The network bridge (28, services/net/): open apps' sockets
 // and the phone's resolver. It maps the pages Radio (on QEMU the emulator's
 // host relay) serves sockets through, at 0x09400000 as the Open Runtime did,
 // and the Open Runtime, which forwards its apps' calls over one endpoint
@@ -145,7 +145,7 @@ _Static_assert(PM_SLOT_TABLES != FAULT_SLOT && PM_SLOT_KERNEL2 != FAULT_SLOT &&
 enum { NET = PROCMGR + 1, OPEN_SLOT_NET = 17, NET_HEAP = 0x02800000, NET_HEAP_BYTES = 0x100000,
        NET_WINDOW = 0x09300000, OPEN_NET_WINDOW = 0x09190000, NET_WINDOW_PAGES = 16,
        NET_PAGES = 0x09400000, NET_PAGES_END = 0x09400000 + NET_EXTENT, NET_BT = 0x09440000, NET_BT_END = 0x09443000 };
-// The Bluetooth service (23, services/bluetooth/process.rs), AArch64 only:
+// The Bluetooth service (23, services/bluetooth/process.rs):
 // the HCI multiplexer and the Bluetooth host. It maps the two HCI pages
 // Radio serves the controller through (on QEMU plain memory: no
 // controller), at BT_HCI as the Open Runtime did, and the Open Runtime,
@@ -254,7 +254,7 @@ enum { OPEN_RUNTIME_BADGE = 9, OPEN_STACK_TOP = 0x02c00000,
 // objects: 8 MiB holds the Open Runtime's twelve app slices (runtime/open/mod.rs
 // MAX_APPS) on both boards. The Open Runtime carves as many as it is given, so
 // a phone without a spare 8 MiB untyped gets 4 MiB and seven apps instead.
-// The 64-bit handsets (Moto G Pure and Fogona): 64 MiB, twelve 4 MiB slices
+// The handsets (Moto G Pure and Fogona): 64 MiB, twelve 4 MiB slices
 // (an app's page tables for up to about 2 GiB, system/procmgr/process.rs
 // APP_KERNEL_BITS) after the process manager's own tables for the 2 GiB pool
 // (about 4 MiB). Fogona gets separate table memory and up to 32 app slices
@@ -646,7 +646,7 @@ static void prepare_process(unsigned id) {
   t->cap_bits = id == OPEN_RT ? OPEN_BITS : id == PROCMGR ? PROCMGR_BITS : CAP_BITS;
   t->caps = 0;
 #if defined(VIOLET_MOTO)
-  // The 64-bit handset's process manager: its 32 MiB CSpace from the shared
+  // The Moto G Pure's process manager: its 32 MiB CSpace from the shared
   // 128 MiB untyped at 0x80000000, so the 64 MiB spare one stays whole for
   // the apps' kernel memory (the kernel's own boot objects take the top of
   // 0x8c000000-0x8e000000, leaving no spare 32 MiB one).
@@ -1028,7 +1028,7 @@ static void boot_stage(unsigned stage) {
 #endif
 #if defined(VIOLET_MOTO)
 #include "../../platform/sel4/board/moto_pool.h"
-// The 64-bit handset's pool pieces (moto_pool.h), made each build: device
+// The Moto G Pure's pool pieces (moto_pool.h), made each build: device
 // untypeds come from the kernel's in ascending address order, so the ones
 // below the framebuffer and in 0xa0000000-0xc0000000 are made first
 // (build_group), 0xc8000000 and 0xd0000000 after the surfaces (open_runtime)
@@ -1407,10 +1407,10 @@ static void share_with_open(seL4_CPtr frame, unsigned va) {
 // other processes share, so its app objects never crowd them out; with
 // `shared`, the shared untyped last.
 static seL4_CPtr spare_ram_in(unsigned type, unsigned bits, bool shared) {
-  // AArch64 boards: the smallest spare untyped first, so the process manager's
-  // 32 MiB CSpace takes a 32 MiB untyped (e.g. 0x8c000000 on Moto64, 0xc2000000
+  // The smallest spare untyped first, so the process manager's
+  // 32 MiB CSpace takes a 32 MiB untyped (e.g. 0x8c000000 on the Moto G Pure, 0xc2000000
   // on Fogona) and leaves the 64 MiB one whole for the apps' kernel memory
-  // (OPEN_KERNEL_BITS). 64-bit QEMU the same, for its 0x70000000 range.
+  // (OPEN_KERNEL_BITS). QEMU the same, for its 0x70000000 range.
   for (unsigned size = bits; size <= seL4_MaxUntypedBits; size++)
     for (unsigned i = 0; i < boot->untyped.end - boot->untyped.start; i++) {
       seL4_CPtr u = boot->untyped.start + i;

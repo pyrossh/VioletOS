@@ -298,7 +298,7 @@ pub fn revoke(slot: u32) {
 }
 pub fn save_caller(slot: u32) -> Result<(), i32> {
     check(unsafe { open_save_caller(SLOT_CNODE, slot, CNODE_BITS) })?;
-    // AArch64: the caller's whole registers go with its reply (`send`).
+    // The caller's whole registers go with its reply (`send`).
     calls::keep(slot);
     Ok(())
 }
@@ -310,7 +310,7 @@ pub fn tcb_configure(tcb: u32, fault_ep: u32, cspace: u32, cspace_bits: u32, vsp
     check(unsafe { open_tcb_priority(tcb, SLOT_AUTHORITY, PRIORITY) })
 }
 
-/// The kernel has MCS scheduling contexts (kernel/sel4/build.py).
+/// The kernel has MCS scheduling contexts (no kernel VioletOS builds does).
 pub fn mcs() -> bool {
     unsafe { open_is_mcs() != 0 }
 }

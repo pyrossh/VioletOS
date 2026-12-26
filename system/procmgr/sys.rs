@@ -44,7 +44,7 @@ pub const SLOT_TABLES: u32 = 12;
 pub const SLOT_KERNEL2: u32 = 13;
 pub const SLOT_KERNEL3: u32 = 14;
 pub const SLOT_KERNEL4: u32 = 24;
-/// The pool untypeds, one slot each: from 16, or on the 64-bit handset,
+/// The pool untypeds, one slot each: from 16, or on the Moto G Pure,
 /// whose 21 pieces would reach SLOT_REPLY, from 32 (supervisor.c PM_SLOT_POOL).
 pub const SLOT_POOL: u32 = if cfg!(moto_board) { 32 } else { 16 };
 pub const SLOT_REPLY: u32 = 31;

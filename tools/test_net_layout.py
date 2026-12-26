@@ -7,8 +7,8 @@ emulator's relay (tools/net_relay.py) and the supervisor's mappings
 one of them out of step would corrupt rings or fault at run time; this reads
 the constants out of each source and fails instead. Milliseconds, no build.
 
-Three layouts: the narrow one (16 KiB receive rings) on QEMU and 32-bit,
-Moto G Pure AArch64's wide one (64 KiB: `wide_sockets` in net.rs,
+Three layouts: the narrow one (16 KiB receive rings) on QEMU,
+Moto G Pure's wide one (64 KiB: `wide_sockets` in net.rs,
 VIOLET_WIDE_SOCKETS in sockets.c and lwipopts.h, NET_EXTENT in supervisor.c),
 and Moto G Play 2024's scaled wide one (256 KiB: `fogona_wide_sockets` in
 net.rs, VIOLET_FOGONA_WIDE_SOCKETS in sockets.c and lwipopts.h). Each is

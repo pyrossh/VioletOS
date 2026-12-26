@@ -12,9 +12,10 @@ source, not a copy of it:
 1. Every seL4_ARM_Page_Map the Open Runtime makes is in runtime/open/sel4.c.
    Each C function there that maps a page is compiled for this machine as it
    is, with a stand-in for libsel4 whose seL4_ARM_Page_Map does what the
-   kernel does with the rights and attributes (seL4 17, aarch32:
-   maskVMRights, then the AP and XN bits of the entry). Every combination of
+   kernel does with the rights and attributes (seL4 17, aarch64:
+   maskVMRights, then the AP and UXN bits of the entry). Every combination of
    the function's flags is run; none gives a user-writable, executable entry.
+   None of VioletOS's kernel patches touches that code.
 2. runtime/open/sys.rs is the only caller of those C functions; its wrappers
    pass the flags through unchanged.
 3. The callers of the wrappers: the runtime's own page directory (SLOT_PD)
@@ -64,8 +65,8 @@ SUPERVISOR_C = ["system/supervisor", "platform/sel4/board"]
 # libsel4 as far as mapping goes, with the kernel's side of seL4_ARM_Page_Map.
 STAND_IN = r"""
 #include <stdio.h>
-typedef unsigned seL4_Word;
-typedef struct { unsigned words[1]; } seL4_CapRights_t;
+typedef unsigned long seL4_Word;
+typedef struct { seL4_Word words[1]; } seL4_CapRights_t;
 /* seL4_CapRights_new(grantReply, grant, read, write) */
 #define RIGHTS(gr, g, r, w) ((seL4_CapRights_t){{(gr) << 3 | (g) << 2 | (r) << 1 | (w)}})
 #define seL4_AllRights RIGHTS(1, 1, 1, 1)
@@ -77,20 +78,20 @@ typedef enum {
   seL4_ARM_PageCacheable = 1, seL4_ARM_ParityEnabled = 2,
   seL4_ARM_Default_VMAttributes = 3, seL4_ARM_ExecuteNever = 4,
 } seL4_ARM_VMAttributes;
-enum { VMNoAccess = 0, VMKernelOnly = 1, VMReadOnly = 2, VMReadWrite = 3 };
+enum { VMKernelOnly = 0, VMReadWrite = 1, VMReadOnly = 3 };
 /* The rights of the frame capability being mapped (a fresh frame is read-write). */
 static int frame_rights = VMReadWrite;
-static int ap, xn, cached, maps;
-/* src/arch/arm/32/kernel/vspace.c: maskVMRights, then makeUserPTE (AP = the
-   rights, XN = the ExecuteNever attribute, in a kernel not built as a hypervisor). */
-static int seL4_ARM_Page_Map(unsigned frame, unsigned pd, unsigned va, seL4_CapRights_t rights, seL4_ARM_VMAttributes attributes) {
+static int ap, uxn, cached, maps;
+/* src/arch/arm/64/kernel/vspace.c, in a kernel not built as a hypervisor:
+   maskVMRights, then makeUserPagePTE. AP[2:1] is the rights (APFromVMRights),
+   UXN the ExecuteNever attribute or a frame capability without read. */
+static int seL4_ARM_Page_Map(seL4_Word frame, seL4_Word pd, seL4_Word va, seL4_CapRights_t rights, seL4_ARM_VMAttributes attributes) {
   int read = rights.words[0] >> 1 & 1, write = rights.words[0] & 1, vm = VMKernelOnly;
   (void)frame; (void)pd; (void)va;
-  if (frame_rights == VMNoAccess) vm = VMNoAccess;
-  else if (frame_rights == VMReadOnly && read) vm = VMReadOnly;
-  else if (frame_rights == VMReadWrite && read) vm = write ? VMReadWrite : VMReadOnly;
+  if (frame_rights == VMReadOnly && read) vm = VMReadOnly;
+  if (frame_rights == VMReadWrite && read) vm = write ? VMReadWrite : VMReadOnly;
   ap = vm;
-  xn = (attributes & seL4_ARM_ExecuteNever) != 0;
+  uxn = (attributes & seL4_ARM_ExecuteNever) || frame_rights == VMKernelOnly;
   cached = (attributes & seL4_ARM_PageCacheable) != 0;
   maps++;
   return 0;
@@ -112,16 +113,16 @@ def mapping_functions():
 def run_shim(functions):
     """Run every mapping function with every combination of its flags (the
     parameters after frame, pd, va), for a read-write and a read-only frame.
-    Returns {(name, frame rights, flags...): (ap, xn, cached)}."""
+    Returns {(name, flags..., frame rights): (ap, uxn, cached)}."""
     calls = []
     for name, names, _ in functions:
         flags = names[3:]
         for values in itertools.product((0, 1), repeat=len(flags)):
             args = ", ".join(["1", "2", "0x10000", *map(str, values)])
             label = json.dumps([name, *values])
-            calls.append(f'  maps = 0; {name}({args}); printf("%s\\t%d\\t%d\\t%d\\t%d\\t%d\\n", {json.dumps(label)}, frame_rights, maps, ap, xn, cached);')
+            calls.append(f'  maps = 0; {name}({args}); printf("%s\\t%d\\t%d\\t%d\\t%d\\t%d\\n", {json.dumps(label)}, frame_rights, maps, ap, uxn, cached);')
     program = (STAND_IN + "".join(text for _, _, text in functions)
-               + "int main(void) {\n  for (frame_rights = VMReadOnly; frame_rights <= VMReadWrite; frame_rights++) {\n"
+               + "int main(void) {\n  for (int i = 0; i < 2; i++) {\n  frame_rights = i ? VMReadWrite : VMReadOnly;\n"
                + "\n".join(calls) + "\n  }\n  return 0;\n}\n")
     with tempfile.TemporaryDirectory(prefix="violet-page-rights-") as work:
         source, binary = Path(work) / "shim.c", Path(work) / "shim"
@@ -131,9 +132,9 @@ def run_shim(functions):
         out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
     table = {}
     for line in out.splitlines():
-        label, frame, maps, ap, xn, cached = line.split("\t")
+        label, frame, maps, ap, uxn, cached = line.split("\t")
         assert maps == "1", f"{label}: expected exactly one seL4_ARM_Page_Map, saw {maps}"
-        table[(*json.loads(label), int(frame))] = (int(ap), int(xn), int(cached))
+        table[(*json.loads(label), int(frame))] = (int(ap), int(uxn), int(cached))
     return table
 
 
@@ -184,9 +185,10 @@ def runtime_sources():
                 yield path
 
 
-USER_WRITE = lambda ap: ap == 3          # noqa: E731  AP 3: read-write at user level
-USER_READ = lambda ap: ap >= 2           # noqa: E731  AP 2: read-only
-USER_EXEC = lambda ap, xn: ap >= 2 and not xn   # noqa: E731  a fetch needs read access and XN clear
+READ_WRITE, READ_ONLY = 1, 3             # AP[2:1], and the kernel's VMReadWrite and VMReadOnly
+USER_WRITE = lambda ap: ap == READ_WRITE                # noqa: E731
+USER_READ = lambda ap: ap in (READ_WRITE, READ_ONLY)    # noqa: E731
+USER_EXEC = lambda uxn: not uxn          # noqa: E731  UXN alone decides: a page can be executed without being readable
 
 
 class PageRights(unittest.TestCase):
@@ -207,28 +209,41 @@ class PageRights(unittest.TestCase):
                 self.assertEqual(self.table[("pm_page_map", *key[1:])], entry, key)
         for name, names, _ in self.functions:
             self.assertEqual(names[:3], ["frame", "pd", "va"], f"{name}: unexpected parameters {names}")
-        for key, (ap, xn, _) in self.table.items():
+        for key, (ap, uxn, _) in self.table.items():
             # W^X in the entry itself, whatever the caller asked for.
-            self.assertFalse(USER_WRITE(ap) and USER_EXEC(ap, xn), f"{key}: a writable and executable page-table entry")
+            self.assertFalse(USER_WRITE(ap) and USER_EXEC(uxn), f"{key}: a writable and executable page-table entry")
             # A read-only frame capability can only tighten the mapping.
-            if key[-1] == 2:
+            if key[-1] == READ_ONLY:
                 self.assertFalse(USER_WRITE(ap), f"{key}: a read-only frame mapped writable")
 
     def test_link_1_open_page_map_gives_exactly_what_is_asked(self):
         names = next(names for name, names, _ in self.functions if name == "open_page_map")
         self.assertEqual(names[3:], ["writable", "cached", "exec"], "open_page_map's flags changed: audit its callers again")
         for writable, cached, execute in itertools.product((0, 1), repeat=3):
-            ap, xn, is_cached = self.table[("open_page_map", writable, cached, execute, 3)]
+            ap, uxn, is_cached = self.table[("open_page_map", writable, cached, execute, READ_WRITE)]
             self.assertTrue(USER_READ(ap))
             self.assertEqual(USER_WRITE(ap), bool(writable))
             # Executable only if asked, and never together with writable.
-            self.assertEqual(USER_EXEC(ap, xn), bool(execute and not writable), (writable, cached, execute))
+            self.assertEqual(USER_EXEC(uxn), bool(execute and not writable), (writable, cached, execute))
             self.assertEqual(bool(is_cached), bool(cached))
         # The three mappings the runtime makes: its own view of the pool,
         # an app's data, an app's code.
-        self.assertEqual(self.table[("open_page_map", 1, 1, 0, 3)][:2], (3, 1), "read-write, Execute-Never")
-        self.assertEqual(self.table[("open_page_map", 0, 1, 0, 3)][:2], (2, 1), "read-only, Execute-Never")
-        self.assertEqual(self.table[("open_page_map", 0, 1, 1, 3)][:2], (2, 0), "read-only, executable")
+        self.assertEqual(self.table[("open_page_map", 1, 1, 0, READ_WRITE)][:2], (READ_WRITE, 1), "read-write, Execute-Never")
+        self.assertEqual(self.table[("open_page_map", 0, 1, 0, READ_WRITE)][:2], (READ_ONLY, 1), "read-only, Execute-Never")
+        self.assertEqual(self.table[("open_page_map", 0, 1, 1, READ_WRITE)][:2], (READ_ONLY, 0), "read-only, executable")
+
+    def test_link_1_the_kernel_maps_as_upstream_does(self):
+        # The stand-in above is upstream's code: no patch of ours changes the
+        # functions it stands for (their names appear in no line and no hunk
+        # header), and no kernel is built as a hypervisor, whose entries have
+        # other AP values.
+        patches = [p for folder in ("kernel", "targets") for p in (ROOT / folder).rglob("*.patch")]
+        self.assertGreaterEqual(len(patches), 8, "the kernels' patches were not found")
+        for path in patches:
+            for name in ("maskVMRights", "makeUserPagePTE", "APFromVMRights", "vm_rights"):
+                self.assertNotIn(name, path.read_text(), f"{path.relative_to(ROOT)} changes how rights become page-table bits")
+        self.assertIn('"-DKernelArmHypervisorSupport=OFF"', (ROOT / "kernel/sel4/aarch64/build.py").read_text())
+        self.assertIn('"KernelArmHypervisorSupport": "OFF"', (ROOT / "targets/moto-g-play-2024/build.py").read_text())
 
     def test_link_2_sys_rs_passes_the_flags_through(self):
         for sys_rs, shim_fn in ((PM_SYS, "pm_page_map"),):
@@ -346,9 +361,9 @@ class PageRights(unittest.TestCase):
         # loader refused the catalog at the next boot (catalog_volume.rs).
         text = (ROOT / "system/supervisor/supervisor.c").read_text()
         maps = [(line, args) for name in ("seL4_ARM_Page_Map", "map_section") for line, args in calls(text, name)
-                if re.search(r"\b(catalog_candidate_frame|copy_catalog)\b", args[0])]
-        self.assertGreaterEqual(len(maps), 4, "the supervisor's and Storage's mappings of the composed catalog")
-        self.assertTrue(any("procs[STORAGE]" in args[1] for _, args in maps), "Storage's mapping was not found")
+                if re.search(r"\bcatalog_candidate_frame\b", args[0])]
+        self.assertEqual(sorted(args[1] for _, args in maps), ["&bootstrap", "&procs[STORAGE].task"],
+                         "the supervisor's and Storage's mappings of the composed catalog")
         for line, args in maps:
             self.assertIn("seL4_ARM_Default_VMAttributes", args[4], f"supervisor.c:{line}: an uncached view of the catalog")
 

@@ -1,5 +1,5 @@
-//! An AArch64 program's signals and processes under the Open Runtime
-//! (targets/qemu/test_system.py --arch aarch64): a handler through signal(3)
+//! A program's signals and processes under the Open Runtime
+//! (targets/qemu/test_system.py): a handler through signal(3)
 //! and raise, an SA_SIGINFO handler's siginfo (the 64-bit layout), a SIGSEGV
 //! handler that makes the faulting page writable and returns so the write runs
 //! again with the SIMD registers intact, and std::process::Command (musl's

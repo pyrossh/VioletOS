@@ -163,7 +163,7 @@ impl Pool {
         Self::from_cut_without(first_slot, kept, &[])
     }
     /// `from_cut`, without the page ranges `absent` ([start, end) indices):
-    /// pool pieces the supervisor did not give (on the 64-bit handset, one a
+    /// pool pieces the supervisor did not give (on the Moto G Pure, one a
     /// reservation touched on this unit), which have no pages. They are
     /// never free, so never handed out, and not counted.
     pub fn from_cut_without(first_slot: u32, kept: usize, absent: &[(u32, u32)]) -> Pool {
