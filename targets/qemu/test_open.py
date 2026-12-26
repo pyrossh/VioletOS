@@ -1,6 +1,7 @@
 """Run unmodified Linux ARM programs under the Open Runtime in QEMU.
 
-A scripted viewer taps each test program's icon on Home in turn (they live in
+A scripted viewer opens each test program in turn, by its icon on Home or, where
+Home shows none, through the emulator's shared-memory commands (they live in
 targets/qemu/open-test-apps and `make test-open` builds them into the image),
 reading what it prints from the Open Runtime's log: Rust std (hello), C on musl
 (chello) and Go (gohello), and TCP from Rust (rnet) and Go (gonet). "canvas"
@@ -69,7 +70,7 @@ def pixel(x, y):
 def card_word(i):
     return struct.unpack_from("<I", card, 4 * i)[0]
 def start(name):
-    open_icon(name)
+    open_app(name)
 def console(name, timeout=60):
     n = home_shown()
     start(name)
@@ -109,7 +110,7 @@ until("gradient on screen", lambda: pixel(10, 100) == 0xff2a7f62 and pixel(10, 1
 tap(360, 800)
 until("tap reaches canvas", lambda: "canvas: tap 1 at 360,800" in everything())
 until("square drawn", lambda: pixel(360, 800) == 0xffffffff and pixel(360, 700) != 0xffffffff)
-leave_to_home(lambda: tap(360, 60))  # canvas asks /dev/violet/sys to go Home
+leave_to_home(lambda: tap(360, 120))  # below the system's band; canvas asks /dev/violet/sys to go Home
 start("canvas")
 until("canvas comes back with its frame", lambda: pixel(360, 800) == 0xffffffff)
 print("canvas: passed", file=sys.stderr)

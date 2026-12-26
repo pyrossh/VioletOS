@@ -116,7 +116,8 @@ def max_scroll(names):
 
 
 # Helpers for the scripted viewers (tools/run.py runs them): put after the
-# script's imports. They use the script's own tap(), until() and everything().
+# script's imports. They use the script's own tap(), until() and everything(),
+# and launch() its `ram`, the guest's memory open for writing.
 VIEWER = r'''
 import json as _json, os as _os
 HOME_ICONS = _json.loads(_os.environ.get("HOME_ICONS", "{}"))
@@ -175,6 +176,43 @@ def cancel_home_open():
     _home_opened_app = False
 
 
+def _home_in_front():
+    global _home_opened_app
+    if _home_opened_app:
+        # Home preserves its scroll offset when an app closes.
+        import time as _t
+        until("Home back in front", lambda: home_shown() > _home_shown_seen, 15)
+        _t.sleep(.05)
+        _home_opened_app = False
+
+
+def launch(name):
+    """Start /apps/NAME as Violet Agent starts an app in its emulator: a command in the
+    shared-memory ring (runtime/open/shm_ring.rs CMD_LAUNCH_APP), read on the runtime's next pass."""
+    global _home_opened_app, _home_shown_seen
+    import mmap as _m, struct as _s
+    _home_in_front()
+    ring = _m.mmap(ram.fileno(), 0x30000, offset=0x49120000 - 0x40000000)
+    host, taken, commands = 0x4000, 0x8018, 0x20000  # H2G header, G2H_OFF_CMD_TAIL, command slots
+    head = _s.unpack_from("<I", ring, host + 0x10)[0]
+    slot = commands + head % 128 * 512
+    _s.pack_into("<IHHIIQHH", ring, slot, head + 1, 5, 0, 0, 0, 0, len(name), 0)
+    ring[slot + 28:slot + 28 + len(name)] = name.encode()
+    _home_shown_seen = home_shown()
+    _home_opened_app = True
+    _s.pack_into("<I", ring, host + 0x10, head + 1)
+    if head == 0:  # a session of ours: version and number, then the magic that opens it
+        _s.pack_into("<II", ring, host + 4, 1, 1)
+        _s.pack_into("<I", ring, host, 0x4d485356)
+    until(f"the runtime takes the command to start {name}", lambda: _s.unpack_from("<I", ring, taken)[0] == head + 1, 10)
+
+
+def open_app(name):
+    """Tap the app's tile, or start a program Home has none for: one of the image that
+    declares a manifest, unless Home was made to show it (home/src/edit.rs visible_on)."""
+    open_icon(name) if name in HOME_ICONS else launch(name)
+
+
 def open_icon(name):
     global _home_scroll, _home_opened_app, _home_shown_seen
     if name == "agent":
@@ -187,12 +225,7 @@ def open_icon(name):
         return
     if name not in HOME_ICONS:
         fail(f"{name} is not on Home")
-    if _home_opened_app:
-        # Home preserves its scroll offset when an app closes.
-        import time as _t
-        until("Home back in front", lambda: home_shown() > _home_shown_seen, 15)
-        _t.sleep(.05)
-        _home_opened_app = False
+    _home_in_front()
     x, y = HOME_ICONS[name]
     # Setup::needed_for returns Ready in QEMU. Stay within the grid's
     # own scroll range even when an optional agent key adds more room.

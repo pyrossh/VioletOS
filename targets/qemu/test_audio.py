@@ -28,14 +28,29 @@ ACCENT, PANEL = 0xffb39af0, 0xff363431  # the open apps' colours (apps/lib/viole
 GAIN = [0, 260, 368, 519, 734, 1036, 1464, 2067, 2920, 4125, 5827, 8231, 11626, 16422, 23197, 32767]
 
 log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
-def open_log():
+def text():
     n = struct.unpack_from("<I", log, 4)[0]
-    return bytes(log[8:8 + min(n, 4088)]).decode(errors="replace")
+    data = bytes(log[8:4096])
+    if n <= len(data):
+        return data[:n].decode(errors="replace")
+    s = n % len(data)
+    return (data[s:] + data[:s]).decode(errors="replace")
+seen = ""
+def everything():
+    # The log is a 4 KiB ring; keep what scrolled past.
+    global seen
+    t = text()
+    for k in range(min(len(seen), len(t)), 0, -1):
+        if seen.endswith(t[:k]):
+            seen += t[k:]
+            return seen
+    seen += t
+    return seen
 def word(i): return struct.unpack_from("<I", card, 4 * i)[0]
 def put(i, v): struct.pack_into("<I", card, 4 * i, v)
 def fail(why):
     print("audio test failed:", why, [word(i) for i in range(17)], file=sys.stderr)
-    print(open_log()[-1500:], hex(pixel(60, 300)), hex(pixel(5, 5)), file=sys.stderr)
+    print(everything()[-1500:], hex(pixel(60, 300)), hex(pixel(5, 5)), file=sys.stderr)
     sys.exit(1)
 def until(what, check, timeout=6.0):
     deadline = time.monotonic() + timeout
@@ -87,9 +102,9 @@ if word(4) != 7: fail("both buttons together must not change volume")
 hold(1, 2.4); until("held button repeats to the top", lambda: word(4) == 15)
 
 # Home -> Sounds (a test program: make test-audio builds it into the image).
-until("Home app", lambda: "home: ready" in open_log(), 90)
+until("Home app", lambda: "home: ready" in everything(), 90)
 time.sleep(1)
-open_icon("sounds")
+open_app("sounds")
 until("Sounds shows the volume bar", lambda: bar(15), 60)
 
 before = word(11)
@@ -100,7 +115,8 @@ until("chime starts", lambda: word(8) == 1 and (word(9) == 2 or (word(9) == 0 an
 until("chime finishes", lambda: word(9) == 0 and word(3) & 1 == 0, 4)
 frames = word(11)
 if not 0.55 * 48000 <= frames <= 0.75 * 48000: fail(f"chime length {frames} frames")
-if not 15000 <= word(10) <= 16384: fail(f"chime peak {word(10)} at full volume")
+# (the speaker's 200 Hz high-pass, services/audio/protect.rs, overshoots a little as a note starts)
+if not 15000 <= word(10) <= 1.02 * 16384: fail(f"chime peak {word(10)} at full volume")
 
 tap(190, 530)  # "-" plays a click at the new level
 until("on-screen minus", lambda: word(4) == 14 and bar(14))

@@ -10,15 +10,14 @@ import home_grid
 import run
 
 SCRIPT = r'''#!/usr/bin/env python3
-import os, struct, sys, time
+import mmap, os, struct, sys, time
 
-ram = open(sys.argv[1], "rb")
+ram = open(sys.argv[1], "r+b")
+log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
 
 def text():
-    ram.seek(0x09220000)
-    log = ram.read(4096)
     count = struct.unpack_from("<I", log, 4)[0]
-    data = log[8:]
+    data = bytes(log[8:4096])
     if count <= len(data):
         return data[:count].decode(errors="replace")
     start = count % len(data)
@@ -54,9 +53,9 @@ def tap(x, y):
 
 until("Home did not start", lambda: "home: ready" in everything())
 shown = home_shown()
-open_icon("cache")
+open_app("cache")
 until("Cache did not return to Home", lambda: home_shown() > shown)
-open_icon("pressure")
+open_app("pressure")
 until("Foreground allocation failed",
       lambda: "memory test: foreground allocation survived" in everything())
 log = everything()

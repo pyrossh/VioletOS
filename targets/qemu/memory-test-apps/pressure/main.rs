@@ -15,7 +15,7 @@ fn main() {
     assert!(free_kib >= 32 * 1024 && report.contains(" cache="), "{report}");
     println!("memory test: allocating past the free pool");
     let mut allocation = vec![0u8; (free_kib + 8192) * 1024];
-    for page in allocation.chunks_mut(65536) {
+    for page in allocation.chunks_mut(4096) {
         page[0] = 1;
     }
     std::hint::black_box(&mut allocation);
