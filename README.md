@@ -322,7 +322,7 @@ The [handset README](targets/moto-g-pure/README.md) records the bring-up and eac
 | `make test-system` | The end-to-end test: four short verified-boot boots, then two boots of one image, for what needs the real kernel, MMU, boot path or the real system call dispatch; it rebuilds the normal image afterwards. |
 | `make test-ci` | The QEMU test CI runs (`test_open_apps.py`, two boots), on the normal image `test-system` leaves behind. |
 
-The target is the whole loop in under 10 minutes. On December 26, 2026 its three parts took 397 s (6 min 37 s) one after another, on an 11-core Apple Silicon Mac with the images already built once (the builds are incremental): `test-unit` 109 s, `test-system` 240 s and `test-ci` 47 s.
+The target is the whole loop in under 10 minutes. On December 26, 2026 its three parts took 306 s (5 min 6 s) one after another, on an 11-core Apple Silicon Mac with the images already built once (the builds are incremental): `test-unit` 52 s, `test-system` 207 s and `test-ci` 46 s. The first `test-unit` takes a minute or two longer, because the TLA+ checker then goes through every model.
 
 **Write a host integration test, not a QEMU suite.** A new QEMU suite builds its own image and boots it, serially, and eleven of them had grown to about 15 minutes. A test in `tests/integration` builds its own phone in memory, runs in milliseconds beside the others and runs in CI. Use QEMU only for what a host cannot show (real page tables, real signal delivery, the boot path), and add it to [test_system.py](targets/qemu/test_system.py) within its two boots. [docs/test-map.md](docs/test-map.md) lists where every assertion of the old suites went, including the few that were dropped and why.
 
