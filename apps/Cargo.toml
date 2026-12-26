@@ -1,5 +1,5 @@
 # The built-in open apps (Rust), built by tools/build_initfs.py for
-# armv7-unknown-linux-musleabihf. Each runs under the Open Runtime as an
+# aarch64-unknown-linux-musl. Each runs under the Open Runtime as an
 # ordinary Linux program; lib/violet is their shared crate.
 [workspace]
 resolver = "2"

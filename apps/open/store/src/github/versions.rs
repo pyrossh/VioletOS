@@ -195,7 +195,7 @@ pub(super) fn guard_update(existing: bool, prior: bool, selected: bool) -> Resul
     }
 }
 
-fn candidates(data: &[u8], pkg_id: &str, arch: TargetArch) -> Result<Vec<ReleaseAsset>, String> {
+fn candidates(data: &[u8], pkg_id: &str) -> Result<Vec<ReleaseAsset>, String> {
     let json = json::parse(data).map_err(|_| "Malformed GitHub release list")?;
     let releases = json.as_arr().ok_or("Malformed GitHub release list")?;
     let mut out = Vec::new();
@@ -211,7 +211,7 @@ fn candidates(data: &[u8], pkg_id: &str, arch: TargetArch) -> Result<Vec<Release
         {
             continue;
         }
-        match pick_asset_in_release(release, pkg_id, arch) {
+        match pick_asset_in_release(release, pkg_id) {
             Ok(Some(asset)) if asset.digest.is_some() => out.push(asset),
             Ok(_) => {},
             Err(error) => { first_error.get_or_insert(error); }
@@ -266,7 +266,7 @@ pub fn fetch_versions(repo: &str, pkg_id: &str) -> Result<Vec<Version>, String> 
     if resp.status != 200 {
         return Err(format!("GitHub returned HTTP {}", resp.status));
     }
-    pin_versions(&repo, candidates(&resp.body, pkg_id, TargetArch::current())?, |tag| {
+    pin_versions(&repo, candidates(&resp.body, pkg_id)?, |tag| {
         resolve_ref(&repo, "tags", tag)
     })
 }
@@ -489,7 +489,7 @@ mod tests {
         let release = format!(
             r#"[{{"tag_name":"v1","assets":[{{"name":"checklist-aarch64.elf","browser_download_url":"https://example.com/a.elf","size":200,"digest":"sha256:{digest}"}}]}},{{"tag_name":"v0","assets":[{{"name":"checklist.elf","browser_download_url":"https://example.com/a.elf","size":100}}]}}]"#
         );
-        let found = candidates(release.as_bytes(), "checklist", TargetArch::Aarch64).unwrap();
+        let found = candidates(release.as_bytes(), "checklist").unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].tag.as_deref(), Some("v1"));
         assert!(verify_asset(&found[0], 200, &digest).is_ok());
@@ -519,7 +519,7 @@ mod tests {
             {{"tag_name":"unresolved","assets":[{{"name":"app.elf","browser_download_url":"https://example.com/missing.elf","size":20,"digest":"sha256:{digest}"}}]}},
             {{"tag_name":"good","assets":[{{"name":"app.elf","browser_download_url":"https://example.com/good.elf","size":20,"digest":"sha256:{digest}"}}]}}
         ]"#);
-        let assets = candidates(releases.as_bytes(), "app", TargetArch::Aarch64).unwrap();
+        let assets = candidates(releases.as_bytes(), "app").unwrap();
         assert_eq!(assets.len(), 2);
         let versions = pin_versions("owner/app", assets.clone(), |tag| {
             if tag == "good" { Ok("b".repeat(40)) } else { Err("GitHub returned HTTP 503".into()) }
@@ -544,13 +544,13 @@ mod tests {
             } else { Ok(false) }
         };
         let choose = |updating, installed| select_release_asset(
-            releases.as_bytes(), "app", TargetArch::Aarch64, updating, installed, prepare,
+            releases.as_bytes(), "app", updating, installed, prepare,
         );
         assert!(choose(false, None).unwrap_err().contains("Retry Install"));
         assert!(choose(true, Some("v2")).unwrap_err().contains("Retry Update"));
         // A transient outage must stop selection at the first candidate too.
         let mut attempted = Vec::new();
-        let error = select_release_asset(releases.as_bytes(), "app", TargetArch::Aarch64,
+        let error = select_release_asset(releases.as_bytes(), "app",
             true, Some("v2"), |asset| { attempted.push(asset.tag.clone()); Err::<(), _>("HTTP 503".into()) }).unwrap_err();
         assert!(error.contains("HTTP 503") && error.contains("installed version kept"));
         assert_eq!(attempted, vec![Some("v4".into())]);
@@ -562,13 +562,13 @@ mod tests {
             &format!(r#""browser_download_url":"https://example.com/v4.json","size":20,"digest":"sha256:{digest}""#),
             r#""browser_download_url":"https://example.com/v4.json","size":20,"digest":"sha256:invalid""#,
         );
-        assert!(select_release_asset(bad_policy_digest.as_bytes(), "app", TargetArch::Aarch64,
+        assert!(select_release_asset(bad_policy_digest.as_bytes(), "app",
             false, None, |_| Ok(())).unwrap_err().contains("Could not verify release"));
 
         // The valid fresh-only policy is an authorization denial, never a
         // malformed-candidate reason to select the previous replacement.
         let (selected, fresh_only) = select_release_asset(
-            releases.as_bytes(), "app", TargetArch::Aarch64, true, Some("v2"), |_| Ok(true),
+            releases.as_bytes(), "app", true, Some("v2"), |_| Ok(true),
         ).unwrap().unwrap();
         assert_eq!(selected.tag.as_deref(), Some("v4"));
         assert!(guard_update(true, false, fresh_only).is_err());

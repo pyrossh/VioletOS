@@ -28,20 +28,6 @@ const MAX_REDIRECTS: usize = 5;
 const CACHE_FILE: &str = "/data/store";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum TargetArch {
-    Aarch64,
-    Armv7,
-}
-
-impl TargetArch {
-    pub const fn current() -> Self {
-        {
-            TargetArch::Aarch64
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RepoKind {
     Games,
     Tools,
@@ -713,8 +699,8 @@ pub fn verify_vbdl_header(bytes: &[u8]) -> Result<u32, &'static str> {
     Ok(total_size)
 }
 
-/// Validate ELF magic, endianness, class, machine architecture, and 8 MiB limit.
-pub fn verify_elf(bytes: &[u8], arch: TargetArch) -> Result<(), &'static str> {
+/// Validate ELF magic, endianness, class, machine architecture (AArch64), and 8 MiB limit.
+pub fn verify_elf(bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.is_empty() || bytes.len() > MAX_ELF_BYTES {
         return Err("Binary exceeds 8 MiB limit");
     }
@@ -725,17 +711,8 @@ pub fn verify_elf(bytes: &[u8], arch: TargetArch) -> Result<(), &'static str> {
         return Err("ELF is not little-endian");
     }
     let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
-    match arch {
-        TargetArch::Aarch64 => {
-            if bytes[4] != 2 || machine != 183 {
-                return Err("Binary is not an AArch64 ELF");
-            }
-        }
-        TargetArch::Armv7 => {
-            if bytes[4] != 1 || machine != 40 {
-                return Err("Binary is not an ARMv7 ELF");
-            }
-        }
+    if bytes[4] != 2 || machine != 183 {
+        return Err("Binary is not an AArch64 ELF");
     }
     Ok(())
 }
@@ -836,12 +813,8 @@ pub fn parse_search_json(bytes: &[u8]) -> Result<Vec<RemoteRepo>, String> {
 }
 
 #[cfg(test)]
-pub fn pick_release_asset(
-    releases_json: &[u8],
-    pkg_id: &str,
-    arch: TargetArch,
-) -> Result<Option<ReleaseAsset>, String> {
-    select_release_asset(releases_json, pkg_id, arch, false, None, |_| Ok(()))
+pub fn pick_release_asset(releases_json: &[u8], pkg_id: &str) -> Result<Option<ReleaseAsset>, String> {
+    select_release_asset(releases_json, pkg_id, false, None, |_| Ok(()))
         .map(|selected| selected.map(|(asset, ())| asset))
 }
 
@@ -852,7 +825,6 @@ pub fn pick_release_asset(
 fn select_release_asset<T>(
     releases_json: &[u8],
     pkg_id: &str,
-    arch: TargetArch,
     updating: bool,
     installed_tag: Option<&str>,
     mut prepare: impl FnMut(&ReleaseAsset) -> Result<T, String>,
@@ -875,7 +847,7 @@ fn select_release_asset<T>(
                 format!("Could not verify release ({error}). Retry Install.")
             }
         };
-        match pick_asset_in_release(rel, pkg_id, arch).map_err(report)? {
+        match pick_asset_in_release(rel, pkg_id).map_err(report)? {
             Some(asset) => {
                 let prepared = prepare(&asset).map_err(report)?;
                 return Ok(Some((asset, prepared)));
@@ -891,7 +863,7 @@ fn select_release_asset<T>(
     Ok(None)
 }
 
-fn pick_asset_in_release(rel: &json::Val, pkg_id: &str, arch: TargetArch) -> Result<Option<ReleaseAsset>, String> {
+fn pick_asset_in_release(rel: &json::Val, pkg_id: &str) -> Result<Option<ReleaseAsset>, String> {
     let pkg_lower = pkg_id.to_ascii_lowercase();
     let Some(assets) = rel.get("assets").and_then(|v| v.as_arr()) else {
         return Ok(None);
@@ -927,19 +899,14 @@ fn pick_asset_in_release(rel: &json::Val, pkg_id: &str, arch: TargetArch) -> Res
             || lower.contains("armhf")
             || lower.contains("aarch32");
         let is_x86 = lower.contains("x86_64") || lower.contains("amd64");
-        if is_x86 {
+        // Phones run ARM64 programs only. A name without an architecture stays
+        // a candidate: the program itself is checked once it is here (verify_elf).
+        if is_x86 || (is_arm32 && !is_arm64) {
             continue;
         }
-        match arch {
-            TargetArch::Aarch64 if is_arm32 && !is_arm64 => continue,
-            TargetArch::Armv7 if is_arm64 && !is_arm32 => continue,
-            _ => {}
-        }
         let mut score = 6i32;
-        match arch {
-            TargetArch::Aarch64 if is_arm64 => score += 10,
-            TargetArch::Armv7 if is_arm32 => score += 10,
-            _ => {}
+        if is_arm64 {
+            score += 10;
         }
         if kind == AssetKind::Vbdl {
             score += 1;
@@ -1365,7 +1332,7 @@ fn install_or_update_from_github(
         let installed_tag = receipt.as_ref()
             .filter(|r| r.repo == repo && !matches!(r.version.as_str(), "Source" | "Release"))
             .map(|r| r.version.as_str());
-        match select_release_asset(&resp.body, &pkg_id, TargetArch::current(), existing || replace, installed_tag, |asset| {
+        match select_release_asset(&resp.body, &pkg_id, existing || replace, installed_tag, |asset| {
             let commit = asset.tag.as_deref().and_then(|tag| versions::resolve_ref(&repo, "tags", tag).ok());
             let fresh_only = release_policy(asset, commit.as_deref())?;
             Ok((commit, fresh_only))
@@ -1420,7 +1387,7 @@ fn install_or_update_from_github(
                     };
                     if resp.status != 200 { return failed(format!("Download returned HTTP {}", resp.status)); }
                     if let Err(e) = versions::verify_asset(asset, resp.body.len() as u64, &sha256_hex(&resp.body)) { return failed(e); }
-                    if let Err(e) = verify_elf(&resp.body, TargetArch::current()) { return failed(e.into()); }
+                    if let Err(e) = verify_elf(&resp.body) { return failed(e.into()); }
                     resp.body
                 }
                 None => return InstallOutcome::NoRelease {
@@ -1669,7 +1636,7 @@ mod tests {
             ]},
             {"assets":[{"name":"clock.elf","size":256,"browser_download_url":"https://example.com/clock.elf"}]}
         ]"#;
-        let asset = pick_release_asset(releases, "clock", TargetArch::Aarch64).unwrap().unwrap();
+        let asset = pick_release_asset(releases, "clock").unwrap().unwrap();
         assert_eq!(asset.url, "https://example.com/clock.elf");
     }
 
@@ -1678,7 +1645,7 @@ mod tests {
         for bad in [b"{".as_slice(), br#"{"items":[]} extra"#] {
             assert!(parse_search_json(bad).is_err());
         }
-        assert!(pick_release_asset(b"[]oops", "clock", TargetArch::Aarch64).is_err());
+        assert!(pick_release_asset(b"[]oops", "clock").is_err());
     }
 
     #[test]
@@ -1689,11 +1656,11 @@ mod tests {
             {{"tag_name":"v2","assets":[{{"name":"clock-aarch64.elf","size":120,"browser_download_url":"https://example.com/v2.elf"}}]}},
             {{"tag_name":"v1","assets":[{{"name":"clock-aarch64.elf","size":120,"browser_download_url":"https://example.com/v1.elf","digest":"sha256:{digest}"}}]}}
         ]"#);
-        assert!(pick_release_asset(releases.as_bytes(), "clock", TargetArch::Aarch64).unwrap_err().contains("Could not verify release"));
+        assert!(pick_release_asset(releases.as_bytes(), "clock").unwrap_err().contains("Could not verify release"));
         let verified = format!(r#"[{{"tag_name":"v1","assets":[{{"name":"clock-aarch64.elf","size":120,"browser_download_url":"https://example.com/v1.elf","digest":"sha256:{digest}"}}]}}]"#);
-        let selected = pick_release_asset(verified.as_bytes(), "clock", TargetArch::Aarch64).unwrap().unwrap();
+        let selected = pick_release_asset(verified.as_bytes(), "clock").unwrap().unwrap();
         let only_bad = br#"[{"tag_name":"v3","assets":[{"name":"clock.elf","size":120,"browser_download_url":"https://example.com/v3.elf","digest":"sha256:invalid"}]}]"#;
-        assert!(pick_release_asset(only_bad, "clock", TargetArch::Aarch64).is_err(), "invalid releases cannot enable source fallback");
+        assert!(pick_release_asset(only_bad, "clock").is_err(), "invalid releases cannot enable source fallback");
         // A real artifact mismatch is terminal after selection and is not a
         // reason to fall through to another release.
         assert!(versions::verify_asset(&selected, 120, &"b".repeat(64)).is_err());
@@ -1737,7 +1704,7 @@ mod tests {
     }
 
     #[test]
-    fn picks_release_asset_for_target_architecture_and_size_limit() {
+    fn picks_the_arm64_release_asset_within_the_size_limit() {
         let releases = br#"[
             {
                 "tag_name": "v0.1.0",
@@ -1750,12 +1717,16 @@ mod tests {
                 ]
             }
         ]"#;
-        let a64 = pick_release_asset(releases, "kino", TargetArch::Aarch64).unwrap().unwrap();
-        assert_eq!(a64.name, "kino-violet-aarch64.elf");
-        let a32 = pick_release_asset(releases, "kino", TargetArch::Armv7).unwrap().unwrap();
-        assert_eq!(a32.name, "kino-armv7.elf");
-        let empty = pick_release_asset(b"[]", "kino", TargetArch::Aarch64).unwrap();
-        assert!(empty.is_none());
+        let picked = pick_release_asset(releases, "kino").unwrap().unwrap();
+        assert_eq!(picked.name, "kino-violet-aarch64.elf");
+        assert!(pick_release_asset(b"[]", "kino").unwrap().is_none());
+        // Other architectures' builds are not offered, even when there is nothing else.
+        for name in ["kino-armv7.elf", "kino-arm32.elf", "kino-armhf.elf", "kino-aarch32.elf", "kino-x86_64.elf", "kino-amd64.vbdl"] {
+            let only = format!(
+                r#"[{{"tag_name": "v0.1.0", "assets": [{{"name": "{name}", "browser_download_url": "https://example.com/{name}", "size": 900000}}]}}]"#
+            );
+            assert!(pick_release_asset(only.as_bytes(), "kino").unwrap().is_none(), "{name}");
+        }
     }
 
     #[test]
@@ -1778,16 +1749,15 @@ mod tests {
     fn verifies_elf_architecture_and_rejects_bad_binaries() {
         let arm64 = fake_elf(2, 183, b"caps: net\n\x0a\x00VMF1");
         let arm32 = fake_elf(1, 40, b"");
-        assert!(verify_elf(&arm64, TargetArch::Aarch64).is_ok());
-        assert!(verify_elf(&arm64, TargetArch::Armv7).is_err());
-        assert!(verify_elf(&arm32, TargetArch::Armv7).is_ok());
-        assert!(verify_elf(&arm32, TargetArch::Aarch64).is_err());
-        assert!(verify_elf(b"not an elf", TargetArch::Aarch64).is_err());
+        assert!(verify_elf(&arm64).is_ok());
+        assert_eq!(verify_elf(&arm32), Err("Binary is not an AArch64 ELF"));
+        assert!(verify_elf(&fake_elf(2, 62, b"")).is_err(), "x86_64");
+        assert!(verify_elf(b"not an elf").is_err());
         let mut big_endian = arm64.clone();
         big_endian[5] = 2;
-        assert!(verify_elf(&big_endian, TargetArch::Aarch64).is_err());
+        assert!(verify_elf(&big_endian).is_err());
         let oversized = vec![0u8; MAX_ELF_BYTES + 1];
-        assert!(verify_elf(&oversized, TargetArch::Aarch64).is_err());
+        assert!(verify_elf(&oversized).is_err());
     }
 
     #[test]
@@ -1872,12 +1842,13 @@ mod tests {
                 ]
             }
         ]"#;
-        let asset = pick_release_asset(releases, "ladybird", TargetArch::Aarch64).unwrap().unwrap();
+        let asset = pick_release_asset(releases, "ladybird").unwrap().unwrap();
         assert_eq!(asset.name, "ladybird-aarch64.vbdl");
         assert_eq!(asset.kind, AssetKind::Vbdl);
         assert_eq!(asset.size, 26_100_000);
-        // On armv7, aarch64 assets are skipped, and >512 MiB asset is also rejected.
-        assert!(pick_release_asset(releases, "ladybird", TargetArch::Armv7).unwrap().is_none());
+        // An asset over 512 MiB is not offered, even when there is nothing else.
+        let huge = br#"[{"tag_name": "v1.0.0", "assets": [{"name": "ladybird-aarch64.vbdl", "browser_download_url": "https://example.com/huge.vbdl", "size": 600000000}]}]"#;
+        assert!(pick_release_asset(huge, "ladybird").unwrap().is_none());
     }
 
     #[test]
