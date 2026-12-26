@@ -155,6 +155,9 @@ mod ota {
             MANIFEST => match u.manifest(&mut raw) {
                 Ok(s) if m.value as usize <= 512 - 40 => {
                     let at = m.value as usize;
+                    if at == 0 {
+                        u.judge();
+                    }
                     let mut r = Message::result(0);
                     r.data.copy_from_slice(&s[at..at + 32]);
                     r.tail.copy_from_slice(&s[at + 32..at + 40]);
@@ -315,6 +318,9 @@ mod ota {
             MANIFEST => match u.manifest(&mut raw) {
                 Ok(s) if m.value as usize <= 512 - 40 => {
                     let at = m.value as usize;
+                    if at == 0 {
+                        u.judge();
+                    }
                     let mut r = Message::result(0);
                     r.data.copy_from_slice(&s[at..at + 32]);
                     r.tail.copy_from_slice(&s[at + 32..at + 40]);

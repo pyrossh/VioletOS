@@ -13,7 +13,8 @@
 //!   back, checks the signature itself (system/package-manager/ota.rs) and
 //!   only then asks Storage to switch. Storage switches only if the digest it
 //!   holds covers exactly the sectors named and equals the one the
-//!   supervisor checked; any write since the hash cancels it. Once the
+//!   supervisor checked; any write since the hash cancels it, and so does a
+//!   manifest sent since the supervisor read one (`judge`). Once the
 //!   system has run healthy the supervisor asks Storage to mark the running
 //!   slot successful, so the bootloader stops spending its tries.
 //!
@@ -87,7 +88,8 @@ pub enum Error {
     Bounds,
     Io,
     Metadata(slot::Error),
-    /// A hash step that does not continue where the last one stopped.
+    /// A hash step that does not continue where the last one stopped, or a
+    /// switch to a manifest the supervisor has not read.
     Order,
     /// The supervisor's digest is not what Storage read back, or nothing was hashed.
     Digest,
@@ -139,10 +141,12 @@ pub struct Staged {
     back: bool,
     /// The other slot was written, or made ready for it, since the phone started.
     written: bool,
+    /// The supervisor began to read the manifest that is there now (`judge`).
+    judged: bool,
 }
 impl Staged {
     const fn new() -> Staged {
-        Staged { manifest: None, approved: None, as_try: false, back: false, written: false }
+        Staged { manifest: None, approved: None, as_try: false, back: false, written: false, judged: false }
     }
     /// A new manifest: whatever was approved was something else.
     fn put(&mut self, manifest: Option<Sector>) {
@@ -170,6 +174,12 @@ impl Staged {
     /// An owner's system may touch the disk only once it is approved.
     fn permits(&self, manifest: &Sector) -> Result<(), Error> {
         if owners(manifest) && self.approved.is_none() { Err(Error::Approval) } else { Ok(()) }
+    }
+    /// The other slot may start with this manifest: the one the supervisor
+    /// judged, and approved if it is an owner's.
+    fn may_start(&self, manifest: &Sector) -> Result<(), Error> {
+        self.permits(manifest)?;
+        if self.judged { Ok(()) } else { Err(Error::Order) }
     }
 }
 
@@ -362,6 +372,12 @@ impl Updater {
         self.hashed += count;
         Ok(self.hashed)
     }
+    /// The supervisor starts to read the manifest, to judge it. The file
+    /// bridge's requests are served while it does: a manifest that comes after
+    /// this was not judged, and took the approval of the one before with it.
+    pub fn judge(&mut self) {
+        self.staged.judged = true;
+    }
     /// The manifest sector: the last sector of the inactive slot.
     /// The one sent in this boot if there is one, else what the disk holds.
     pub fn manifest(&self, m: &mut impl Medium) -> Result<Sector, Error> {
@@ -388,7 +404,7 @@ impl Updater {
         if &self.digest(sectors)? != expect {
             return Err(Error::Digest);
         }
-        self.staged.permits(&self.manifest(m)?)?;
+        self.staged.may_start(&self.manifest(m)?)?;
         self.guard(m)?;
         if let Some(mut p) = self.staged.manifest {
             let at = self.lba(self.capacity() - 1, 1)?;
@@ -662,6 +678,10 @@ impl FogonaAbUpdater {
         self.hashed += count;
         Ok(self.hashed)
     }
+    /// As `Updater::judge`.
+    pub fn judge(&mut self) {
+        self.staged.judged = true;
+    }
     pub fn manifest(&self, m: &mut impl FogonaSlotMedium) -> Result<Sector, Error> {
         let (_, cap) = self.slot.ok_or(Error::Unavailable)?;
         if let Some(p) = self.staged.manifest {
@@ -682,7 +702,7 @@ impl FogonaAbUpdater {
         if &self.digest(sectors)? != expect {
             return Err(Error::Digest);
         }
-        self.staged.permits(&self.manifest(m)?)?;
+        self.staged.may_start(&self.manifest(m)?)?;
         if !self.proven(m)? {
             return Err(Error::Trial);
         }

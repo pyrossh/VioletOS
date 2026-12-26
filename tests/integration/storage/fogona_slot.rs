@@ -862,6 +862,7 @@ fn fogona_ab_full_ping_pong_a_to_b_to_a_with_guid_swap_and_trial_lock() {
     assert_eq!(read_slot_attr(&mut dev.lun5, dev.cap5, BootSlot::B).unwrap().0, UNBOOTABLE_ATTR);
 
     // Switch A -> B: B armed as counted trial (`0x37`) + active Type GUIDs; A demoted to proven fallback + INACTIVE_TYPE_GUID; bBootLunEn=2.
+    u.judge();
     u.switch(&mut dev, 16, &digest_v2).unwrap();
     assert_eq!(dev.boot_lun_en, 2);
     let attr_b = read_slot_attr(&mut dev.lun5, dev.cap5, BootSlot::B).unwrap();
@@ -907,6 +908,7 @@ fn fogona_ab_full_ping_pong_a_to_b_to_a_with_guid_swap_and_trial_lock() {
     let mut h3 = Sha256::new();
     h3.update(&v3_img);
     let digest_v3 = h3.finish();
+    u2.judge();
     u2.switch(&mut dev, 16, &digest_v3).unwrap();
 
     // A armed as trial with active GUIDs restored; B demoted to proven fallback + INACTIVE_TYPE_GUID; bBootLunEn=1.
@@ -964,6 +966,7 @@ fn fogona_interrupted_write_recovery_both_directions_preserves_running_slot() {
         let mut h = Sha256::new();
         h.update(&new_img);
         let d = h.finish();
+        u2.judge();
         u2.switch(&mut dev, 16, &d).unwrap();
         assert_eq!(
             GptBootModel::choose_slot(&mut dev.lun3, dev.cap3, &mut dev.lun5, dev.cap5),
@@ -996,6 +999,7 @@ fn fogona_bidirectional_rollback_a_b_a_and_b_a_b_restores_proven_slot_and_guids(
         assert_eq!(u.hash(&mut dev, 0, 16), Ok(16));
         let mut h = Sha256::new();
         h.update(&bad_img);
+        u.judge();
         u.switch(&mut dev, 16, &h.finish()).unwrap();
 
         // Active Type GUIDs are now on `target_slot`, `INACTIVE_TYPE_GUID` on `start_slot`.
@@ -1052,6 +1056,7 @@ fn fogona_bidirectional_rollback_a_b_a_and_b_a_b_restores_proven_slot_and_guids(
         assert_eq!(u_fix.hash(&mut dev, 0, 16), Ok(16));
         let mut hf = Sha256::new();
         hf.update(&fix_img);
+        u_fix.judge();
         u_fix.switch(&mut dev, 16, &hf.finish()).unwrap();
         assert_eq!(
             GptBootModel::choose_slot(&mut dev.lun3, dev.cap3, &mut dev.lun5, dev.cap5),
@@ -1098,15 +1103,36 @@ fn fogona_owner_system_waits_for_its_approval_before_the_fallback_is_touched() {
     other[200] = b'x';
     u.write_bytes(&mut dev, last, &other).unwrap();
     assert_eq!(u.hash(&mut dev, 0, 16), Ok(16));
+    u.judge();
     assert_eq!(u.switch(&mut dev, 16, &sha(&img)), Err(Error::Approval));
     assert_eq!(dev.boot_lun_en, 1);
     u.write_bytes(&mut dev, last, &own).unwrap();
     Approvals::<FogonaUfs>::approve(&mut u, &approval, false).unwrap();
     assert_eq!(u.hash(&mut dev, 0, 16), Ok(16));
+    u.judge();
     u.switch(&mut dev, 16, &sha(&img)).unwrap();
     assert_eq!(read_slot_attr(&mut dev.lun5, dev.cap5, BootSlot::B).unwrap().0, TRIAL_ATTR);
     assert_eq!(dev.lun5.sectors.get(&(ab.target.first_sector + u64::from(last))), Some(&own));
     assert_eq!(Approvals::<FogonaUfs>::staged(&mut u).approved(), None);
+}
+
+#[test]
+fn fogona_a_manifest_that_comes_after_the_judgement_does_not_make_a_try_an_install() {
+    use super::slotwrite::Error;
+    use slot_health::{read_slot_attr, BootSlot, UNBOOTABLE_ATTR};
+
+    // The person said yes to one start of an owner's system, and the supervisor judged it so.
+    let (mut dev, stamp, _) = FogonaUfs::new(BootSlot::A, 0x11, 0x22);
+    dev.open_ab(&stamp).unwrap();
+    let mut u = dev.updater();
+    let digest = staged(&mut dev, &mut u, 0x44, true);
+    // Any other manifest over the same image takes that yes away; the switch must not go on without it.
+    let last = u.capacity() - 1;
+    u.write_bytes(&mut dev, last, &[0x4d; 512]).unwrap();
+    assert_eq!(u.hash(&mut dev, 0, 16), Ok(16));
+    assert_eq!(u.switch(&mut dev, 16, &digest), Err(Error::Order));
+    assert_eq!(read_slot_attr(&mut dev.lun5, dev.cap5, BootSlot::B).unwrap().0, UNBOOTABLE_ATTR);
+    assert_eq!(dev.boot_lun_en, 1);
 }
 
 #[test]
@@ -1307,6 +1333,7 @@ fn staged(dev: &mut FogonaUfs, u: &mut super::slotwrite::FogonaAbUpdater, seed: 
     Approvals::<FogonaUfs>::approve(u, &sha256(&own[..OWNER_BLOCK]), as_try).unwrap();
     u.write_bytes(dev, 0, &img).unwrap();
     assert_eq!(u.hash(dev, 0, 16), Ok(16));
+    u.judge();
     sha256(&img)
 }
 
@@ -1961,6 +1988,7 @@ fn fogona_ramdisk_ab_switch_stubs_only_target_init_boot_and_preserves_running_sl
         assert_eq!(u.hash(&mut dev, 0, sectors), Ok(sectors));
         let mut h = Sha256::new();
         h.update(&img);
+        u.judge();
         u.switch(&mut dev, sectors, &h.finish()).unwrap();
 
         // Target init_boot_<target> is stubbed to a clean 4 KiB empty boot v4 header (`ramdisk_size = 0`).

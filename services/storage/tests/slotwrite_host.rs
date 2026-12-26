@@ -180,6 +180,7 @@ fn staged(seed: u8, n: usize) -> (Disk, Updater, Vec<Sector>) {
     u.write(&mut d, 0, &mut img).unwrap();
     let mut manifest = [[0x4du8; 512]; 1];
     u.write(&mut d, 39, &mut manifest).unwrap();
+    u.judge();
     (d, u, img)
 }
 
@@ -302,6 +303,7 @@ fn nothing_is_written_or_switched_while_the_running_slot_is_a_trial() {
     // Nor can A, which holds a proven image already, be switched to by hash and apply alone.
     u.hash(&mut d, 0, 4).unwrap();
     let digest = u.digest(4).unwrap();
+    u.judge();
     assert_eq!(u.switch(&mut d, 4, &digest), Err(Error::Trial));
     assert!(!d.log.iter().any(|op| matches!(op, Op::Write(_))));
     assert_eq!(d.control().slot(0), fallback);
@@ -325,6 +327,7 @@ fn a_switch_without_a_write_still_makes_a_counted_trial() {
     d.sectors[4][..32].copy_from_slice(&c.encode());
     let mut u = Updater::from_control(Some(GEO), &mut d);
     u.hash(&mut d, 0, 5).unwrap();
+    u.judge();
     u.switch(&mut d, 5, &digest_of(&img)).unwrap();
     let b = d.control().slot(1);
     assert_eq!(b, Slot { priority: 15, tries: ACTIVE_TRIES, successful: false, verity_corrupted: false });
@@ -400,6 +403,7 @@ fn an_owners_system_touches_the_disk_only_once_approved() {
     assert_eq!(u.switch(&mut d, 6, &digest_of(&img)), Err(Error::Approval));
     assert!(!d.control().bootable(1));
     approve(&mut u, &digest).unwrap();
+    u.judge();
     u.switch(&mut d, 6, &digest_of(&img)).unwrap();
     assert_eq!(d.sectors[56 + 39], own);
     assert_eq!(d.control().slot(1).tries, ACTIVE_TRIES);
@@ -420,6 +424,31 @@ fn an_owners_system_touches_the_disk_only_once_approved() {
     assert_eq!(approve(&mut u, &digest_of_bytes(&[0x4d; OWNER_BLOCK])), Err(Error::Approval));
     u.hash(&mut d, 0, 4).unwrap();
     u.switch(&mut d, 4, &digest_of(&img)).unwrap();
+}
+
+#[test]
+fn a_manifest_the_supervisor_did_not_read_is_never_switched_to() {
+    // tests/tla/Boot.tla found this: the supervisor judges the owner's system that the person approved,
+    // and before it asks for the switch the file bridge puts another manifest there and hashes again.
+    let mut d = running_a();
+    let mut u = Updater::from_control(Some(GEO), &mut d);
+    let (own, img) = (owners(1), image(6, 9));
+    u.write(&mut d, 39, &mut [own]).unwrap();
+    approve(&mut u, &digest_of_bytes(&own[..OWNER_BLOCK])).unwrap();
+    u.write(&mut d, 0, &mut img.clone()).unwrap();
+    u.hash(&mut d, 0, 6).unwrap();
+    assert_eq!(u.switch(&mut d, 6, &digest_of(&img)), Err(Error::Order), "nothing was judged yet");
+    u.judge();
+    u.write(&mut d, 39, &mut [[0x4d; 512]]).unwrap();
+    u.hash(&mut d, 0, 6).unwrap();
+    assert_eq!(u.switch(&mut d, 6, &digest_of(&img)), Err(Error::Order));
+    assert!(!d.control().bootable(1));
+    // Judged as it is now, it may start.
+    u.judge();
+    u.switch(&mut d, 6, &digest_of(&img)).unwrap();
+    // That served once.
+    u.hash(&mut d, 0, 6).unwrap();
+    assert_eq!(u.switch(&mut d, 6, &digest_of(&img)), Err(Error::Order));
 }
 
 /// Running B, proven, with the proven A it was updated from in the other slot.

@@ -110,6 +110,7 @@ impl Boot {
     }
     /// The supervisor's part ("update apply").
     fn apply(&mut self, disk: &mut Disk) -> Result<ota::Manifest, String> {
+        self.updater.judge();
         let staged = self.updater.manifest(disk).map_err(|e| format!("{e:?}"))?;
         let m = ota::check(&staged, TARGET, KEYS, self.version, GEO.sectors, crate::open::sha256, p256).map_err(|e| format!("{e:?}"))?;
         let digest = self.updater.digest(m.sectors()).map_err(|e| format!("{e:?}"))?;
@@ -303,6 +304,7 @@ fn shipped_owner_verify(manifest: &Sector, digest: Option<[u8; 32]>, approved: O
 /// sectors and the manifest's key ID beside it.
 fn ota_request(disk: &mut Disk, updater: &mut Updater, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32> {
     *sectors = 0;
+    updater.judge();
     let m = updater.manifest(disk).map_err(|_| 8u32)?;
     *key = u32::from_le_bytes(m[4..8].try_into().unwrap());
     let approved = Approvals::<Disk>::staged(updater).approved();
@@ -670,6 +672,7 @@ fn aarch64_file_bridge_stages_verifies_switches_and_marks_update() {
         let (d, u) = &mut *s;
         let digest = u.digest(expected_sectors).unwrap();
         assert_eq!(shipped_verify(&staged_manifest, Some(digest)), (7, expected_sectors, 0));
+        u.judge();
         u.switch(d, expected_sectors, &digest).unwrap();
     }
 
@@ -760,6 +763,7 @@ fn power_cut_sweep_over_slotwrite_preserves_bootable_slot_and_recovers() {
     u.write(&mut med, GEO.sectors - 1, &mut m_sec).unwrap();
     assert_eq!(u.hash(&mut med, 0, n_sectors), Ok(n_sectors));
     let digest = u.digest(n_sectors).unwrap();
+    u.judge();
     u.switch(&mut med, n_sectors, &digest).unwrap();
 
     let (base, log_len) = {
@@ -799,6 +803,7 @@ fn power_cut_sweep_over_slotwrite_preserves_bootable_slot_and_recovers() {
                     assert_eq!(retry_u.hash(&mut retry_med, 0, n_sectors), Ok(n_sectors));
                     let d = retry_u.digest(n_sectors).unwrap();
                     assert_eq!(d, digest);
+                    retry_u.judge();
                     retry_u.switch(&mut retry_med, n_sectors, &d).unwrap();
                 }
                 Some(1) => {
@@ -882,6 +887,7 @@ fn file_bridge_fault_mid_staging_fails_cleanly_and_recovers_on_retry() {
         let (d, u) = &mut *s;
         let digest = u.digest(n_sectors).unwrap();
         assert_eq!(shipped_verify(&u.manifest(d).unwrap(), Some(digest)), (7, n_sectors, 0));
+        u.judge();
         u.switch(d, n_sectors, &digest).unwrap();
         assert_eq!(d.bootloader(), Some(1));
         for (k, chunk) in image.chunks(512).enumerate() {
@@ -924,6 +930,7 @@ fn unhealthy_trial_boot_restarts_never_marks_and_rolls_back_preserving_data() {
         let mut s = slot_state.borrow_mut();
         let (d, u) = &mut *s;
         let digest = u.digest(n_sectors).unwrap();
+        u.judge();
         u.switch(d, n_sectors, &digest).unwrap();
     }
 
@@ -968,6 +975,7 @@ fn unhealthy_trial_boot_restarts_never_marks_and_rolls_back_preserving_data() {
         let mut s = slot_state.borrow_mut();
         let (d, u) = &mut *s;
         let digest = u.digest(n_sectors).unwrap();
+        u.judge();
         u.switch(d, n_sectors, &digest).unwrap();
         assert_eq!(d.bootloader(), Some(1));
         *u = Updater::from_control(Some(GEO), d);

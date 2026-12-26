@@ -40,6 +40,7 @@ impl Slots for Phone {
         self.1.read_bytes(&mut self.0, first, sectors.as_flattened_mut())
     }
     fn request(&mut self, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32> {
+        self.1.judge();
         let m = self.1.manifest(&mut self.0).map_err(|_| 8u32)?;
         *key = u32::from_le_bytes(m[4..8].try_into().unwrap());
         // verify.rs's numbers.
