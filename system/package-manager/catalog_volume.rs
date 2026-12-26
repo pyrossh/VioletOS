@@ -1,6 +1,6 @@
 use super::Disk;
 /// The largest catalog a bank holds: 1.4375 MiB on the handset
-/// (package_catalog), 1.9375 MiB on both QEMU architectures (large_catalog)
+/// (package_catalog), 1.9375 MiB on QEMU (large_catalog)
 /// (image/packages/package_format.py HANDSET_LIMIT and QEMU_LIMIT,
 /// supervisor.c CATALOG_LIMIT, emmc.rs PackageDisk::COUNT = 2 * BANK).
 #[cfg(package_catalog)]

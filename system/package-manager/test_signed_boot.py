@@ -25,7 +25,7 @@ repo = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repo / "tools"))
 sys.path.insert(0, str(repo / "image/packages"))
 from run import IMAGE, machine
-from package_format import HEADER, TRAILER, unpack
+from package_format import HEADER, TRAILER, catalog_limit, unpack
 import sign
 
 RADIO = 7
@@ -101,7 +101,7 @@ def boot_source(name, data, installed=False):
         p.wait()
 
 
-factory = unpack((IMAGE / "catalog.bin").read_bytes())
+factory = unpack((IMAGE / "catalog.bin").read_bytes(), catalog_limit("qemu"))
 target, pinned = sign.load_keys(IMAGE / "package-keys.json")
 assert target == "qemu"
 for identity, blob in factory.items():

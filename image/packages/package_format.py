@@ -265,6 +265,6 @@ def unpack(data, limit=LIMIT):
     return _parse(data, limit)[0]
 
 
-def floors(data):
+def floors(data, limit=LIMIT):
     """{component ID: version} from a catalog's floor record (empty without one)."""
-    return _parse(data)[1]
+    return _parse(data, limit)[1]

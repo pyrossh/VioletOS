@@ -497,6 +497,25 @@ class Format(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install(b"VPK1" + radio(9)[4:])
 
+    def test_staging_tool_takes_a_catalog_as_large_as_the_images(self):
+        import manage
+
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            sign.write_keys(self.keys.dev, d)
+            factory, state = d / "catalog.bin", d / "installed"
+            big = [self.keys.dev.sign(unsigned(i, size=0x3E000), 1) for i in (1, 4, 5, 6, 7)]
+            factory.write_bytes(pack(big + [self.keys.dev.sign(unsigned(3), 1)], limit=package_format.FACTORY_LIMIT))
+            self.assertGreater(factory.stat().st_size, package_format.LIMIT)
+            (d / "radio.vpk").write_bytes(self.keys.dev.sign(unsigned(7, size=0x3E000), 2))
+            manage.stage(state, factory, "install", d / "radio.vpk")
+            manage.stage(state, factory, "uninstall", "storage")
+            current = manage.launch_catalogs(state)[0].read_bytes()
+            limit = package_format.catalog_limit("qemu")
+            self.assertEqual(sorted(unpack(current, limit)), [1, 3, 4, 5, 7])
+            # Radio's version is above the factory's, so it is kept beside the packages.
+            self.assertEqual(floors(current, limit), {7: 2})
+
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--fixtures":

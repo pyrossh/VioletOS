@@ -95,7 +95,7 @@ def stage(directory, factory, action, argument):
             shipped = unpack(factory.read_bytes(), FACTORY_LIMIT) if current else dict(packages)
             # The highest version seen of each component, kept in the catalog
             # itself so that removing a component does not forget it.
-            kept = floors(installed)
+            kept = floors(installed, FACTORY_LIMIT)
             if action == "install":
                 data = Path(argument).read_bytes()
                 # The same checks the supervisor makes at boot: a signature by a
