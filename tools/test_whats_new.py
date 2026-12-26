@@ -95,7 +95,7 @@ class WhatsNew(unittest.TestCase):
                 self.assertLessEqual(len(packed), whats_new.MAX_ITEMS, f"{path.name} for {board}")
 
     def test_the_handset_builds_name_their_board(self):
-        for script, board in (("targets/moto-g-play-2024/build.py", "play"), ("targets/moto-g-pure/build64.py", "pure"), ("platform/sel4/loader/build.py", "pure")):
+        for script, board in (("targets/moto-g-play-2024/build.py", "play"), ("targets/moto-g-pure/build64.py", "pure")):
             self.assertIn(f'board="{board}"', (REPO / script).read_text(encoding="utf-8"), script)
 
 

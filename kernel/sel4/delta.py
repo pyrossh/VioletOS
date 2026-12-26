@@ -1,4 +1,4 @@
-"""The kernel's differences from upstream seL4, checked against delta.json.
+"""How the kernel's differences from upstream seL4 are checked against aarch64/delta.json.
 
 VioletOS does not run a verified seL4 configuration (README.md). What it can
 do is keep the list of differences exact: delta.json names every upstream file
@@ -8,23 +8,11 @@ value. The tree comparison checks content, not only names: a changed file must
 be exactly the pinned upstream file with the listed patch or script applied,
 and an added file must be exactly its listed source.
 
-    python3 kernel/sel4/delta.py            check the repository against delta.json
-    python3 kernel/sel4/delta.py --update   record the current source hashes
-    python3 kernel/sel4/delta.py --tree build/sel4/qemu/upstream \
-        --archive build/sel4/downloads/seL4-17.0.0.tar.gz
-                                            compare a prepared kernel tree with the pinned archive
-    python3 kernel/sel4/delta.py --cache build/sel4/qemu/kernel/CMakeCache.txt \
-        --archive build/sel4/downloads/seL4-17.0.0.tar.gz
-                                            compare a built configuration with the nearest verified one
-    python3 kernel/sel4/delta.py --tables   print README.md's tables
-
-kernel/sel4/build.py runs the tree comparison on every build, and after the
-kernel links it checks that only the listed stubs contain an SMC instruction.
+aarch64/build.py runs these checks on every kernel build and, with --check,
+against the repository alone.
 """
-import argparse
 import ast
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -35,11 +23,6 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-MANIFEST = HERE / "delta.json"
-
-
-def load(path=MANIFEST):
-    return json.loads(Path(path).read_text())
 
 
 def ignored(relative):
@@ -170,7 +153,7 @@ def patch_targets(text):
 
 
 def build_options(text):
-    """Every -D option kernel/sel4/build.py passes to the kernel's CMake, with how it is set.
+    """Every -D option a kernel build script passes to the kernel's CMake, with how it is set.
 
     {name: ("value", literal)} for "-DName=literal", and {name: ("expression",
     source)} for "-DName=" + expression. A second setting of an option, or one
@@ -199,11 +182,11 @@ def build_options(text):
 
 
 def option_errors(manifest, text):
-    """Do the options kernel/sel4/build.py sets match delta.json, names and values?"""
+    """Do the options a kernel build script sets match delta.json, names and values?"""
     try:
         options = build_options(text)
     except (SyntaxError, ValueError) as exc:
-        return [f"kernel/sel4/build.py: {exc}"]
+        return [f"the kernel build script: {exc}"]
     errors = []
     if sorted(options) != sorted(manifest["options"]):
         errors.append(f"kernel build options {sorted(options)} differ from delta.json's {sorted(manifest['options'])}")
@@ -217,56 +200,6 @@ def option_errors(manifest, text):
             errors.append(f"kernel build option {name}: build.py sets a {kind} ({actual}), delta.json records the other kind")
         elif entry.get(kind) != actual:
             errors.append(f"kernel build option {name} is {actual} in build.py, {entry.get(kind)} in delta.json")
-    return errors
-
-
-def source_errors(manifest, repo=REPO):
-    """Does the repository still match what delta.json records?"""
-    errors = []
-    repo = Path(repo)
-    for path, digest in manifest["sources"].items():
-        file = repo / path
-        if not file.is_file():
-            errors.append(f"kernel source missing: {path}")
-        elif hashlib.sha256(file.read_bytes()).hexdigest() != digest:
-            errors.append(f"kernel source changed since delta.json was reviewed: {path}")
-    listed = set(manifest["sources"])
-    for group in ("changed", "added"):
-        for path, entry in manifest[group].items():
-            origin = entry.get("from")
-            if origin and origin not in listed:
-                errors.append(f"{path}: its origin {origin} is not under sources")
-            if not entry.get("why"):
-                errors.append(f"{path}: no reason given")
-            if not entry.get("proof"):
-                errors.append(f"{path}: nothing says what the change does to the proofs")
-    for name, entry in manifest["options"].items():
-        if not entry.get("proof"):
-            errors.append(f"build option {name}: nothing says what it does to the proofs")
-    board = repo / "platform/sel4/board"
-    if board.is_dir():
-        present = {p.relative_to(repo).as_posix() for p in board.rglob("*") if p.is_file() and not ignored(p.as_posix())}
-        outside = set(manifest.get("not_in_kernel", {}))
-        for path in sorted(present - listed - outside):
-            errors.append(f"board file is neither a listed kernel source nor listed under not_in_kernel: {path}")
-    for patch in [p for p in manifest["sources"] if p.endswith(".patch")]:
-        if (repo / patch).is_file():
-            patched = {p for p, e in manifest["changed"].items() if e.get("from") == patch}
-            actual = set(patch_targets((repo / patch).read_text()))
-            if patched != actual:
-                errors.append(f"{patch} touches {sorted(actual)}, delta.json lists {sorted(patched)}")
-    loader = repo / "platform/sel4/loader/build.py"
-    for path, entry in manifest["added"].items():
-        pin = entry.get("handset", {}).get("factory_boot_sha256")
-        if pin and loader.is_file() and pin not in loader.read_text():
-            errors.append(f"{path}: platform/sel4/loader/build.py does not pin the factory boot image delta.json names")
-    script = repo / "kernel/sel4/build.py"
-    if script.is_file():
-        text = script.read_text()
-        errors += option_errors(manifest, text)
-        upstream = manifest["upstream"]
-        if f'"{upstream["name"]}"' not in text or upstream["sha256"] not in text:
-            errors.append("kernel/sel4/build.py does not pin the upstream archive delta.json names")
     return errors
 
 
@@ -338,20 +271,6 @@ def archive_texts(archive, names):
     return [found[n] for n in names]
 
 
-def nearest_verified_settings(manifest, archive):
-    near = manifest["nearest_verified"]
-    return verified_settings(archive_texts(archive, [*near.get("includes", []), near["config"]]))
-
-
-def enforce_configuration(cache_text, archive):
-    """Stop the build when its configuration is not the one delta.json
-    describes relative to the nearest verified configuration."""
-    manifest = load()
-    errors = configuration_errors(manifest, nearest_verified_settings(manifest, archive), cache_settings(cache_text))
-    if errors:
-        sys.exit("Kernel delta check failed (kernel/sel4/delta.json):\n  " + "\n  ".join(errors))
-
-
 def smc_sites(disassembly):
     """Functions of a disassembled kernel that contain an SMC instruction."""
     sites, symbol = set(), None
@@ -369,105 +288,10 @@ def smc_errors(manifest, disassembly):
     return [f"SMC instruction outside the listed stubs: in {name}" for name in sorted(map(str, smc_sites(disassembly) - allowed))]
 
 
-def handset_base(factory_boot_sha256, device_tree):
-    """The `derived` entry for a handset build's base device tree.
-
-    The tree is decompiled from the factory boot image, which is not in this
-    repository, so its content is pinned through that image's SHA-256.
-    """
-    manifest = load()
-    for path, entry in manifest["added"].items():
-        pin = entry.get("handset", {}).get("factory_boot_sha256")
-        if pin:
-            if factory_boot_sha256 != pin:
-                sys.exit(f"Kernel delta check failed: the factory boot image is not the one kernel/sel4/delta.json pins for {path}")
-            return {path: hashlib.sha256(device_tree).hexdigest()}
-    sys.exit("Kernel delta check failed: kernel/sel4/delta.json pins no factory boot image")
-
-
-def tables(manifest):
-    """The Markdown tables README.md carries, generated so they cannot drift
-    (test_delta.py compares them): python3 kernel/sel4/delta.py --tables."""
-    def link(origin):
-        return f"[{origin.rsplit('/', 1)[-1]}](../../{origin})"
-
-    def table(head, rows):
-        lines = ["| " + " | ".join(head) + " |", "| " + " | ".join("---" for _ in head) + " |"]
-        return "\n".join(lines + ["| " + " | ".join(row) + " |" for row in rows])
-
+def nearest_table(manifest):
+    """The Markdown table README.md carries of the differences from the nearest
+    verified configuration, generated so it cannot drift (aarch64/build.py --table)."""
     near = manifest["nearest_verified"]
-    return {
-        "changed": table(["File", "Changed by", "What changes", "What it does to the proofs"],
-                         [[f"`{p}`", link(e["from"]), e["why"], e["proof"]] for p, e in manifest["changed"].items()]),
-        "added": table(["File", "From", "What it is", "What it does to the proofs"],
-                       [[f"`{p}`", link(e["from"]) if e.get("from") else "upstream", e["why"], e["proof"]]
-                        for p, e in manifest["added"].items()]),
-        "options": table(["Option", "Value", "Why", "What it does to the proofs"],
-                         [[f"`{n}`", e["value"], e["why"], e["proof"]] for n, e in manifest["options"].items()]),
-        "nearest": table(["Option", near["config"].rsplit("/", 1)[-1], "VioletOS", "What the difference does to the proofs"],
-                         [[f"`{n}`", e["verified"], e["violetos"], e["proof"]] for n, e in near["differences"].items()]
-                         + [[f"`{n}`", "upstream's default", v, manifest["options"][n]["proof"]] for n, v in near["beyond"].items()]),
-    }
-
-
-def enforce_tree(tree, archive, derived=None):
-    """Stop the build when the prepared kernel tree has an unlisted difference,
-    or a listed file whose content is not what its origin produces."""
-    manifest = load()
-    archive = Path(archive)
-    if not archive.is_file():
-        sys.exit(f"{archive} is missing, so the kernel tree cannot be compared with upstream: "
-                 f"delete {tree} and build again")
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != manifest["upstream"]["sha256"]:
-        sys.exit(f"{archive} is not the upstream archive kernel/sel4/delta.json pins")
-    errors = source_errors(manifest) + tree_errors(manifest, archive_hashes(archive), tree_hashes(tree),
-                                                   expected_hashes(manifest, archive, derived=derived))
-    if any("kernel tree" in e or "upstream file" in e or "its content" in e for e in errors):
-        errors.append(f"(a stale tree? delete {tree} and build again)")
-    if errors:
-        sys.exit("Kernel delta check failed (kernel/sel4/delta.json):\n  " + "\n  ".join(errors))
-
-
-def enforce_smc(disassembly):
-    errors = smc_errors(load(), disassembly)
-    if errors:
-        sys.exit("Kernel delta check failed (kernel/sel4/delta.json):\n  " + "\n  ".join(errors))
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--update", action="store_true", help="record the current SHA-256 of every listed source")
-    parser.add_argument("--tree", type=Path)
-    parser.add_argument("--archive", type=Path)
-    parser.add_argument("--handset", action="store_true",
-                        help="the tree was prepared for the handset: its base device tree comes from the factory image and is not compared")
-    parser.add_argument("--tables", action="store_true", help="print README.md's tables from delta.json")
-    parser.add_argument("--cache", type=Path, help="a kernel build's CMakeCache.txt: compare it with the nearest verified configuration (needs --archive)")
-    args = parser.parse_args()
-    manifest = load()
-    if args.tables:
-        print("\n\n".join(tables(manifest).values()))
-        return
-    if args.update:
-        for path in manifest["sources"]:
-            manifest["sources"][path] = hashlib.sha256((REPO / path).read_bytes()).hexdigest()
-        MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
-    errors = source_errors(manifest)
-    if args.tree:
-        if not args.archive:
-            parser.error("--tree needs --archive")
-        tree = tree_hashes(args.tree)
-        derived = {p: tree.get(p) for p, e in manifest["added"].items() if e.get("handset")} if args.handset else None
-        errors += tree_errors(manifest, archive_hashes(args.archive), tree, expected_hashes(manifest, args.archive, derived=derived))
-    if args.cache:
-        if not args.archive:
-            parser.error("--cache needs --archive")
-        errors += configuration_errors(manifest, nearest_verified_settings(manifest, args.archive), cache_settings(args.cache.read_text()))
-    if errors:
-        sys.exit("\n".join(errors))
-    print(f"{len(manifest['changed'])} upstream files changed, {len(manifest['added'])} added, "
-          f"{len(manifest['sources'])} sources and {len(manifest['options'])} build options match delta.json.")
-
-
-if __name__ == "__main__":
-    main()
+    rows = [["Option", near["config"].rsplit("/", 1)[-1], "VioletOS", "What the difference does to the proofs"], ["---"] * 4]
+    rows += [[f"`{n}`", e["verified"], e["violetos"], e["proof"]] for n, e in near["differences"].items()]
+    return "\n".join("| " + " | ".join(row) + " |" for row in rows)

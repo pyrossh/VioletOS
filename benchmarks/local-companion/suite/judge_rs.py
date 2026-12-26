@@ -51,7 +51,7 @@ def judge_rust(spec: AppSpec, work: Path) -> tuple[bool, str]:
                 return False, f"manifest.txt missing required capability {cap!r}"
 
     # Build host test binary (reusing workspace Cargo.lock & target/host-judge cache)
-    rustc, _ = build_initfs.toolchain(build_initfs.ARCHES[build_initfs.arch_of()]["target"])
+    rustc, _ = build_initfs.toolchain()
     cargo = rustc.parent / "cargo"
     env = dict(os.environ,
                CARGO_TARGET_DIR=str(work / "target-host"),

@@ -1,4 +1,4 @@
-// The 64-bit QEMU kernel (kernel/sel4/aarch64/config.cmake, not the handset):
+// The QEMU kernel (kernel/sel4/aarch64/config.cmake, not the handset):
 // the same RAM as moto-radio-memory.dts, and 128 MiB at 0x70000000, between
 // the apps' pool (0x50000000-0x70000000, supervisor.c) and the camera's
 // frames at 0x78000000, for the apps' kernel memory (64 MiB of it, taken

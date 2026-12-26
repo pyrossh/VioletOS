@@ -81,7 +81,7 @@ def _make_fake_toolchain(
     (sysroot / ".violet-musl-manifest.json").write_text(json.dumps({
         "musl_version": "1.2.5",
         "source_sha256": build_musl.MUSL[2],
-        "cflags": build_musl.TARGETS["aarch64"].flags,
+        "cflags": build_musl.FLAGS,
         "libc_sha256": hashlib.sha256(musl_libc_bytes).hexdigest(),
     }))
     (data_base / "sdk/macosx-tbd/usr/lib").mkdir(parents=True, exist_ok=True)
@@ -192,9 +192,9 @@ class ToolchainDiscoveryTests(unittest.TestCase):
             self.assertNotIn("DYLD_FALLBACK_LIBRARY_PATH", built)
             self.assertNotIn("CARGO_HOME", built)
             self.assertTrue(built["PATH"].startswith(str(helpers_tc / "bin")))
-            self.assertEqual(tc.find_musl_sysroot("aarch64", repo=runtime, env=env),
+            self.assertEqual(tc.find_musl_sysroot(repo=runtime, env=env),
                              helpers_tc / "sysroot/aarch64-unknown-linux-musl")
-            self.assertEqual(tc.find_builtins("aarch64", repo=runtime, env=env),
+            self.assertEqual(tc.find_builtins(repo=runtime, env=env),
                              helpers_tc / "lib/clang/19/lib/linux/libclang_rt.builtins-aarch64-android.a")
             self.assertEqual(tc.find_cargo_home(repo=runtime, env=env), helpers_tc / "cargo-home")
 
@@ -298,10 +298,10 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
                 "VIOLET_CAS_DIR": str(fake_cas),
                 "PATH": "/usr/bin:/bin",
             }), patch.object(build_initfs, "ROOT", bundle_repo), \
-                    patch.dict(build_initfs.ARCHES["aarch64"], {"seal": bundle_repo / "build/open-toolchain/aarch64/relro-seal.o"}), \
+                    patch.object(build_initfs, "SEAL", bundle_repo / "build/open-toolchain/aarch64/relro-seal.o"), \
                     patch.object(build_initfs, "seals", return_value=True), \
                     patch.object(subprocess, "run", side_effect=fake_run):
-                seal_path = build_initfs.relro_seal(arch="aarch64")
+                seal_path = build_initfs.relro_seal()
             self.assertTrue(seal_path.is_file())
             self.assertTrue(str(seal_path).startswith(str(fake_cas)))
             self.assertFalse((bundle_repo / "build").exists())
@@ -315,14 +315,7 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
                 split_resources=app_root / "Resources/toolchain",
                 musl_libc_bytes=b"hermetic-musl-libc-bytes",
             )
-            work = base / "work-out/aarch64"
-            t = build_musl.Target(
-                "aarch64",
-                build_musl.TARGETS["aarch64"].flags,
-                "aarch64-linux-musl",
-                "aarch64-android",
-                work,
-            )
+            t = build_musl.Tree(base / "work-out/aarch64")
             with patch.dict(os.environ, {"VIOLET_TOOLCHAIN_DIR": str(tc_root)}), \
                     patch.object(build_musl, "fetch", side_effect=AssertionError("must not fetch")):
                 build_musl.build_musl(t)
@@ -332,7 +325,7 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
             # Tampered libc.a sha256 fails verification.
             (tc_root / "sysroot/aarch64-unknown-linux-musl/lib/libc.a").write_bytes(b"corrupted")
             with patch.dict(os.environ, {"VIOLET_TOOLCHAIN_DIR": str(tc_root)}):
-                self.assertIsNone(build_musl._verified_hermetic_musl_sysroot(t))
+                self.assertIsNone(build_musl._verified_hermetic_musl_sysroot())
 
 
 class AgentBuildAndEmuTests(unittest.TestCase):
@@ -366,9 +359,8 @@ class AgentBuildAndEmuTests(unittest.TestCase):
                     patch.object(agent_build, "build", return_value=0):
                 rc = agent_build.setup(work)
                 self.assertEqual(rc, 0)
-                cargo, env, arch = agent_build.environment(work, target_flags=False)
+                cargo, env = agent_build.environment(work, target_flags=False)
 
-            self.assertEqual(arch, "aarch64")
             self.assertEqual(cargo, helpers_tc / "bin/cargo")
             self.assertEqual(env["RUSTC"], str(helpers_tc / "bin/rustc"))
             self.assertEqual(env["CC_aarch64_unknown_linux_musl"], str(helpers_tc / "bin/clang"))

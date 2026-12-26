@@ -4,12 +4,9 @@ from pathlib import Path
 import subprocess
 
 
-def android_target(common):
-    """The NDK target whose libc headers these sources compile against, for the
-    architecture `common` builds (AArch32 unless it says aarch64)."""
-    if "--target=aarch64-none-elf" in map(str, common):
-        return "--target=aarch64-linux-android21"
-    return "--target=armv7a-linux-androideabi21"
+# The NDK target whose libc headers these sources compile against.
+ANDROID_TARGET = "--target=aarch64-linux-android21"
+
 
 def objects(repo, out, common):
     root = repo / "build/sel4/lwip-STABLE-2_2_1_RELEASE/src"
@@ -19,13 +16,13 @@ def objects(repo, out, common):
     flag_strs = set(map(str, common))
     fogona_wide = "-DVIOLET_FOGONA_WIDE_SOCKETS" in flag_strs
     fogona = fogona_wide or out.name.startswith("fogona") or "-DFOGONA_CELL_IPV6" in flag_strs or "-DVIOLET_CELL_IPV6" in flag_strs
-    native_vpn = fogona_wide and "--target=aarch64-none-elf" in flag_strs
-    flags = [*common, android_target(common), "-I", port, "-I", root / "include", "-I", root]
+    native_vpn = fogona_wide
+    flags = [*common, ANDROID_TARGET, "-I", port, "-I", root / "include", "-I", root]
     if fogona and "-DFOGONA_CELL_IPV6" not in flag_strs:
         flags.append("-DFOGONA_CELL_IPV6")
     if native_vpn:
         flags.append("-DVIOLET_NATIVE_VPN")
-    if "--target=aarch64-none-elf" in flag_strs and not any(str(f).startswith("-DMEM_ALIGNMENT=") for f in flags):
+    if not any(f.startswith("-DMEM_ALIGNMENT=") for f in flag_strs):
         flags.append("-DMEM_ALIGNMENT=8")
     files = sources(root, port, ipv6=fogona, native_vpn=native_vpn)
     deps = [

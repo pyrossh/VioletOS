@@ -1,35 +1,35 @@
-"""Build VioletOS for the XT2163DL in AArch64: `make moto` (the default handset image).
+"""Build VioletOS for the Moto G Pure (XT2163DL): `make moto`.
 
     VIOLET_STOCK_BOOT=.../boot.img python3 targets/moto-g-pure/build64.py [--out DIR] [--probe-stage N]
 
-Writes DIR/boot.img (default build/sel4/moto-aarch64), the handset's boot_b
-image in the same layout as the AArch32 one (platform/sel4/loader/build.py):
-the Android v2 boot image, then the storage marker at 16 MiB, the 1 MiB
-volume, the boot history and the two catalog banks. What differs:
+Writes DIR/boot.img (default build/sel4/moto-aarch64), the image for boot_b:
+an Android v2 boot image, then the storage marker at 16 MiB, the 1 MiB volume,
+the boot history and the two catalog banks.
 
-- the boot header asks MediaTek LK for a 64-bit kernel (tools/phone_image.py
+- The boot header asks MediaTek LK for a 64-bit kernel (tools/phone_image.py
   aarch64_v2: bootopt=64S3,32N2,64N2, an arm64 Image.gz, kernel_addr
-  0x40080000; README.md "AArch64 boot path" has the measurements);
-- the kernel is the delta-checked AArch64 seL4 (kernel/sel4/aarch64, --target
-  moto: the factory device tree, the 13 MHz timer, EL1);
-- the loader is boot/loader/loader64.S with the shared loader.c: the same
-  handoff checks, panel detection, radio profile, firmware staging, catalog
-  bank and boot history (stages 21-23) as the 32-bit one, then the drop to
-  EL1, the boot page tables and the kernel's elfloader-style entry;
-- verified boot: loader.c `verified()` checks the kernel and the supervisor
+  0x40080000; README.md "Boot path" has the measurements).
+- The kernel is the delta-checked seL4 (kernel/sel4/aarch64, --target moto: the
+  factory device tree, the 13 MHz timer, EL1).
+- The loader is boot/loader/loader64.S with loader.c: the handoff checks, panel
+  detection, radio profile, firmware staging, catalog bank and boot history
+  (stages 21-23), then the drop to EL1, the boot page tables and the kernel's
+  elfloader-style entry.
+- Verified boot: loader.c `verified()` checks the kernel and the supervisor
   against a manifest signed for MOTO (link_loader signs it for the kernel it
   links); a refusal is boot stage 90 + the reason. No stored floor (LK keeps
-  none). Accepted and refused on the phone (README, AArch64 boot path);
-- the supervisor, services, Storage, Sentinel and Open Runtime are the AArch32
-  build's sources for VIOLET_ARCH=aarch64 (image/packages/build.py), and the
-  open apps are aarch64 Linux programs (tools/build_initfs.py).
+  none). Accepted and refused on the phone (README, Boot path).
+- The packages are image/packages/build.py's, and the open apps are static
+  aarch64 Linux programs (tools/build_initfs.py).
 
-Camera's 4 MiB frame window is two 2 MiB frames here (slots 8-9; four 1 MiB
-sections on AArch32). The timekeeper runs as on qemu64: the kernel gives the
-EL0 physical timer to the supervisor's threads only (kernel/sel4/aarch64
-ellis-timer.patch), so services and the Open Runtime sleep. --probe-stage N makes the loader set the RTC fast-boot flag and reset at
-its stage N (1 entered C, 2 handoff checked, 3 boot history open, 4 about to
-enter the kernel), for bring-up without a console.
+VIOLET_COMPONENT_ONLY=NAME (make moto-component) builds that one package,
+DIR/packages/NAME.vpk, and no image.
+
+The timekeeper runs as on QEMU: the kernel gives the EL0 physical timer to the
+supervisor's threads only (kernel/sel4/aarch64 ellis-timer.patch), so services
+and the Open Runtime sleep. --probe-stage N makes the loader set the RTC
+fast-boot flag and reset at its stage N (1 entered C, 2 handoff checked, 3 boot
+history open, 4 about to enter the kernel), for bring-up without a console.
 """
 import argparse
 import gzip
@@ -44,7 +44,6 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-ARCH = "aarch64"
 STOCK_SHA256 = "36adc5df15662da6140e14b81dbd2de4b0701164c2198f99608bee710d4dac0a"
 # Physical layout (boot/loader/loader64.S, loader64.ld). LK puts the Image at
 # 0x40080000, inside the kernel's own destination (0x40000000 to the end of
@@ -56,7 +55,7 @@ TRAMPOLINE = 0x43000000
 TABLES_PA = 0x43004000          # five pages of boot page tables, after up to 16 KiB of trampoline
 ROOT_PA = 0x42800000            # kernel RAM 0x42700000-0x43c00000, clear of the loader image
 ROOT_BYTES = 0x300000           # the supervisor with its built-in catalog, then its stack
-# The handset's packages (platform/sel4/loader/build.py).
+# The handset's packages.
 SELECTED = {"launcher", "runtime", "touch", "display", "storage", "power", "radio", "usb-diagnostics", "audio",
             "open", "camera", "sentinel", "procmgr", "net", "bluetooth", "files"}
 
@@ -88,8 +87,7 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
     """Link the loader (loader64.S, loader.c, libfdt, the boot history) in `work`
     around `kernel_elf` and the root task, firmware and flags the build left in
     `out`: (Image bytes, the addresses it was linked with). The handset build
-    calls it with its kernel; targets/moto-g-pure/test_boot.py --arch aarch64
-    with QEMU's (the same loader and supervisor on QEMU's interrupt controller)."""
+    calls it with its kernel; targets/moto-g-pure/test_boot.py with QEMU's (the same loader and supervisor on QEMU's interrupt controller)."""
     import image as layout
     sys.path.insert(0, str(REPO / "targets/qemu64"))
     qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
@@ -123,8 +121,8 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
     # Verified boot (loader.c verified(), boot/loader/verified.rs): the loader
     # starts the kernel and the supervisor only if they match a manifest
     # signed for the handset ("MOTO") by a key the supervisor's build pins,
-    # signed here for the kernel this loader carries (test_boot.py --arch
-    # aarch64 links QEMU's). The /apps ramdisk is bound in a release or with
+    # signed here for the kernel this loader carries (test_boot.py links
+    # QEMU's). The /apps ramdisk is bound in a release or with
     # VIOLET_BOOT_BIND_APPS=1. No stored rollback floor: LK keeps none.
     verified = saved.get("verified")
     manifest = None
@@ -161,7 +159,7 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
     if ndk.is_dir():
         headers += ["-isystem", ndk / "aarch64-linux-android", "-isystem", ndk]
     else:
-        musl_sys = tc.find_musl_sysroot("aarch64", repo=REPO)
+        musl_sys = tc.find_musl_sysroot(repo=REPO)
         if musl_sys:
             headers += ["-isystem", musl_sys / "include"]
     objects = []
@@ -188,16 +186,14 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
     if "probe_vectors" in loader_symbols and (loader_symbols["probe_vectors"] - loader_symbols["trampoline64"]) % 2048:
         sys.exit("loader: the probe's vectors are not 2 KiB aligned in the trampoline's copy")
     if manifest is not None and (image.count(manifest) != 1 or "verified_boot" not in loader_symbols):
-        sys.exit("verified boot: the AArch64 handset loader does not carry its manifest once and the check")
+        sys.exit("verified boot: the handset's loader does not carry its manifest once and the check")
     return image, places
 
 
 def build(out, stock_path, probe_stage=None):
-    os.environ["VIOLET_ARCH"] = ARCH
     import violet_arch
-    violet_arch.require_components()
+    violet_arch.check()
     import board as boards
-    import image as layout
     stock = Path(stock_path).read_bytes()
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
         sys.exit("VIOLET_STOCK_BOOT is not the XT2163DL S3RHS32.20-42-13-2-3-2 factory boot.img")
@@ -210,7 +206,7 @@ def build(out, stock_path, probe_stage=None):
     cc, incs = qemu64.kernel_tools(kernel)
     ld, objcopy, nm = (qemu64._llvm_sibling(cc, n) for n in ("ld.lld", "llvm-objcopy", "llvm-nm"))
     stack = module("qemu64_stack_build", REPO / "targets/qemu64/stack.py")
-    rustc = stack.find_rustc(boards.ARCHES[ARCH]["rust_target"])
+    rustc = stack.find_rustc(boards.RUST_TARGET)
     common = [cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding", "-fno-builtin",
               "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
               "-ffunction-sections", "-fdata-sections"]
@@ -252,7 +248,7 @@ def build(out, stock_path, probe_stage=None):
     def run(command, **kwargs):
         subprocess.run([str(c) for c in command], cwd=out, check=True, **kwargs)
 
-    # The packages, as the AArch32 handset build makes them.
+    # The packages, or the one VIOLET_COMPONENT_ONLY names.
     sys.path.insert(0, str(REPO / "services/touch"))
     from firmware import prepare, asset_assembly
     prepare(out, "moto", Path(stock_path).parent)
@@ -266,7 +262,10 @@ def build(out, stock_path, probe_stage=None):
         obj = out / ("component-" + source.name + ".o")
         run(common + incs + defines + ["-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
         shims.append(obj)
-    packages.components(REPO, out, cc, common, incs, rustc, shims, None, selected, HERE / "emmc.rs", "moto")
+    only = os.environ.get("VIOLET_COMPONENT_ONLY")
+    packages.components(REPO, out, cc, common, incs, rustc, shims, only, selected, HERE / "emmc.rs", "moto")
+    if only:
+        return out
 
     # The supervisor: root task, built-in catalog, package verifier, boot history.
     (out / "catalog.S").write_text('.section .rodata.catalog,"a"\n.balign 4\n.global builtin_catalog,builtin_catalog_end\n'
@@ -281,8 +280,7 @@ def build(out, stock_path, probe_stage=None):
     bearssl = REPO / "build/sel4/bearssl-0.6"
     run(common + ["-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding", "-c",
                   REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o"])
-    board = {"arch": ARCH, "cpu": "cortex-a53"}
-    rust = stack.rust_flags(rustc, board)
+    rust = stack.rust_flags(rustc, boards.load("xt2163dl"))
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     # The display engine's IOMMU table (supervisor.c display_iommu).
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/supervisor/m4u.rs", "-o", "m4u.o"])
@@ -316,9 +314,9 @@ def build(out, stock_path, probe_stage=None):
     verified = [str(out / "verify-crypto.o"), str(build_crypto(REPO, out, common)[1])]
     (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc), "verified": verified}) + "\n")
 
-    # The open apps for aarch64 Linux (the handset's set), gzip in the ramdisk.
+    # The open apps (the handset's set), gzip in the ramdisk.
     from build_initfs import main as build_initfs, HANDSET_SKIP
-    build_initfs(out / "initfs.cpio", compress=True, skip=HANDSET_SKIP, arch=ARCH, board="pure")
+    build_initfs(out / "initfs.cpio", compress=True, skip=HANDSET_SKIP, board="pure")
     sys.path.insert(0, str(HERE))
     from wifi_firmware import prepare_wifi
     prepare_wifi(Path(stock_path).parent, out / "wifi-firmware.bin")
@@ -326,17 +324,17 @@ def build(out, stock_path, probe_stage=None):
     kernel_data = (out / "kernel.bin").read_bytes()
     kernel_span = places["KERNEL_SPAN"]
 
-    # The boot image: header for LK's AArch64 path, then the handset's storage layout.
+    # The boot image: header for LK's 64-bit path, then the handset's storage layout.
     from phone_image import aarch64_v2, handset_storage
     import package_format
     boot = handset_storage(aarch64_v2(stock, (out / "initfs.cpio").read_bytes(), image), package_format.HANDSET_LIMIT)
     (out / "boot.img").write_bytes(boot)
-    record = {"arch": ARCH, "probe_stage": probe_stage, "boot.img": hashlib.sha256(boot).hexdigest(),
+    record = {"probe_stage": probe_stage, "boot.img": hashlib.sha256(boot).hexdigest(),
               "Image": hashlib.sha256(image).hexdigest(), "image_bytes": len(image), "root_bytes": len(root),
               "kernel_file_bytes": len(kernel_data), "kernel_span": kernel_span,
               "places": {k: f"{v:#x}" for k, v in places.items()}}
     (out / "boot.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(f"moto64: Image {len(image)} bytes, kernel {len(kernel_data)} of {kernel_span:#x}, supervisor {len(root)} bytes")
+    print(f"moto: Image {len(image)} bytes, kernel {len(kernel_data)} of {kernel_span:#x}, supervisor {len(root)} bytes")
     print(hashlib.sha256(boot).hexdigest(), out / "boot.img")
     return out
 

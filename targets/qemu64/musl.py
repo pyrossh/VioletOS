@@ -1,6 +1,6 @@
-"""Build musl for AArch64 (static only), for the qemu64 target's C test program.
+"""Build musl (static only) for the qemu64 target's C test program.
 
-The same pinned musl release the AArch32 apps use (tools/build_musl.py), built
+The same pinned musl release the open apps use (tools/build_musl.py), built
 with the same NDK clang for the ARMv8.0 baseline of the handset's Cortex-A53
 (no LSE atomics). Everything goes under the qemu64 build directory.
 """
@@ -17,14 +17,14 @@ FLAGS = "--target=aarch64-linux-musl -march=armv8-a -mno-outline-atomics"
 
 def build(out):
     """Returns (cc command list for compiling, function linking objects into a static program)."""
-    from build_musl import MUSL, _verified_hermetic_musl_sysroot, ndk_bin, TARGETS
+    from build_musl import MUSL, _verified_hermetic_musl_sysroot, ndk_bin
     from plain_path import plain
     import violet_build_cas as cas
     import violet_toolchain as tc
 
     work = out / "musl"
     sysroot = work / "sysroot"
-    prebuilt = _verified_hermetic_musl_sysroot(TARGETS["aarch64"])
+    prebuilt = _verified_hermetic_musl_sysroot()
     if prebuilt is not None:
         sysroot_src, libc_sha = prebuilt
         if not (sysroot / "lib/libc.a").is_file() or cas.sha256_file(sysroot / "lib/libc.a") != libc_sha:
@@ -59,7 +59,7 @@ def build(out):
         subprocess.run(["make", f"-j{os.cpu_count()}", f"AR={env['AR']}", f"RANLIB={env['RANLIB']}"],
                        cwd=source, check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["make", f"DESTDIR={sysroot_plain}", "install"], cwd=source, check=True, stdout=subprocess.DEVNULL)
-    builtins = tc.find_builtins("aarch64", clang_bin=clang, repo=REPO)
+    builtins = tc.find_builtins(clang_bin=clang, repo=REPO)
     if builtins is None:
         builtins = next(clang.parent.parent.glob("lib/clang/*/lib/linux/libclang_rt.builtins-aarch64-android.a"))
     cc = [str(clang), *FLAGS.split(), f"--sysroot={sysroot}", "-isystem", str(sysroot / "include"), "-O2", "-fno-pic"]

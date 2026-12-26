@@ -30,32 +30,6 @@ pub fn mix_w(a: Color, b: Color, w: u32) -> Color {
 
 /// Fill `dst` with uniform color `c`, using 64-byte NEON stores on Arm and AArch64.
 pub fn fill_u32(dst: &mut [u32], c: Color) {
-    #[cfg(target_arch = "arm")]
-    {
-        let blocks = dst.len() / 16;
-        if blocks != 0 {
-            unsafe {
-                core::arch::asm!(
-                    ".fpu neon",
-                    "vdup.32 q0, {c}",
-                    "vmov q1, q0",
-                    "2:",
-                    "vst1.32 {{d0-d3}}, [{d}]!",
-                    "vst1.32 {{d0-d3}}, [{d}]!",
-                    "subs {n}, {n}, #1",
-                    "bne 2b",
-                    d = inout(reg) dst.as_mut_ptr() => _,
-                    c = in(reg) c,
-                    n = inout(reg) blocks => _,
-                    out("q0") _,
-                    out("q1") _,
-                    options(nostack),
-                );
-            }
-        }
-        dst[blocks * 16..].fill(c);
-        return;
-    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         let lead = ((16 - (dst.as_ptr() as usize & 15)) & 15) >> 2;
@@ -91,42 +65,12 @@ pub fn fill_u32(dst: &mut [u32], c: Color) {
             return;
         }
     }
-    #[cfg(not(target_arch = "arm"))]
     dst.fill(c);
 }
 
 /// Copy `src` into `dst`, using 64-byte NEON preloaded transfers on Arm and AArch64.
 pub fn copy_u32(dst: &mut [u32], src: &[u32]) {
     assert_eq!(dst.len(), src.len());
-    #[cfg(target_arch = "arm")]
-    {
-        let blocks = dst.len() / 16;
-        if blocks != 0 {
-            unsafe {
-                core::arch::asm!(
-                    ".fpu neon",
-                    "2:",
-                    "pld [{s}, #256]",
-                    "vld1.32 {{d0-d3}}, [{s}]!",
-                    "vld1.32 {{d4-d7}}, [{s}]!",
-                    "vst1.32 {{d0-d3}}, [{d}]!",
-                    "vst1.32 {{d4-d7}}, [{d}]!",
-                    "subs {n}, {n}, #1",
-                    "bne 2b",
-                    d = inout(reg) dst.as_mut_ptr() => _,
-                    s = inout(reg) src.as_ptr() => _,
-                    n = inout(reg) blocks => _,
-                    out("q0") _,
-                    out("q1") _,
-                    out("q2") _,
-                    out("q3") _,
-                    options(nostack),
-                );
-            }
-        }
-        dst[blocks * 16..].copy_from_slice(&src[blocks * 16..]);
-        return;
-    }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {
         let lead = ((16 - (dst.as_ptr() as usize & 15)) & 15) >> 2;
@@ -160,7 +104,6 @@ pub fn copy_u32(dst: &mut [u32], src: &[u32]) {
             return;
         }
     }
-    #[cfg(not(target_arch = "arm"))]
     dst.copy_from_slice(src);
 }
 
@@ -171,75 +114,6 @@ pub fn copy_within_u32(buf: &mut [u32], src: usize, end: usize, dst: usize) {
     assert!(end <= buf.len() && dst.checked_add(len).is_some_and(|e| e <= buf.len()));
     if len == 0 || src == dst {
         return;
-    }
-    #[cfg(target_arch = "arm")]
-    {
-        let blocks = len / 16;
-        if blocks != 0 {
-            if dst < src && src - dst >= 16 {
-                let ptr = buf.as_mut_ptr();
-                unsafe {
-                    core::arch::asm!(
-                        ".fpu neon",
-                        "2:",
-                        "pld [{s}, #256]",
-                        "vld1.32 {{d0-d3}}, [{s}]!",
-                        "vld1.32 {{d4-d7}}, [{s}]!",
-                        "vst1.32 {{d0-d3}}, [{d}]!",
-                        "vst1.32 {{d4-d7}}, [{d}]!",
-                        "subs {n}, {n}, #1",
-                        "bne 2b",
-                        d = inout(reg) ptr.add(dst) => _,
-                        s = inout(reg) ptr.add(src) => _,
-                        n = inout(reg) blocks => _,
-                        out("q0") _,
-                        out("q1") _,
-                        out("q2") _,
-                        out("q3") _,
-                        options(nostack),
-                    );
-                }
-                let done = blocks * 16;
-                if done < len {
-                    buf.copy_within(src + done..end, dst + done);
-                }
-                return;
-            }
-            if dst > src && dst - src >= 16 {
-                let ptr = buf.as_mut_ptr();
-                unsafe {
-                    core::arch::asm!(
-                        ".fpu neon",
-                        "2:",
-                        "sub {s}, {s}, #64",
-                        "sub {d}, {d}, #64",
-                        "pld [{s}, #-256]",
-                        "vld1.32 {{d0-d3}}, [{s}]",
-                        "add {t}, {s}, #32",
-                        "vld1.32 {{d4-d7}}, [{t}]",
-                        "vst1.32 {{d0-d3}}, [{d}]",
-                        "add {t}, {d}, #32",
-                        "vst1.32 {{d4-d7}}, [{t}]",
-                        "subs {n}, {n}, #1",
-                        "bne 2b",
-                        d = inout(reg) ptr.add(dst + len) => _,
-                        s = inout(reg) ptr.add(src + len) => _,
-                        n = inout(reg) blocks => _,
-                        t = out(reg) _,
-                        out("q0") _,
-                        out("q1") _,
-                        out("q2") _,
-                        out("q3") _,
-                        options(nostack),
-                    );
-                }
-                let rem = len - blocks * 16;
-                if rem != 0 {
-                    buf.copy_within(src..src + rem, dst);
-                }
-                return;
-            }
-        }
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     {

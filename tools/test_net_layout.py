@@ -183,7 +183,7 @@ def main():
     assert loop, "the handset's socket mapping loop was not found"
     extents = re.search(
         r"#ifdef VIOLET_FOGONA\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
-        r"#elif defined\(VIOLET_MOTO\) && VM_AARCH64\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
+        r"#elif defined\(VIOLET_MOTO\)\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
         r"#else\n#define NET_EXTENT (0x[0-9a-f]+)u\n#endif",
         supervisor,
     )
@@ -197,9 +197,9 @@ def main():
     # The supervisor says how much it mapped (page 0, word 5) and Radio serves
     # the slots that fit: all of them here, 7 in the 49 pages older ones mapped.
     said = re.findall(r"static const unsigned net_mapped\[6\] = \{0, 0, 0, 0, 0, (\w+)\};", supervisor)
-    assert said == ["NET_EXTENT", "NET_EXTENT"], "the supervisor does not say what it mapped"
+    assert said == ["NET_EXTENT"], "the supervisor does not say what it mapped"
     assert "if (!off) fill_frame(frame, (const unsigned char *)net_mapped, sizeof net_mapped);" in body
-    assert "off >= 0x10000 && !(off & 0xffff)" in body, "the control page must be a 4 KiB frame to be filled"
+    assert "off += PAGE;" in body and "seL4_ARM_LargePageObject" not in body, "the control page must be a 4 KiB frame to be filled"
 
     def fitting(extent):
         offsets = [net["RINGS_A"] + i * stride if i < net["FIRST"] else net["RINGS_B"] + (i - net["FIRST"]) * stride for i in range(count)]
@@ -250,12 +250,12 @@ def main():
     assert int(lwip["DNS_TABLE_SIZE"]) >= radio["APP_ASKS"] + radio["ASKS_EACH"] + 4
     wide_end, stride_wide = check_wide(count, hole, wide_limit, stride_narrow=stride)
     fogona_end = check_fogona_wide(count, hole, fogona_limit, stride_wide=stride_wide)
-    print(f"socket layout: {count} slots, {end:#x} bytes ({wide_end:#x} Moto G Pure 64-bit, {fogona_end:#x} Fogona 256 KiB), "
+    print(f"socket layout: {count} slots, {end:#x} bytes ({wide_end:#x} Moto G Pure, {fogona_end:#x} Moto G Play), "
           "consistent in net.rs, sockets.c, net_relay.py and supervisor.c")
 
 
 def check_wide(count, hole, limit, stride_narrow):
-    """Moto G Pure AArch64's layout: 64 KiB receive rings, the same headers."""
+    """The Moto G Pure's layout: 64 KiB receive rings, the same headers."""
     names = ("BASE", "TX", "RX", "MAGIC", "HEADERS", "HEADER", "NAME", "RINGS_A", "FIRST", "RINGS_B")
     net = rust("runtime/open/net.rs", *names, variant="wide")
     narrow = rust("runtime/open/net.rs", *names)
@@ -280,8 +280,8 @@ def check_wide(count, hole, limit, stride_narrow):
     assert int(lwip["TCP_WND"]) == min(net["RX"], 0xffff), "the wide window is not the ring"
     assert lwip["LWIP_DISABLE_TCP_SANITY_CHECKS"] == "1" and 0 < int(lwip["TCP_OOSEQ_MAX_PBUFS"]) < int(lwip["PBUF_POOL_SIZE"])
     build = (ROOT / "image/packages/build.py").read_text()
-    assert '"--cfg", "wide_sockets"] if target == "moto" and name == "net" and arch == "aarch64"' in build
-    assert '"-DVIOLET_WIDE_SOCKETS"] if arch == "aarch64"' in build
+    assert '"--cfg", "wide_sockets"] if target == "moto" and name == "net" else []' in build
+    assert 'ip_objects(repo, out, [*common_mapped, "-DVIOLET_WIDE_SOCKETS"])' in build
     return end, stride
 
 
@@ -314,7 +314,7 @@ def check_fogona_wide(count, hole, limit, stride_wide):
     assert tcp_wnd == net["RX"], f"Fogona TCP_WND {tcp_wnd} != RX {net['RX']}"
     assert lwip["LWIP_DISABLE_TCP_SANITY_CHECKS"] == "1" and 0 < int(lwip["TCP_OOSEQ_MAX_PBUFS"]) < int(lwip["PBUF_POOL_SIZE"])
     build = (ROOT / "image/packages/build.py").read_text()
-    assert '"--cfg", "fogona_wide_sockets"] if target == "fogona" and name == "net" and arch == "aarch64"' in build
+    assert '"--cfg", "fogona_wide_sockets"] if target == "fogona" and name == "net" else []' in build
     assert '[*common, "-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS"]' in (ROOT / "targets/moto-g-play-2024/build.py").read_text()
     check_fogona(net, stride, count, hole, end, radio["MAX_EXTENT"])
     return end

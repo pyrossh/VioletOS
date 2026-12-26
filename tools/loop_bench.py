@@ -132,7 +132,7 @@ def moto_once(port):
     with TemporaryDirectory() as tmp:
         binary = Path(tmp) / "loadgen"
         import build_initfs
-        build_initfs.build_c(APPS / "loadgen", binary, "aarch64")
+        build_initfs.build_c(APPS / "loadgen", binary)
         # Right after a boot the Open Runtime may not take a push yet: try for a while.
         for attempt in range(10):
             with binary.open("rb") as f:
@@ -164,13 +164,12 @@ def boot_once():
     with TemporaryDirectory() as tmp:
         viewer = Path(tmp) / "input.py"
         result = Path(tmp) / "out.txt"
-        original = run.IMAGES["aarch64"]
+        original = run.IMAGE
         viewer.write_text(home_grid.viewer(SCRIPT, (original / "initfs.cpio").read_bytes()))
         viewer.chmod(0o755)
         if "loadgen" not in json.loads(os.environ["HOME_ICONS"]):
             raise SystemExit("the image has no loadgen: run with --build")
         os.environ["BENCH_OUT"] = str(result)
-        os.environ["VIOLET_ARCH"] = "aarch64"
         status = run.main(str(viewer))
         if status != 0 or not result.exists():
             raise SystemExit(f"the bench boot failed (viewer status {status})")

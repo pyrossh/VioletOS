@@ -33,7 +33,6 @@ if str(REPO / "tools") not in sys.path:
     sys.path.insert(0, str(REPO / "tools"))
 import violet_toolchain as tc
 from fogona_firmware import firmware_cache, require_touch, touch_path, verify_touch
-ARCH = "aarch64"
 ROOT_PA = 0xc0400000
 ROOT_BYTES = 0x300000
 FOGONA_BOOT_PARTITION_BYTES = 96 * 1024 * 1024
@@ -384,13 +383,12 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         raise ValueError(f"unsupported firmware_source: {firmware_source!r}")
     if initfs_layout not in ("auto", "image", "ramdisk"):
         raise ValueError(f"unsupported initfs_layout: {initfs_layout!r}")
-    os.environ["VIOLET_ARCH"] = ARCH
     sys.path.insert(0, str(REPO / "targets/board"))
     sys.path.insert(0, str(REPO / "image/packages"))
     sys.path.insert(0, str(REPO / "tools"))
     sys.path.insert(0, str(REPO / "targets/qemu64"))
     import violet_arch
-    violet_arch.require_components()
+    violet_arch.check()
 
     out.mkdir(parents=True, exist_ok=True)
     out = out.resolve()
@@ -401,8 +399,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     os.environ["VIOLET_HOST_RUSTC"] = host_rustc
 
     bearssl = REPO / "build/sel4/bearssl-0.6"
-    if not bearssl.is_dir():
-        sys.exit(f"{bearssl} is missing: run `make qemu-image` once to fetch BearSSL")
+    module("violet_kernel_build", REPO / "kernel/sel4/build.py").fetch_shared(radio=wlan_firmware is not None)
 
     kernel = build_kernel(out, timeout_sec=timeout_sec, cores=cores)
     qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
@@ -531,7 +528,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         "-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding",
         "-c", REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o",
     ])
-    rust = stack.rust_flags(rustc, {"arch": ARCH, "cpu": "cortex-a53"})
+    rust = stack.rust_flags(rustc, {"cpu": "cortex-a53"})
     if usb_host:
         run(rust + ["--crate-type=lib", "--emit=obj", HERE / "usb_host.rs", "-o", "usb_host.o"])
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
@@ -601,7 +598,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             os.environ.pop("VIOLET_UPDATE_URL", None)
         try:
             from build_initfs import main as build_initfs
-            build_initfs(initfs_path, arch=ARCH, compress=True, board="play")
+            build_initfs(initfs_path, compress=True, board="play")
         finally:
             if saved_skip is None:
                 os.environ.pop("VIOLET_OPEN_SKIP", None)

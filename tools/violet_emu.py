@@ -42,20 +42,12 @@ def _bind_module_root(mod, root: Path) -> None:
     if getattr(mod, "ROOT", None) == root:
         return
     mod.ROOT = root
-    if hasattr(mod, "ARCHES"):
-        mod.ARCHES["aarch32"]["seal"] = root / "build/open-toolchain/relro-seal.o"
-        mod.ARCHES["aarch64"]["seal"] = root / "build/open-toolchain/aarch64/relro-seal.o"
+    if hasattr(mod, "SEAL"):
+        mod.SEAL = root / "build/open-toolchain/aarch64/relro-seal.o"
     if hasattr(mod, "DEFAULT"):
         mod.DEFAULT = root / "build/agent-workspace"
     if hasattr(mod, "TEMPLATE"):
         mod.TEMPLATE = root / "tools/agent-workspace"
-    if hasattr(mod, "WORK"):
-        work = root / "build/open-toolchain"
-        mod.WORK = work
-        mod.SYSROOT = work / "sysroot"
-        if hasattr(mod, "TARGETS") and "aarch32" in mod.TARGETS and "aarch64" in mod.TARGETS:
-            mod.TARGETS["aarch32"] = mod.Target("aarch32", mod.FLAGS, "arm-linux-musleabihf", "arm-android", work)
-            mod.TARGETS["aarch64"] = mod.Target("aarch64", mod.TARGETS["aarch64"].flags, "aarch64-linux-musl", "aarch64-android", work / "aarch64")
 
 
 def _checkout_roots(repo: Path = ROOT) -> list[Path]:
@@ -77,8 +69,7 @@ def _find_rustc_for_target(target: str, repo: Path = ROOT) -> Path | None:
 
 
 def _configured_build_env(rust_target: str | None = None, repo: Path = ROOT) -> dict[str, str]:
-    arch = "aarch32" if rust_target and "armv7" in rust_target else "aarch64"
-    env = tc.apply_build_env(os.environ, arch=arch, rust_target=rust_target, repo=repo)
+    env = tc.apply_build_env(os.environ, rust_target=rust_target, repo=repo)
     path_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
     extra_bins: list[Path] = []
     ndk = Path(env.get("ANDROID_NDK_HOME", DEFAULT_NDK))
@@ -118,7 +109,7 @@ def _configured_build_env(rust_target: str | None = None, repo: Path = ROOT) -> 
 
 def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
     start = time.monotonic()
-    arch = args.arch or "aarch64"
+    arch = "aarch64"
     root = _effective_root(args)
     if str(root / "tools") not in sys.path and (root / "tools").is_dir():
         sys.path.insert(0, str(root / "tools"))
@@ -129,7 +120,7 @@ def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
 
         _bind_module_root(build_initfs, root)
         _bind_module_root(agent_build, root)
-        env = _configured_build_env(build_initfs.ARCHES[arch]["target"], repo=root)
+        env = _configured_build_env(build_initfs.TARGET, repo=root)
         agent_script = (root / "tools/agent_build.py") if (root / "tools/agent_build.py").is_file() else (TOOLS_DIR / "agent_build.py")
         cmd = [
             sys.executable,
@@ -138,7 +129,6 @@ def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
             args.name,
             str(Path(args.workspace).resolve()),
         ]
-        env["VIOLET_ARCH"] = arch
         proc = subprocess.run(cmd, cwd=root, env=env)
         return proc.returncode
 
@@ -158,19 +148,18 @@ def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
     import elf_check
 
     _bind_module_root(build_initfs, root)
-    arch = build_initfs.arch_of(arch)
-    target = build_initfs.ARCHES[arch]["target"]
+    target = build_initfs.TARGET
     env_bootstrap = _configured_build_env(target, repo=root)
     os.environ.update(env_bootstrap)
 
-    work = root / "build" / ("sel4/qemu-aarch64/initfs-build" if arch == "aarch64" else "sel4/qemu/initfs-build")
+    work = root / "build/sel4/qemu-aarch64/initfs-build"
     work.mkdir(parents=True, exist_ok=True)
     allow_fixed = elf_check.fixed_allowed()
 
     if (builtin_dir / "Cargo.toml").exists():
         if build_initfs.pie():
-            build_initfs.relro_seal(arch=arch)
-        cargo, cenv = build_initfs.cargo_build_env(arch)
+            build_initfs.relro_seal()
+        cargo, cenv = build_initfs.cargo_build_env()
         if args.cargo_target_dir:
             cenv["CARGO_TARGET_DIR"] = str(Path(args.cargo_target_dir).resolve())
         pkg = build_initfs.cargo_package(builtin_dir)
@@ -204,7 +193,7 @@ def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
         target_root = Path(cenv["CARGO_TARGET_DIR"])
         out_bin = target_root / target / profile / pkg
         data = out_bin.read_bytes()
-        elf_check.check({f"apps/{args.name}": data}, fixed_ok=set(), allow_fixed=allow_fixed, arch=arch)
+        elf_check.check({f"apps/{args.name}": data}, fixed_ok=set(), allow_fixed=allow_fixed)
         seconds = round(time.monotonic() - start, 2)
         print(
             json.dumps(
@@ -225,20 +214,20 @@ def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
 
     if (builtin_dir / "main.rs").exists():
         out_bin = work / args.name
-        build_initfs.build_rust(builtin_dir / "main.rs", out_bin, arch)
+        build_initfs.build_rust(builtin_dir / "main.rs", out_bin)
     elif (builtin_dir / "main.c").exists():
         out_bin = work / args.name
         fn = build_initfs.build_c_dynamic if (builtin_dir / "dynamic").exists() else build_initfs.build_c
-        fn(builtin_dir, out_bin, arch)
+        fn(builtin_dir, out_bin)
     elif (builtin_dir / "main.go").exists():
         out_bin = work / args.name
-        build_initfs.build_go(builtin_dir, out_bin, arch)
+        build_initfs.build_go(builtin_dir, out_bin)
     else:
         raise SystemExit(f"Unsupported app layout for single-binary build: {builtin_dir}")
 
     data = out_bin.read_bytes()
     fixed_ok = {f"apps/{args.name}"} if elf_check.fixed_test_program(root, builtin_dir) else set()
-    elf_check.check({f"apps/{args.name}": data}, fixed_ok=fixed_ok, allow_fixed=allow_fixed, arch=arch)
+    elf_check.check({f"apps/{args.name}": data}, fixed_ok=fixed_ok, allow_fixed=allow_fixed)
     seconds = round(time.monotonic() - start, 2)
     print(
         json.dumps(
@@ -278,7 +267,7 @@ def cmd_build_os(args: argparse.Namespace) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         out_cpio = out_dir / "initfs.cpio"
         initfs_py = (root / "tools/build_initfs.py") if (root / "tools/build_initfs.py").is_file() else (TOOLS_DIR / "build_initfs.py")
-        cmd = [str(py), str(initfs_py), str(out_cpio), "--arch", "aarch64"]
+        cmd = [str(py), str(initfs_py), str(out_cpio)]
         if args.skip:
             env["VIOLET_OPEN_SKIP"] = args.skip
         proc = subprocess.run(cmd, cwd=root, env=env)
@@ -829,7 +818,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_app = sp.add_parser("build-app", help="Build a single built-in OS app or workspace app for QEMU")
     p_app.add_argument("name", help="App directory/name (e.g. home, settings, arcade, or workspace app)")
-    p_app.add_argument("--arch", default="aarch64", choices=("aarch64", "aarch32"))
+    p_app.add_argument("--arch", default="aarch64", choices=("aarch64",), help="the phone's architecture, the only one")
     p_app.add_argument("--workspace", help="Optional agent workspace directory (delegates to tools/agent_build.py)")
     p_app.add_argument("--cargo-target-dir", help="Override CARGO_TARGET_DIR for built-in app builds")
     p_app.add_argument("--root", help="Optional writable VioletOS workspace/checkout root override")
@@ -901,7 +890,7 @@ def build_parser() -> argparse.ArgumentParser:
     c_ilist.add_argument("--base", default="active", choices=("active", "stock"))
     c_obuild = os_sp.add_parser("build-app")
     c_obuild.add_argument("name")
-    c_obuild.add_argument("--arch", default="aarch64", choices=("aarch64", "aarch32"))
+    c_obuild.add_argument("--arch", default="aarch64", choices=("aarch64",), help="the phone's architecture, the only one")
     c_obuild.add_argument("--no-offline", action="store_true")
     c_obuild.add_argument("--no-patch", action="store_true")
     c_obuild.add_argument("--title")

@@ -35,7 +35,8 @@ def build(source, workspace, arch):
         sys.exit("Install the hermetic toolchain or Android NDK for its LLVM cross-compiler and archiver")
     cargo = tc.find_cargo(rustc, repo=ROOT) or (rustc.parent / "cargo")
     prepared = workspace / "server-sysroot" / arch
-    hermetic_sysroot = tc.find_musl_sysroot(arch, repo=ROOT)
+    # The hermetic toolchain has the phone's architecture only, which the server may share.
+    hermetic_sysroot = tc.find_musl_sysroot(repo=ROOT) if arch == "aarch64" else None
     sysroot = os.environ.get("VIOLET_SERVER_SYSROOT") or (str(prepared) if prepared.is_dir() else None)
     if not sysroot and hermetic_sysroot is not None:
         sysroot = str(hermetic_sysroot)
@@ -49,7 +50,6 @@ def build(source, workspace, arch):
     cargo_home = workspace / ".cargo-home"
     env = tc.apply_build_env(
         os.environ,
-        arch="aarch64" if arch == "aarch64" else arch,
         rust_target=target,
         repo=ROOT,
         cargo_home=cargo_home if cargo_home.is_dir() else None,

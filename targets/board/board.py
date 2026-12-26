@@ -1,19 +1,19 @@
 """Board descriptions: what is true of one machine, as data.
 
-A board file (targets/board/<name>.json) says which CPU architecture a board
-has, where its RAM is, where the boot chain puts each image, and where each
-device's registers are and which process may reach them. Code that needs a
-board fact takes it from here (generated Rust constants, a C header, the
-emulator command line) instead of repeating the number.
+A board file (targets/board/<name>.json) says which CPU a board has, where its
+RAM is, where the boot chain puts each image, and where each device's
+registers are and which process may reach them. Code that needs a board fact
+takes it from here (generated Rust constants, a C header, the emulator command
+line) instead of repeating the number.
 
     python3 targets/board/board.py list
-    python3 targets/board/board.py check                 validate every board, and compare the
-                                                         32-bit boards with the code that still
-                                                         hard-codes their device tables
+    python3 targets/board/board.py check                 validate every board, and compare them
+                                                         with the code that still states the
+                                                         same facts
     python3 targets/board/board.py rust qemu64 [-o FILE] constants for a Rust crate
     python3 targets/board/board.py c xt2163dl [-o FILE]  the same as a C header
-    python3 targets/board/board.py sync                  rewrite the 32-bit boards' device windows
-                                                         from system/supervisor/supervisor.c
+    python3 targets/board/board.py sync                  rewrite the boards' device windows from
+                                                         system/supervisor/supervisor.c
 
 README.md in this directory says what is and is not generated from these files today.
 """
@@ -25,16 +25,12 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-ARCHES = {
-    # What each architecture means for the build. One table, read by every
-    # script that takes an architecture (image/packages/arch.py re-exports it).
-    "aarch32": {"word_bits": 32, "clang_triple": "arm-none-eabi", "rust_target": "armv7a-none-eabi",
-                "app_rust_target": "armv7-unknown-linux-musleabihf", "sel4_arch": "aarch32",
-                "elf_class": 1, "elf_machine": 40, "emulator": "qemu-system-arm"},
-    "aarch64": {"word_bits": 64, "clang_triple": "aarch64-none-elf", "rust_target": "aarch64-unknown-none",
-                "app_rust_target": "aarch64-unknown-linux-musl", "sel4_arch": "aarch64",
-                "elf_class": 2, "elf_machine": 183, "emulator": "qemu-system-aarch64"},
-}
+# VioletOS runs on 64-bit ARM alone. What that means for the compilers, read by
+# every script that names a target (image/packages/violet_arch.py re-exports it).
+ARCH = "aarch64"
+CLANG_TRIPLE = "aarch64-none-elf"               # freestanding C
+RUST_TARGET = "aarch64-unknown-none"            # freestanding Rust
+APP_RUST_TARGET = "aarch64-unknown-linux-musl"  # open apps
 
 
 class BoardError(ValueError):
@@ -81,9 +77,8 @@ def validate(board, name=None):
             raise BoardError(f"board has no {key!r}")
     if name is not None and board["name"] != name:
         raise BoardError(f"{name}.json describes a board named {board['name']!r}")
-    if board["arch"] not in ARCHES:
-        raise BoardError(f"{board['name']}: unknown architecture {board['arch']!r}")
-    word = 1 << ARCHES[board["arch"]]["word_bits"]
+    if board["arch"] != ARCH:
+        raise BoardError(f"{board['name']}: {board['arch']!r} is not the architecture VioletOS runs on ({ARCH})")
     memory = board["memory"]
     ram = memory["ram"]
     ram_start = number(ram["pa"], "memory.ram.pa")
@@ -109,8 +104,6 @@ def validate(board, name=None):
         pa = number(region["pa"], label)
         if not ram_start <= pa < pa + number(region["size"], label) <= ram_end:
             raise BoardError(f"{board['name']}: region {label} is not inside RAM")
-        if "va" in region and number(region["va"], label) + number(region["size"], label) > word:
-            raise BoardError(f"{board['name']}: region {label} does not fit a {board['arch']} address")
     windows = [(label, w) for label, device in board.get("devices", {}).items() for w in device.get("windows", [])]
     windows += [("supervisor_windows", w) for w in board.get("supervisor_windows", [])]
     for label, window in windows:
@@ -125,12 +118,9 @@ def validate(board, name=None):
             if number(window.get("offset", 0), label) + extent > number(device["size"], label):
                 raise BoardError(f"{board['name']}: a window of device {label} is larger than the device")
             if number(window["va"], label) + number(device["size"], label) > 1 << 32:
-                # Every process keeps its device windows below 4 GiB on both
-                # architectures, so one driver source serves both.
+                # Every process keeps its device windows below 4 GiB: the
+                # supervisor maps them at 32-bit addresses (memory.h map_device).
                 raise BoardError(f"{board['name']}: device {label} is mapped above 4 GiB")
-    for absent in board.get("absent", []):
-        if absent in board.get("devices", {}):
-            raise BoardError(f"{board['name']}: {absent} is listed as absent and as a device")
     return board
 
 
@@ -141,9 +131,7 @@ def _shared(board, label):
 
 def constants(board):
     """[(NAME, value, comment)] for the generated sources, in a stable order."""
-    arch = ARCHES[board["arch"]]
-    rows = [("WORD_BITS", arch["word_bits"], "address size of the architecture"),
-            ("CORES", number(board["cores"], "cores"), "cores the kernel boots"),
+    rows = [("CORES", number(board["cores"], "cores"), "cores the kernel boots"),
             ("TIMER_HZ", number(board["kernel"]["timer_hz"], "kernel.timer_hz"), "generic timer frequency"),
             ("RAM_PA", number(board["memory"]["ram"]["pa"], "ram"), "start of RAM"),
             ("RAM_SIZE", number(board["memory"]["ram"]["size"], "ram"), "bytes of RAM")]
@@ -193,7 +181,7 @@ def emulator(board, loads=(), entry=None):
     return command
 
 
-# ---- The 32-bit boards: device windows still live in supervisor.c ----------
+# ---- Device windows still live in supervisor.c -----------------------------
 
 SUPERVISOR = REPO / "system/supervisor/supervisor.c"
 _QEMU_ROW = re.compile(r"\{\s*(\w+)\s*,\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s*,\s*0\s*(?:,\s*(\d+)\s*)?\}")
@@ -208,8 +196,8 @@ _ROOT = re.compile(r"\broot_device\(\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s
 _LOOP = re.compile(r"\bfor\s*\(\s*unsigned\s+off\s*=\s*([^;]+);\s*off\s*<\s*([^;]+);\s*off\s*\+=\s*([^)]+)\)")
 _ASSIGN = re.compile(r"^\s*(?:unsigned\s+)?([A-Za-z_]\w*)\s*=\s*([0-9a-fA-FxXu\s+*/()-]+);\s*$")
 _RIGHTS = {None: "rw", "seL4_AllRights": "rw", "seL4_CanRead": "r"}
-# The build defines exactly one of these per board (platform/sel4/loader/build.py).
-BOARD_MACROS = {"qemu": "VIOLET_QEMU", "xt2163dl": "VIOLET_MOTO"}
+# The build defines exactly one of these per board (targets/qemu64/stack.py, targets/moto-g-pure/build64.py).
+BOARD_MACROS = {"qemu64": "VIOLET_QEMU", "xt2163dl": "VIOLET_MOTO"}
 
 
 def _value(expression, symbols):
@@ -231,10 +219,6 @@ def _condition(text, macros):
     def defined(name):
         if name in macros:
             return True
-        # The "qemu" board is the 32-bit emulator (vm.h sets VM_AARCH64 to 0
-        # there); the handset's file also lists its 64-bit build's windows.
-        if name == "VM_AARCH64" and "VIOLET_QEMU" in macros:
-            return False
         return False if name in BOARD_MACROS.values() else None
     tokens = re.findall(r"defined\s*\(\s*\w+\s*\)|defined\s+\w+|&&|\|\||!|\(|\)|\w+|\S", text)
     position = 0
@@ -321,7 +305,7 @@ def board_lines(text, board):
 
 
 def supervisor_windows(text):
-    """Device windows the supervisor source maps, per board: {"qemu": [...], "xt2163dl": [...]}.
+    """Device windows the supervisor source maps, per board: {"qemu64": [...], "xt2163dl": [...]}.
 
     For each board, every line that board's build compiles (board_lines):
     each device(), device_rights(), board_device(), map_device(), map_device_rights() and
@@ -390,7 +374,7 @@ def supervisor_windows(text):
     if table:
         for owner, pa, va, bits in _QEMU_ROW.findall(re.sub(r"//[^\n]*", "", table[1])):
             # Each row's frame is mapped into its process with all rights (wire()).
-            windows["qemu"].append({"owner": "supervisor" if owner == "0" else owner.lower(), "pa": int(pa, 16), "va": int(va, 16),
+            windows["qemu64"].append({"owner": "supervisor" if owner == "0" else owner.lower(), "pa": int(pa, 16), "va": int(va, 16),
                                     "bits": int(bits or 12), "frames": 1, "rights": "rw"})
     return windows
 
@@ -420,32 +404,36 @@ def _region(board, name, key):
 # Board facts that code outside this directory still states for itself:
 # (boards, what, file, pattern with one group per value, the values the board file gives).
 FACTS = [
-    (("qemu", "xt2163dl"), "the root task's window", "platform/sel4/loader/build.py", r"ROOT_BYTES = (0x[0-9a-f]+)",
-     lambda b: [_region(b, "root", "size")]),
-    (("qemu", "xt2163dl"), "the framebuffer", "boot/loader/loader.c", r"fb = (0x[0-9a-f]+), pool = (0x[0-9a-f]+)",
+    (("xt2163dl",), "the kernel's region", "targets/moto-g-pure/build64.py", r"KERNEL_PA = (0x[0-9a-f]+)\nKERNEL_REGION = (0x[0-9a-f]+)",
+     lambda b: [_region(b, "kernel", "pa"), _region(b, "kernel", "size")]),
+    (("xt2163dl",), "the kernel's staging copy", "targets/moto-g-pure/build64.py", r"KERNEL_STAGE = (0x[0-9a-f]+)",
+     lambda b: [_region(b, "kernel_stage", "pa")]),
+    (("xt2163dl",), "the loader's last stage", "targets/moto-g-pure/build64.py", r"TRAMPOLINE = (0x[0-9a-f]+)",
+     lambda b: [_region(b, "trampoline", "pa")]),
+    (("xt2163dl",), "the root task's window", "targets/moto-g-pure/build64.py", r"ROOT_PA = (0x[0-9a-f]+) .*\nROOT_BYTES = (0x[0-9a-f]+)",
+     lambda b: [_region(b, "root", "pa"), _region(b, "root", "size")]),
+    (("xt2163dl",), "the framebuffer", "boot/loader/loader.c", r"fb = (0x[0-9a-f]+), pool = (0x[0-9a-f]+)",
      lambda b: [_region(b, "framebuffer", "pa"), _region(b, "framebuffer", "size")]),
+    (("qemu64",), "the framebuffer", "tools/run.py", r"offset = \((0x[0-9a-f_]+) - 0x4000_0000\)",
+     lambda b: [_region(b, "framebuffer", "pa")]),
     (("xt2163dl",), "the open apps' memory", "boot/loader/loader.c", r"open_base = (0x[0-9a-f]+)u, open_size = (0x[0-9a-f]+)u",
      lambda b: [_region(b, "open_apps", "pa"), _region(b, "open_apps", "size")]),
     (("xt2163dl",), "the camera's frame memory", "boot/loader/loader.c", r"camera_base = (0x[0-9a-f]+)u, camera_size = (0x[0-9a-f]+)u",
      lambda b: [_region(b, "camera", "pa"), _region(b, "camera", "size")]),
     (("xt2163dl",), "Storage's DMA window", "boot/loader/loader.c", r"storage_dma_base = (0x[0-9a-f]+)u, storage_dma_size = (0x[0-9a-f]+)u",
      lambda b: [_region(b, "storage_dma", "pa"), _region(b, "storage_dma", "size")]),
-    (("xt2163dl",), "the factory boot image", "platform/sel4/loader/build.py", r'hexdigest\(\)=="([0-9a-f]{64})"',
+    (("xt2163dl",), "the factory boot image", "targets/moto-g-pure/build64.py", r'STOCK_SHA256 = "([0-9a-f]{64})"',
      lambda b: [b["boot"]["factory_boot_sha256"]]),
-    (("xt2163dl",), "the AArch64 kernel's timer frequency", "kernel/sel4/aarch64/config.cmake",
+    (("xt2163dl",), "the timer frequency", "kernel/sel4/aarch64/config.cmake",
      r"if\(VioletHandsetBoard\)\n        declare_default_headers\(TIMER_FREQUENCY (\d+)",
-     lambda b: [number(b["kernel"]["timer_hz"], "timer")]),
-    (("xt2163dl",), "the timer frequency", "platform/sel4/board/config.cmake", r"set\(violet_timer_hz (\d+)\)\n    if\(VioletQemuBoard\)",
-     lambda b: [number(b["kernel"]["timer_hz"], "timer")]),
-    (("qemu",), "the timer frequency", "platform/sel4/board/config.cmake", r"ELLIS_WIFI_FIXTURE ON\)\n        set\(violet_timer_hz (\d+)\)",
      lambda b: [number(b["kernel"]["timer_hz"], "timer")]),
     (("qemu64",), "the timer frequency", "kernel/sel4/aarch64/config.cmake", r"else\(\)\n        declare_default_headers\(TIMER_FREQUENCY (\d+)",
      lambda b: [number(b["kernel"]["timer_hz"], "timer")]),
-    (("qemu",), "the file system image's address", "tools/run.py", r"addr=(0x4a000000),force-raw",
+    (("qemu64",), "the file system image's address", "tools/run.py", r"addr=(0x4a000000),force-raw",
      lambda b: [_region(b, "initfs", "pa")]),
-    (("qemu",), "the staging address", "platform/sel4/loader/qemu-entry.S", r"ldr r0, =(0x[0-9a-f]+)\n    ldr r1, =0x40008000",
-     lambda b: [_region(b, "staging", "pa")]),
 ]
+# The device tree that gives each board's kernel its RAM (kernel/sel4/aarch64/config.cmake).
+KERNEL_RAM = {"qemu64": "platform/sel4/board/qemu64-memory.dts", "xt2163dl": "platform/sel4/board/moto64-memory.dts"}
 
 
 def fact_errors(board, repo=REPO):
@@ -463,21 +451,20 @@ def fact_errors(board, repo=REPO):
         if found != expected(board):
             show = lambda values: ", ".join(v if isinstance(v, str) else hex(v) for v in values)
             errors.append(f"{board['name']}: {what} is {show(found)} in {file}, {show(expected(board))} in the board file")
-    # Every board on the ellis kernel platform shares its memory reservations.
-    dts = Path(repo) / "platform/sel4/board/moto-radio-memory.dts"
-    if board["kernel"].get("platform") == "ellis" and dts.is_file():
-        cells = [int(c, 16) for c in re.findall(r"0x[0-9a-f]+", dts.read_text().split("reg = <", 1)[1].split(">", 1)[0])]
+    tree = KERNEL_RAM.get(board["name"])
+    if tree:
+        cells = [int(c, 16) for c in re.findall(r"0x[0-9a-f]+", (Path(repo) / tree).read_text().split("reg = <", 1)[1].split(">", 1)[0])]
         kernel_ram = [(cells[i + 1], cells[i + 3]) for i in range(0, len(cells), 4)]
         described = [(number(r["pa"], "pa"), number(r["size"], "size")) for r in board["memory"].get("kernel_ram", [])]
         if kernel_ram != described:
-            errors.append(f"{board['name']}: kernel_ram differs from platform/sel4/board/moto-radio-memory.dts")
+            errors.append(f"{board['name']}: kernel_ram differs from {tree}")
     return errors
 
 
 def drift(board, text=None):
     """Differences between a board's description and the code that still states the same facts."""
     errors = fact_errors(board) if text is None else []
-    if board["name"] not in ("qemu", "xt2163dl"):
+    if board["name"] not in BOARD_MACROS:
         return errors
     code = supervisor_windows(SUPERVISOR.read_text() if text is None else text)[board["name"]]
     have = sorted(set(map(window_key, described_windows(board))))
@@ -492,7 +479,7 @@ def drift(board, text=None):
 
 
 def sync(name, text=None):
-    """Rewrite a 32-bit board's `supervisor_windows` from supervisor.c. Named devices are kept."""
+    """Rewrite a board's `supervisor_windows` from supervisor.c. Named devices are kept."""
     path = HERE / f"{name}.json"
     board = json.loads(path.read_text())
     code = set(map(window_key, supervisor_windows(SUPERVISOR.read_text() if text is None else text)[name]))
@@ -522,7 +509,7 @@ def main():
         if args.command == "list":
             for name in names():
                 board = load(name)
-                print(f"{name:10} {board['arch']:8} {board['title']}")
+                print(f"{name:10} {board['title']}")
             return
         if args.command == "check":
             errors = []
@@ -533,7 +520,7 @@ def main():
             print(f"{len(names())} board descriptions are valid and match the code")
             return
         if args.command == "sync":
-            for name in [args.board] if args.board else ["qemu", "xt2163dl"]:
+            for name in [args.board] if args.board else BOARD_MACROS:
                 sync(name)
             return
         if not args.board:

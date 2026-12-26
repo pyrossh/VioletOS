@@ -33,7 +33,7 @@ if [ -d "$SYSROOT/lib/rustlib/aarch64-unknown-none" ]; then
 else
   echo "runtime/arch: skipping the Open Runtime type-check (no aarch64-unknown-none in $SYSROOT)"
 fi
-# The 64-bit bootstrap task's memory planning and Linux calls, against fakes.
+# The bootstrap task's memory planning and Linux calls, against fakes.
 "$RUSTC" --edition=2021 --test -O -A dead_code targets/qemu64/tests/host.rs -o "$OUT/qemu64_host"
 "$OUT/qemu64_host" -q
 # The Linux call numbers are what the kernel headers say (skipped without the NDK).

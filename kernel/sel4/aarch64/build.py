@@ -1,19 +1,18 @@
-"""Build the pinned seL4 as an AArch64 kernel: for QEMU virt (the `qemu64`
-target), or with --target moto for the XT2163DL handset (targets/moto-g-pure/build64.py).
+"""Build the pinned seL4 for QEMU virt, or with --target moto for the XT2163DL
+handset (targets/moto-g-pure/build64.py).
 
-The same upstream archive as the AArch32 kernels (../build.py), the same
-`ellis` device trees, a 64-bit platform file and one patch. Nothing here is
-used by, or changes, the AArch32 build. Every difference from upstream is
-listed in delta.json next to this file and enforced on each build, exactly as
-../delta.py does for the 32-bit kernels: the prepared tree, every build
-option, and the effective configuration (CMakeCache.txt) against the nearest
-verified one.
+The upstream archive is ../build.py's. Every difference from upstream is
+listed in delta.json next to this file and enforced on each build (../delta.py):
+the prepared tree, every build option, and the effective configuration
+(CMakeCache.txt) against the nearest verified one. The Moto G Play 2024 has a
+kernel build of its own (targets/moto-g-play-2024/build.py).
 
     python3 kernel/sel4/aarch64/build.py [--out DIR]   build kernel.elf and the libsel4 headers
     python3 kernel/sel4/aarch64/build.py --target moto --stock BOOT.IMG [--out DIR]
                                                        the handset kernel: the factory device tree, 13 MHz
     python3 kernel/sel4/aarch64/build.py --check       compare the repository with delta.json (host, no build)
     python3 kernel/sel4/aarch64/build.py --update      record the current source hashes
+    python3 kernel/sel4/aarch64/build.py --table       print ../README.md's table of configuration differences
 """
 import argparse
 import fcntl
@@ -34,7 +33,6 @@ import violet_build_cas as cas
 import violet_toolchain as tc
 BOARD = ROOT / "platform/sel4/board"
 MANIFEST = HERE / "delta.json"
-SHARED = HERE.parent / "delta.json"
 
 
 def _module(name, path):
@@ -48,25 +46,29 @@ delta = _module("violet_kernel_delta", HERE.parent / "delta.py")
 
 
 def load():
-    """delta.json, with each source hash written as "shared" taken from ../delta.json.
-
-    The board device trees enter both kernels. Their reviewed hash lives in
-    one place, so a change to one of them is recorded once.
-    """
-    manifest = json.loads(MANIFEST.read_text())
-    shared = json.loads(SHARED.read_text())["sources"]
-    for path, digest in manifest["sources"].items():
-        if digest == "shared":
-            manifest["sources"][path] = shared.get(path, "not in kernel/sel4/delta.json")
-    return manifest
+    return json.loads(MANIFEST.read_text())
 
 
 def source_errors(manifest, repo=ROOT, script=None):
-    """Does the repository still match what delta.json (AArch64) records?"""
+    """Does the repository still match what delta.json records?"""
     repo, errors = Path(repo), []
-    main = json.loads(SHARED.read_text())
-    if manifest["upstream"] != main["upstream"]:
-        errors.append("the AArch64 kernel does not pin the same upstream archive as kernel/sel4/delta.json")
+
+    def pins(path, *values):
+        file = repo / path
+        return file.is_file() and all(value in file.read_text() for value in values)
+
+    upstream = manifest["upstream"]
+    if not pins("kernel/sel4/build.py", f'"{upstream["name"]}"', upstream["sha256"]):
+        errors.append("kernel/sel4/build.py does not pin the upstream archive delta.json names")
+    for path, entry in manifest["added"].items():
+        pin = entry.get("handset", {}).get("factory_boot_sha256")
+        if pin and not pins("targets/moto-g-pure/build64.py", pin):
+            errors.append(f"{path}: targets/moto-g-pure/build64.py does not pin the factory boot image delta.json names")
+    # Every board file either enters the kernel, and so is hashed below, or is listed as one that does not.
+    board = repo / "platform/sel4/board"
+    present = {p.relative_to(repo).as_posix() for p in board.rglob("*") if p.is_file() and not delta.ignored(p.as_posix())}
+    for path in sorted(present - set(manifest["sources"]) - set(manifest["not_in_kernel"])):
+        errors.append(f"board file is neither a listed kernel source nor listed under not_in_kernel: {path}")
     for path, digest in manifest["sources"].items():
         file = repo / path
         if not file.is_file():
@@ -88,26 +90,11 @@ def source_errors(manifest, repo=ROOT, script=None):
             actual = set(delta.patch_targets((repo / patch).read_text()))
             if listed != actual:
                 errors.append(f"{patch} touches {sorted(actual)}, delta.json lists {sorted(listed)}")
-    text = Path(script or __file__).read_text()
-    try:
-        options = delta.build_options(text)
-    except (SyntaxError, ValueError) as exc:
-        return errors + [f"kernel/sel4/aarch64/build.py: {exc}"]
-    if sorted(options) != sorted(manifest["options"]):
-        errors.append(f"kernel build options {sorted(options)} differ from delta.json's {sorted(manifest['options'])}")
-    for name, (kind, actual) in sorted(options.items()):
-        entry = manifest["options"].get(name)
-        if entry is None:
-            continue
-        if ("expression" in entry) != (kind == "expression"):
-            errors.append(f"kernel build option {name}: build.py sets a {kind} ({actual}), delta.json records the other kind")
-        elif entry.get(kind) != actual:
-            errors.append(f"kernel build option {name} is {actual} in build.py, {entry.get(kind)} in delta.json")
-    return errors
+    return errors + delta.option_errors(manifest, Path(script or __file__).read_text())
 
 
 def handset_tree(stock):
-    """The handset's base device tree: decompiled from the factory boot image, as the 32-bit build does."""
+    """The handset's base device tree: decompiled from the factory boot image."""
     parent = _module("violet_kernel_build", HERE.parent / "build.py")
     sys.path.insert(0, str(ROOT / "tools"))
     from phone_image import factory_dtb
@@ -123,11 +110,11 @@ def handset_tree(stock):
 
 
 def prepare(src, base=None):
-    """Turn a pristine upstream tree into the AArch64 kernel tree. Idempotent.
+    """Turn a pristine upstream tree into the VioletOS kernel tree. Idempotent.
     `base`: the handset's base device tree (handset_tree); QEMU's otherwise."""
     plat = src / "src/plat/ellis"
     plat.mkdir(exist_ok=True)
-    subprocess.run([sys.executable, HERE / "gic-v3-mmio.py", src], check=True, env={**os.environ, **GIC_FRAMES})
+    subprocess.run([sys.executable, HERE / "gic-v3-mmio.py", src], check=True)
     parent = _module("violet_kernel_build", HERE.parent / "build.py")
     parent.update(plat / "config.cmake", (HERE / "config.cmake").read_bytes())
     for name in ("kernel-overlay.dts", "moto-radio-memory.dts", "moto64-memory.dts", "qemu64-memory.dts"):
@@ -137,9 +124,9 @@ def prepare(src, base=None):
     headers = src / "libsel4/sel4_plat_include"
     (headers / "ellis" / constants).parent.mkdir(parents=True, exist_ok=True)
     parent.update(headers / "ellis" / constants, (headers / "imx8mm-evk" / constants).read_bytes())
-    # The Wi-Fi secure-monitor extension: the 32-bit kernel's operations
-    # (platform/sel4/board/wifi table.h, invoke.h) behind the same root cap in
-    # the seL4_CapSMC slot, with A64 stubs (monitor.S, assembled for the handset only).
+    # The Wi-Fi secure-monitor extension: four operations (platform/sel4/board/wifi
+    # table.h, invoke.h) behind one root cap in the seL4_CapSMC slot, and their
+    # stubs (monitor.S, assembled for the handset only).
     wifi = plat / "wifi"
     wifi.mkdir(exist_ok=True)
     parent.update(wifi / "monitor.S", (HERE / "monitor.S").read_bytes())
@@ -162,14 +149,13 @@ def prepare(src, base=None):
                            env={**os.environ, "GIT_CEILING_DIRECTORIES": str(src.parent)})
 
 
-def handset_base(stock, device_tree):
+def handset_base(factory_boot_sha256, device_tree):
     """The `derived` entry for the handset's base device tree, pinned through the factory image's SHA-256."""
     manifest = load()
-    digest = hashlib.sha256(Path(stock).read_bytes()).hexdigest()
     for path, entry in manifest["added"].items():
         pin = entry.get("handset", {}).get("factory_boot_sha256")
         if pin:
-            if digest != pin:
+            if factory_boot_sha256 != pin:
                 sys.exit(f"Kernel delta check failed: the factory boot image is not the one kernel/sel4/aarch64/delta.json pins for {path}")
             return {path: hashlib.sha256(device_tree).hexdigest()}
     sys.exit("Kernel delta check failed: kernel/sel4/aarch64/delta.json pins no factory boot image")
@@ -179,13 +165,7 @@ def enforce_tree(src, archive, derived=None):
     manifest = load()
     if hashlib.sha256(archive.read_bytes()).hexdigest() != manifest["upstream"]["sha256"]:
         sys.exit(f"{archive} is not the upstream archive kernel/sel4/aarch64/delta.json pins")
-    saved = os.environ.copy()
-    os.environ.update(GIC_FRAMES)
-    try:
-        expected = delta.expected_hashes(manifest, archive, derived=derived)
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
+    expected = delta.expected_hashes(manifest, archive, derived=derived)
     errors = source_errors(manifest) + delta.tree_errors(manifest, delta.archive_hashes(archive), delta.tree_hashes(src), expected)
     if errors:
         sys.exit("Kernel delta check failed (kernel/sel4/aarch64/delta.json):\n  " + "\n  ".join(errors)
@@ -193,7 +173,7 @@ def enforce_tree(src, archive, derived=None):
 
 
 def configuration_errors(cache_text, verified, manifest=None):
-    """Differences between a build's CMakeCache.txt and what delta.json (AArch64)
+    """Differences between a build's CMakeCache.txt and what delta.json
     says it is: the nearest verified configuration plus the recorded differences."""
     return delta.configuration_errors(manifest or load(), verified, delta.cache_settings(cache_text))
 
@@ -219,11 +199,6 @@ def cores(target):
     return os.environ.get("VIOLET_CORES") or str(boards.load("xt2163dl" if target == "moto" else "qemu64")["cores"])
 
 
-# One 128 KiB GICv3 redistributor frame for each of up to eight cores
-# (platform/sel4/board/gic-single-core.py; the 32-bit kernel maps four).
-GIC_FRAMES = {"VIOLET_GIC_FRAMES": "0x100000"}
-
-
 def _kernel_cas_key(manifest, parent, target, stock, clang_bin, py):
     stock_sha = cas.sha256_file(stock) if target == "moto" else ""
     if target == "moto":
@@ -232,18 +207,12 @@ def _kernel_cas_key(manifest, parent, target, stock, clang_bin, py):
             sys.exit("Kernel delta check failed: the factory boot image is not the one kernel/sel4/aarch64/delta.json pins")
     archive = parent.ensure_archive(parent.KERNEL)
     dtc_archive = parent.ensure_archive(parent.DTC)
-    board_files = [
-        HERE / "config.cmake", HERE / "build.py", HERE.parent / "build.py", HERE.parent / "delta.py",
-        MANIFEST, SHARED, BOARD / "gic-single-core.py", BOARD / "qemu.dts", BOARD / "kernel-overlay.dts",
-        BOARD / "moto-radio-memory.dts", BOARD / "moto64-memory.dts", BOARD / "qemu64-memory.dts",
-        BOARD / "wifi/table.h", BOARD / "wifi/invoke.h", BOARD / "wifi/power.h",
-    ]
+    # The kernel's own sources are the manifest's, below.
+    scripts = [HERE / "build.py", HERE.parent / "build.py", HERE.parent / "delta.py", MANIFEST]
     parts = [
         "kernel64-v1",
         target,
         cores(target),
-        GIC_FRAMES["VIOLET_GIC_FRAMES"],
-        os.environ.get("VIOLET_MCS", ""),
         stock_sha,
         cas.sha256_file(archive),
         cas.sha256_file(dtc_archive),
@@ -253,8 +222,8 @@ def _kernel_cas_key(manifest, parent, target, stock, clang_bin, py):
         cas.tool_version(py, "--version"),
         cas.tool_version(tc.find_dtc(repo=ROOT) or "dtc", "--version") if target == "moto" else "",
     ]
-    for p in board_files:
-        parts.append(f"{p.name}:{cas.sha256_file(p)}")
+    for p in scripts:
+        parts.append(f"{p.relative_to(ROOT)}:{cas.sha256_file(p)}")
     for rel, digest in sorted(manifest["sources"].items()):
         parts.append(f"{rel}:{digest}:{cas.sha256_file(ROOT / rel)}")
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:20], archive
@@ -431,7 +400,7 @@ def build(out, target="qemu", stock=None):
             parent.source(parent.KERNEL, src)
             base = handset_tree(stock) if target == "moto" else None
             prepare(src, base)
-            enforce_tree(src, archive, handset_base(stock, base) if target == "moto" else None)
+            enforce_tree(src, archive, handset_base(cas.sha256_file(stock), base) if target == "moto" else None)
             src, kernel, py = plain(src), plain(out / "kernel"), plain(py.parents[1]) / "bin" / py.name
             cache = kernel / "CMakeCache.txt"
             if cache.exists() and f"CMAKE_CACHEFILE_DIR:INTERNAL={kernel}\n" not in cache.read_text():
@@ -454,10 +423,9 @@ def build(out, target="qemu", stock=None):
                           "sel4_arch_include/aarch64/sel4/sel4_arch/types_gen.h"]
             subprocess.run([str(ninja_bin or "ninja"), "-C", kernel, "kernel.elf", *["libsel4/" + f for f in generated]], env=env, check=True)
             listing = subprocess.check_output([objdump_bin, "-d", kernel / "kernel.elf"], text=True)
-            allowed = set(manifest["smc"]["functions"]) if target == "moto" else set()
-            sites = set(map(str, delta.smc_sites(listing))) - allowed
-            if sites:
-                sys.exit("Kernel delta check failed: SMC instruction in " + ", ".join(sorted(sites)))
+            errors = delta.smc_errors(manifest if target == "moto" else {"smc": {"functions": []}}, listing)
+            if errors:
+                sys.exit("Kernel delta check failed (kernel/sel4/aarch64/delta.json):\n  " + "\n  ".join(errors))
             meta = _save_kernel_cas(cas_entry, src, kernel, clang_bin)
             return _materialize_kernel_cas(cas_entry, meta, out, clang_bin, cas_key)
 
@@ -469,12 +437,15 @@ def main():
     parser.add_argument("--stock", type=Path, help="the XT2163DL factory boot.img (--target moto)")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--update", action="store_true")
+    parser.add_argument("--table", action="store_true")
     args = parser.parse_args()
+    if args.table:
+        print(delta.nearest_table(load()))
+        return
     if args.update:
-        manifest = json.loads(MANIFEST.read_text())
-        for path, digest in manifest["sources"].items():
-            if digest != "shared":
-                manifest["sources"][path] = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
+        manifest = load()
+        for path in manifest["sources"]:
+            manifest["sources"][path] = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n")
     if args.check or args.update:
         errors = source_errors(load())

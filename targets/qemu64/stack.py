@@ -1,28 +1,29 @@
-"""Build the VioletOS system itself for AArch64 on QEMU virt: the supervisor, its
-services, the Open Runtime and Sentinel as signed AArch64 packages, and the open
-apps for aarch64 Linux, on the same delta-checked 64-bit kernel and entry stub
-as the bring-up image.
+"""Build the VioletOS system for QEMU virt: the supervisor, its services, the
+Open Runtime and Sentinel as signed packages, and the open apps, on the
+delta-checked kernel (kernel/sel4/aarch64) and the entry stub (build.py).
 
     python3 targets/qemu64/stack.py [--out DIR]     default build/sel4/qemu-aarch64
-    make qemu-image                                 the same (the default QEMU image)
-    VIOLET_ARCH=aarch64 python3 tools/run.py VIEWER boots it
+    make qemu-image                                 the same
+    python3 tools/run.py VIEWER                     boots it
 
-It is the QEMU half of platform/sel4/loader/build.py with one architecture
-parameter: every compiler, linker and package step is the AArch32 build's, for
-VIOLET_ARCH=aarch64 (image/packages/violet_arch.py). Packages carry AArch64 in
-their signed ABI word (image/packages/package_format.py ARCH_ABI), so this
-supervisor and the AArch32 one each refuse the other's.
+Two parts of it can be built alone, into DIR/packages: VIOLET_COMPONENT_ONLY=NAME
+(make component) is one component, and VIOLET_APP_DIR=FOLDER a built-in library
+app kept outside this tree. VIOLET_TEST_ISOLATION=1 (make test-isolation) builds
+another image, in DIR/isolation-test: Home is one load instruction, which the
+supervisor aims at an address Home was never given, and reports the fault that
+seL4 raises. It carries no apps and is never a release.
 
-Verified boot is the AArch32 QEMU loader's (verify.c in the entry stub: a
-signed manifest for the kernel and the supervisor, the rollback floor).
-The user timer is the timekeeper's alone (kernel/sel4/aarch64/ellis-timer.patch);
-a kernel without the grant has none, and differences.json, which
-test_system.py --arch aarch64 prints and checks, then says so. Not here yet:
-parts of the 64-bit app ABI (violet_arch.APP_ABI_UNPORTED). The build
-stops, naming the reason, where a layer is not ported (violet_arch.UNPORTED),
-and the release gate (tools/elf_check.py, which reads ELF64) refuses any app
-it would not load. Apps whose toolchain is missing (an AArch64 musl
-from tools/build_musl.py, Rust's aarch64-unknown-linux-musl) are skipped and named.
+Packages carry the architecture in their signed ABI word
+(image/packages/package_format.py ARCH_ABI), so the supervisor refuses one
+built for the retired 32-bit system.
+
+Verified boot is verify.c in the entry stub: a signed manifest for the kernel
+and the supervisor, and the rollback floor. The user timer is the timekeeper's
+alone (kernel/sel4/aarch64/ellis-timer.patch); a kernel without the grant has
+none, and missing-protections.json, which test_system.py prints and checks,
+then says so. The release gate (tools/elf_check.py) refuses any app the Open
+Runtime would not load. Apps whose toolchain is missing (musl from
+tools/build_musl.py, Rust's aarch64-unknown-linux-musl) are skipped and named.
 """
 import argparse
 import hashlib
@@ -50,7 +51,6 @@ def module(name, path):
     spec.loader.exec_module(loaded)
     return loaded
 
-ARCH = "aarch64"
 # The root task's window from its link base: image, built-in catalog, stack.
 # The handsets' size (their build64.py and build.py), in the board's 4 MiB root
 # region: a catalog of package_format.py FACTORY_LIMIT leaves over a MiB of it,
@@ -59,7 +59,7 @@ ROOT_BYTES = 0x300000
 
 
 def rust_flags(rustc, board, out=None):
-    return [rustc, "--edition=2021", "--target=" + boards.ARCHES[board["arch"]]["rust_target"], "-Cpanic=abort",
+    return [rustc, "--edition=2021", "--target=" + boards.RUST_TARGET, "-Cpanic=abort",
             "-Copt-level=s", "-Ccodegen-units=1", "-Ctarget-cpu=" + board["cpu"],
             *cas.rust_remap_flags(REPO, out, sysroot=cas.rust_sysroot(rustc))]
 
@@ -73,15 +73,19 @@ def find_rustc(target):
 
 
 def build(out):
-    os.environ["VIOLET_ARCH"] = ARCH
     import violet_arch
-    # Before minutes of kernel build: stop now if the components cannot be built for this architecture.
-    violet_arch.require_components()
+    violet_arch.check()
+    # One package alone, not an image (above), and the image whose Home is a probe.
+    only = os.environ.get("VIOLET_COMPONENT_ONLY")
+    package_alone = bool(only or os.environ.get("VIOLET_APP_DIR"))
+    isolation = os.environ.get("VIOLET_TEST_ISOLATION") == "1" and not package_alone
+    if isolation:
+        if os.environ.get("VIOLET_RELEASE") == "1":
+            sys.exit("VIOLET_TEST_ISOLATION=1 is a diagnostic image, never a release")
+        out = out / "isolation-test"
     image = module("qemu64_image_build", HERE / "build.py")
     packages = module("violet_package_build", REPO / "image/packages/build.py")
     board = boards.load("qemu64")
-    if board["arch"] != ARCH:
-        sys.exit(f"the qemu64 board is {board['arch']}, not {ARCH}")
     out.mkdir(parents=True, exist_ok=True)
     out = out.resolve()
     bearssl = REPO / "build/sel4/bearssl-0.6"
@@ -89,10 +93,9 @@ def build(out):
         sys.exit(f"{bearssl} is missing: make qemu-image fetches it (pinned, kernel/sel4/build.py)")
     # Branch B (`initfs.cpio`) is completely independent of kernel/packages/root: run in an isolated subprocess!
     extra_apps = [str(HERE / "test-apps")] + [d for d in os.environ.get("VIOLET_OPEN_EXTRA_APPS", "").split(":") if d]
-    initfs_env = dict(os.environ, VIOLET_ARCH=ARCH, VIOLET_OPEN_EXTRA_APPS=":".join(extra_apps))
-    initfs_proc = subprocess.Popen(
-        [sys.executable, str(REPO / "tools/build_initfs.py"), str(out / "initfs.cpio"), "--arch", ARCH],
-        cwd=REPO, env=initfs_env,
+    initfs_proc = None if package_alone or isolation else subprocess.Popen(
+        [sys.executable, str(REPO / "tools/build_initfs.py"), str(out / "initfs.cpio")],
+        cwd=REPO, env=dict(os.environ, VIOLET_OPEN_EXTRA_APPS=":".join(extra_apps)),
     )
     kernel = None
     try:
@@ -102,9 +105,9 @@ def build(out):
         try:
             timer = image.layout.user_timer((Path(kernel) / "CMakeCache.txt").read_text(), headers)
         except ValueError as why:
-            sys.exit(f"qemu-aarch64: {why}")
+            sys.exit(f"qemu: {why}")
         ld, objcopy = (image._llvm_sibling(cc, n) for n in ("ld.lld", "llvm-objcopy"))
-        rustc = find_rustc(boards.ARCHES[ARCH]["rust_target"])
+        rustc = find_rustc(boards.RUST_TARGET)
         c_remap = cas.c_remap_flags(REPO, out)
         common = [cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding", "-fno-builtin",
                   "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
@@ -113,7 +116,7 @@ def build(out):
         loader = REPO / "platform/sel4/loader"
         # Match kernel/sel4/aarch64/build.py `cores("qemu")` = board["cores"] (4) unless VIOLET_CORES overrides.
         defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + str(image.cores(board)),
-                   "-DVIOLET_QEMU"]
+                   "-DVIOLET_QEMU", *(["-DVIOLET_TEST_ISOLATION"] if isolation else [])]
 
         def run(command, **kwargs):
             subprocess.run([str(c) for c in command], cwd=out, check=True, **kwargs)
@@ -134,7 +137,9 @@ def build(out):
                 run(common + incs + defines + ["-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
                 return obj
             shims = list(pool.map(_compile_shim, shim_sources))
-        packages.components(REPO, out, cc, common, incs, rustc, shims, None, None, None, "qemu")
+        packages.components(REPO, out, cc, common, incs, rustc, shims, only, None, None, "qemu")
+        if package_alone:
+            return out
 
         (out / "catalog.S").write_text('.section .rodata.catalog,"a"\n.balign 4\n.global builtin_catalog,builtin_catalog_end\n'
                                        'builtin_catalog: .incbin "catalog.bin"\nbuiltin_catalog_end:\n.balign 4\n'
@@ -192,7 +197,7 @@ def build(out):
 
         root_va = boards.number(board["memory"]["regions"]["root"]["va"], "root va")
         if root_va != 0x100000:
-            sys.exit(f"the supervisor's AArch64 entry (platform/sel4/loader/root64.S) puts its stack above 0x100000, not {root_va:#x}")
+            sys.exit(f"the supervisor's entry (platform/sel4/loader/root64.S) puts its stack above 0x100000, not {root_va:#x}")
         (out / "root.ld").write_text(f"ENTRY(_start)\nSECTIONS {{ . = {root_va:#x}; .image : {{ KEEP(*(.entry)) *(.text*) *(.rodata*) "
                                      ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
                                      "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
@@ -205,12 +210,13 @@ def build(out):
             sys.exit(f"root.bin is {len(root)} bytes: under 8192 bytes would be left for the root task's stack")
         print(sign_summary(signer))
     except BaseException:
-        if initfs_proc.poll() is None:
-            initfs_proc.terminate()
-        initfs_proc.wait()
+        if initfs_proc is not None:
+            if initfs_proc.poll() is None:
+                initfs_proc.terminate()
+            initfs_proc.wait()
         raise
 
-    if initfs_proc.wait() != 0:
+    if initfs_proc is not None and initfs_proc.wait() != 0:
         raise SystemExit(f"build_initfs.py failed with exit code {initfs_proc.returncode}")
 
     from boot_manifest import build as boot_manifest, verify as check_boot_manifest, system_version
@@ -231,12 +237,12 @@ def build(out):
     print("Verified boot: the entry stub checks the kernel and the root task" +
           (" and the /apps image." if bind_apps else "; the /apps image is NOT bound (developer image)."))
 
-    differences = image.layout.differences(timer)
-    (out / "differences.json").write_text(json.dumps({"verified_boot": True, "boot_apps_bound": bind_apps, "user_timer": timer,
-                                                      "differences": differences}, indent=2) + "\n")
-    print(f"qemu-aarch64: kernel {kernel_bytes} bytes, supervisor {len(root)} bytes")
-    for d in differences:
-        print(f"qemu-aarch64: security difference from AArch32: {d}")
+    missing = image.layout.missing_protections(timer)
+    (out / "missing-protections.json").write_text(json.dumps({"verified_boot": True, "boot_apps_bound": bind_apps,
+                                                              "user_timer": timer, "missing": missing}, indent=2) + "\n")
+    print(f"qemu: kernel {kernel_bytes} bytes, supervisor {len(root)} bytes")
+    for d in missing:
+        print(f"qemu: this image lacks a protection: {d}")
     return out
 
 

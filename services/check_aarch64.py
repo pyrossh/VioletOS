@@ -1,4 +1,4 @@
-"""Compile every service package for AArch64, the way image/packages/build.py builds them for AArch32.
+"""Compile every service package the way image/packages/build.py builds them, without building an image.
 
     python3 services/check_aarch64.py [--open] [--no-link] [--if-available]
 
@@ -7,24 +7,21 @@ What it proves, in seconds and without a kernel build or an emulator:
 1. Rust. Each component crate (the same `#[path]` modules, cfgs and panic
    handler build.py writes) compiles with one rustc for aarch64-unknown-none,
    with full code generation (staticlib), for both the QEMU and the handset
-   component sets. Errors here are CP15 code, `cfg(target_arch = "arm")`-only
-   items and anything else the 64-bit target does not have.
+   component sets.
 2. C. Every C file linked into a package (runtime/transport.c, the touch and
    storage shims, the board shims, BearSSL and its glue, the Sentinel's and
    the package verifier's crypto) compiles with clang for aarch64-none-elf
-   against the AArch64 kernel's generated libsel4, with the warnings that mark
+   against the kernel's generated libsel4, with the warnings that mark
    a word-size bug made errors: a 32-bit object handed to a seL4_Word pointer
    (an 8-byte store into 4 bytes) and a 32-bit asm operand for a 64-bit
-   register. Skipped, with a note, when the AArch64 kernel's build directory
+   register. Skipped, with a note, when the kernel's build directory
    (build/tests/aarch64/qemu64, made by `make qemu64-image`) is absent.
-3. Link (QEMU set). Each package links at 0x100000 with the AArch64 form of
-   component.ld, its .text starts there, and its image fits the package window
-   the supervisor gives that identity (package_format.package_window). The
-   sizes are printed beside the AArch32 packages of the last QEMU build.
+3. Link (QEMU set). Each package links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
+   the supervisor gives that identity (package_format.package_window).
 
 Nothing it writes leaves build/tests/aarch64-services. It changes no build:
-the packages are made by image/packages/build.py (for AArch64 through
-targets/qemu64/stack.py); this is the seconds-long compile check of the same
+the packages are made by image/packages/build.py (through
+targets/qemu64/stack.py and the handset builds); this is the seconds-long compile check of the same
 crates that make test-unit runs. The crate table below must stay in step
 with build.py's; a component added there and not here is reported.
 """
@@ -243,7 +240,7 @@ def compile_rust(cas, tool, env, target, out, crate):
 
 
 def kernel_compiler():
-    """clang and the AArch64 libsel4 include flags, from the AArch64 kernel's own build commands."""
+    """clang and the libsel4 include flags, from the kernel's own build commands."""
     tools_meta = KERNEL / "violet-kernel-tools.json"
     if tools_meta.is_file():
         data = json.loads(tools_meta.read_text())
@@ -264,11 +261,10 @@ def kernel_compiler():
 
 
 def c_flags(cc):
-    """The QEMU package build's C flags (platform/sel4/loader/build.py `common`) with the AArch64 arch part.
+    """The package build's C flags (targets/qemu64/stack.py `common`).
 
-    -mstrict-align is AArch64's -mno-unaligned-access: services touch device
-    memory, where an unaligned access faults."""
-    return [cc, *violet_arch.clang_flags({"VIOLET_ARCH": "aarch64"}), "-mstrict-align", "-Oz", "-ffreestanding",
+    -mstrict-align: services touch device memory, where an unaligned access faults."""
+    return [cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding",
             "-fno-builtin", "-fno-stack-protector", "-fno-unwind-tables", "-fno-pic", "-ffunction-sections",
             "-fdata-sections", "-Werror=incompatible-pointer-types", "-Werror=asm-operand-widths",
             "-Werror=implicit-function-declaration", "-Werror=int-conversion"]
@@ -372,11 +368,9 @@ def link(cc, out, name, identity, objects, extras):
         return f".text at {code[3]:#x}, {code[5]:#x} bytes"
     size = max(r[3] + r[5] for r in allocated) - 0x100000
     window = package_window(identity)
-    old = REPO / "build/sel4/qemu/packages" / (name + ".vpk")
-    before = f", AArch32 {old.stat().st_size:#x} (last build, with header)" if old.exists() else ""
     if size > window:
         return f"OVER: {size:#x} > its {window:#x} window"
-    return f"{size:#x} bytes, fits its {window:#x} window{before}"
+    return f"{size:#x} bytes, fits its {window:#x} window"
 
 
 def main():
@@ -426,7 +420,7 @@ def main():
         out, table = target_data["qemu"]
         compiler = kernel_compiler()
         if compiler is None:
-            print(f"C: skipped, no AArch64 kernel build at {KERNEL.relative_to(REPO)} (make qemu64-image makes one)")
+            print(f"C: skipped, no kernel build at {KERNEL.relative_to(REPO)} (make qemu64-image makes one)")
         else:
             cc, incs = compiler
             objects, extras, failures = compile_c(cas, c_flags(cc), incs, out, options.open)

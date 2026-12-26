@@ -1,14 +1,10 @@
 """Build the open apps' file system image: a cpio "newc" archive that QEMU loads
 at 0x4a000000 for the Open Runtime. Each folder in apps/open becomes /apps/NAME.
 A folder with main.rs is built as a static Rust std program for
-armv7-unknown-linux-musleabihf, and one with main.go as a Go program for
-linux/arm (GOARM=7), which only the tests' programs use: apps are written in
-Rust. Any other files are copied as they are.
-
-VIOLET_ARCH=aarch64 builds the same image for AArch64 programs instead
-(aarch64-unknown-linux-musl, Go linux/arm64, C against the AArch64 musl that
-tools/build_musl.py builds), for the AArch64 system's image (targets/qemu64/stack.py). ARCHES below holds every
-architecture-specific choice; the AArch32 ones are the build's original values.
+aarch64-unknown-linux-musl. Apps are written in Rust; only the tests' programs
+use the other two: main.go, a Go program for linux/arm64, and main.c, against
+the musl that tools/build_musl.py builds. Any other files are copied as they
+are.
 """
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -31,46 +27,26 @@ if _TOOLS_DIR not in sys.path:
 import violet_build_cas as cas
 import violet_toolchain as tc
 LIMIT = 0x06000000
-TARGET = "armv7-unknown-linux-musleabihf"
+TARGET = "aarch64-unknown-linux-musl"
 
-# Both phones' cores are Cortex-A53s (QEMU runs -cpu max): tune for them and
-# let rustc vectorize fills, copies and blends with NEON, which the
-# armv7-unknown-linux-musleabihf target leaves off (docs/8ms-frame-pipeline-rfc.md).
-CPU_FLAGS = ["-C", "target-cpu=cortex-a53", "-C", "target-feature=+neon"]
-
-# Each architecture's app build. NEON is part of AArch64 (no feature to add);
-# its atomics stay ARMv8.0 load/store-exclusive (no LSE, which the A53 lacks,
-# and no run-time HWCAP probe), as for its C library (tools/build_musl.py).
-ARCHES = {
-    "aarch32": {"target": TARGET, "cpu": CPU_FLAGS,
-                "cflags": "--target=armv7-linux-musleabihf -march=armv7-a -mfpu=neon -mfloat-abi=hard",
-                "c_flags": ["--target=armv7-linux-musleabihf", "-march=armv7-a", "-mfpu=vfpv3-d16", "-mfloat-abi=hard"],
-                "go": {"GOARCH": "arm", "GOARM": "7"}, "loader": "lib/ld-musl-armhf.so.1",
-                "seal": ROOT / "build/open-toolchain/relro-seal.o", "elf": (1, 40)},
-    "aarch64": {"target": "aarch64-unknown-linux-musl",
-                "cpu": ["-C", "target-cpu=cortex-a53", "-C", "target-feature=-outline-atomics"],
-                "cflags": "--target=aarch64-linux-musl -march=armv8-a -mcpu=cortex-a53 -mno-outline-atomics",
-                "c_flags": ["--target=aarch64-linux-musl", "-march=armv8-a", "-mcpu=cortex-a53", "-mno-outline-atomics"],
-                "go": {"GOARCH": "arm64"}, "loader": "lib/ld-musl-aarch64.so.1",
-                "seal": ROOT / "build/open-toolchain/aarch64/relro-seal.o", "elf": (2, 183)},
-}
+# Both phones' cores (and QEMU's) are Cortex-A53s: tune for them. NEON is part
+# of the architecture (no feature to add); atomics stay ARMv8.0
+# load/store-exclusive (no LSE, which the A53 lacks, and no run-time HWCAP
+# probe), as for the C library (tools/build_musl.py FLAGS, the same for C).
+CPU_FLAGS = ["-C", "target-cpu=cortex-a53", "-C", "target-feature=-outline-atomics"]
+C_FLAGS = ["--target=aarch64-linux-musl", "-march=armv8-a", "-mcpu=cortex-a53", "-mno-outline-atomics"]
+GO_ENV = {"GOOS": "linux", "GOARCH": "arm64"}
+# The dynamic loader the Open Runtime runs (runtime/open/elf.rs): musl's libc.so.
+LOADER = "lib/ld-musl-aarch64.so.1"
+# tools/relro_seal.rs, built.
+SEAL = ROOT / "build/open-toolchain/aarch64/relro-seal.o"
 
 
-def arch_of(arch=None):
-    """`arch`, or VIOLET_ARCH (aarch64 unless set)."""
-    if arch is None:
-        pkg_dir = ROOT / "image/packages"
-        if (pkg_dir / "violet_arch.py").is_file():
-            sys.path.insert(0, str(pkg_dir))
-            import violet_arch
-            arch = violet_arch.selected()
-        else:
-            arch = os.environ.get("VIOLET_ARCH") or "aarch64"
-    return arch
-
-
-def app(arch=None):
-    return ARCHES[arch_of(arch)]
+def check_arch():
+    """Stop a build that asks for another architecture (as image/packages/violet_arch.py check)."""
+    name = os.environ.get("VIOLET_ARCH") or "aarch64"
+    if name != "aarch64":
+        raise SystemExit(f"VIOLET_ARCH={name}: VioletOS apps are built for 64-bit ARM (aarch64) only; unset VIOLET_ARCH")
 
 
 def toolchain(target=TARGET):
@@ -85,7 +61,7 @@ def toolchain(target=TARGET):
         if lld is not None:
             return Path(rustc), lld
     raise SystemExit(f"Install the Rust target first: rustup target add {target}"
-                     + (" (or python3 targets/qemu64/toolchain.py)" if target != TARGET else ""))
+                     + (" (or python3 targets/qemu64/toolchain.py)" if target == TARGET else ""))
 
 
 def lld_for(sysroot, host, env=None, rustc=None):
@@ -118,23 +94,22 @@ def _cargo_dev_profile_env(env):
         env.setdefault("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "4")
 
 
-def relro_seal(out=None, arch="aarch32"):
+def relro_seal(out=None):
     """tools/relro_seal.rs as an object for every static PIE's link (its
     .init_array entry makes PT_GNU_RELRO read-only before main), built with
     the apps' rustc when the source is newer than the object. An object with
     no .init_array entry seals nothing, so the build stops rather than link it."""
-    a = ARCHES[arch]
     source = ROOT / "tools/relro_seal.rs"
-    rustc, _ = toolchain(a["target"])
+    rustc, _ = toolchain()
     rustc_ver = cas.tool_version(rustc, "-vV")
     rustc_sys = cas.rust_sysroot(rustc)
     key = hashlib.sha256("\0".join([
-        "relro-seal-v1", arch, a["target"], rustc_ver, cas.sha256_file(source),
+        "relro-seal-v1", TARGET, rustc_ver, cas.sha256_file(source),
     ]).encode()).hexdigest()[:16]
     cas_dir_p = cas.cas_dir(ROOT, "initfs")
     cas_obj = cas_dir_p / f"relro-{key}.o"
     cas_sha = cas_dir_p / f"relro-{key}.sha256"
-    requested = Path(out or a["seal"])
+    requested = Path(out or SEAL)
     if not tc.is_writable_dir(requested.parent):
         out = cas_obj if cas.cas_writable(cas_dir_p) else Path(tempfile.gettempdir()) / f"violet-relro-{key}.o"
     else:
@@ -152,12 +127,12 @@ def relro_seal(out=None, arch="aarch32"):
         part = out.with_name(f"{out.name}.{os.getpid()}")
         subprocess.run([rustc, "--edition=2021", "--crate-type=lib", "--emit=obj", "-C", "opt-level=2",
                         "-C", "panic=abort", "-C", "relocation-model=pic", "-C", "codegen-units=1",
-                        "--target", a["target"], *cas.rust_remap_flags(ROOT, sysroot=rustc_sys),
+                        "--target", TARGET, *cas.rust_remap_flags(ROOT, sysroot=rustc_sys),
                         source, "-o", part], check=True)
-        if arch != "aarch32" and not seals(part.read_bytes()):
+        if not seals(part.read_bytes()):
             part.unlink()
-            raise SystemExit(f"tools/relro_seal.rs built for {a['target']} has no .init_array entry: "
-                             "it would leave every program's RELRO writable. Port its seal to this architecture first.")
+            raise SystemExit(f"tools/relro_seal.rs built for {TARGET} has no .init_array entry: "
+                             "it would leave every program's RELRO writable.")
         part.replace(out)
         if cas.cas_writable(cas_dir_p):
             try:
@@ -170,7 +145,7 @@ def relro_seal(out=None, arch="aarch32"):
 
 
 def seals(obj):
-    """Whether a relocatable object has a non-empty .init_array (ELF32 or ELF64)."""
+    """Whether a relocatable object has a non-empty .init_array."""
     sys.path.insert(0, str(ROOT / "image/packages"))
     import violet_arch
     rows, names = violet_arch.sections(obj)
@@ -178,7 +153,7 @@ def seals(obj):
     return any(strings[r[0]:].split(b"\0")[0].startswith(b".init_array") and r[5] for r in rows)
 
 
-def pie_flags(rustc, seal=None, arch="aarch32"):
+def pie_flags(rustc, seal=None):
     """The Rust apps are linked as static position-independent executables,
     which the Open Runtime loads at a random address. rustc has no static-PIE
     mode for this target, so the link is spelled out: musl's self-relocating
@@ -189,27 +164,26 @@ def pie_flags(rustc, seal=None, arch="aarch32"):
     if not pie():
         return []
     sysroot = Path(cas.rust_sysroot(rustc))
-    crt = sysroot / "lib/rustlib" / ARCHES[arch]["target"] / "lib/self-contained"
+    crt = sysroot / "lib/rustlib" / TARGET / "lib/self-contained"
     # -z relro: constant pointer tables in PT_GNU_RELRO, which relro_seal.o
     # makes read-only once rcrt1 has relocated them (tools/relro_seal.rs).
     link = ["-pie", "--no-dynamic-linker", "-static", "-z", "text", "-z", "relro", crt / "rcrt1.o", crt / "crti.o",
-            crt / "crtbeginS.o", f"-L{crt}", seal or relro_seal(arch=arch), crt / "crtendS.o", crt / "crtn.o"]
+            crt / "crtbeginS.o", f"-L{crt}", seal or relro_seal(), crt / "crtendS.o", crt / "crtn.o"]
     return ["-C", "relocation-model=pic", "-C", "link-self-contained=no",
             *[part for arg in link for part in ("-C", f"link-arg={arg}")]]
 
 
-def build_rust(source, out, arch="aarch32"):
-    a = ARCHES[arch]
-    rustc, lld = toolchain(a["target"])
+def build_rust(source, out):
+    rustc, lld = toolchain()
     rustc_sys = cas.rust_sysroot(rustc)
-    seal = relro_seal(arch=arch) if pie() else None
+    seal = relro_seal() if pie() else None
     cmd = [
-        rustc, "--edition=2021", "-O", "-C", "strip=symbols", "--target", a["target"], *a["cpu"],
-        *pie_flags(rustc, seal=seal, arch=arch), *cas.rust_remap_flags(ROOT, out.parent, sysroot=rustc_sys),
+        rustc, "--edition=2021", "-O", "-C", "strip=symbols", "--target", TARGET, *CPU_FLAGS,
+        *pie_flags(rustc, seal=seal), *cas.rust_remap_flags(ROOT, out.parent, sysroot=rustc_sys),
         "-C", f"linker={lld}", "-C", "linker-flavor=ld.lld",
     ]
     key = hashlib.sha256(json.dumps({
-        "v": 1, "arch": arch, "rustc": cas.tool_version(rustc, "-vV"),
+        "v": 1, "rustc": cas.tool_version(rustc, "-vV"),
         "pie": pie(), "seal": cas.sha256_file(seal) if seal else "",
         "flags": [str(x).replace(str(ROOT), "/violet") for x in cmd],
         "src": cas.sha256_file(source),
@@ -236,12 +210,10 @@ def build_rust(source, out, arch="aarch32"):
                 pass
 
 
-def cargo_build_env(arch):
-    """The Cargo workspace in apps/ (the built-in apps and their shared crate),
-    for ARMv7 (or AArch64) musl. ring, under rustls, compiles C with clang + llvm-ar."""
-    a = ARCHES[arch]
-    TARGET = a["target"]
-    rustc, _ = toolchain(TARGET)
+def cargo_build_env():
+    """The Cargo workspace in apps/ (the built-in apps and their shared crate).
+    ring, under rustls, compiles C with clang + llvm-ar."""
+    rustc, _ = toolchain()
     sysroot = Path(cas.rust_sysroot(rustc))
     host = next(l.split()[1] for l in cas.tool_version(rustc, "-vV").splitlines() if l.startswith("host:"))
     env = dict(os.environ)
@@ -274,15 +246,15 @@ def cargo_build_env(arch):
         target_dir = cas.cas_dir(ROOT, "open-cargo")
     remap_rust = cas.rust_remap_flags(ROOT, target_dir, cargo_home=cargo_home, sysroot=str(sysroot))
     remap_c = " ".join(cas.c_remap_flags(plain(ROOT), plain(target_dir), cargo_home=str(plain(cargo_home))))
-    seal = relro_seal(arch=arch) if pie() else None
+    seal = relro_seal() if pie() else None
     env.update({
         f"CC_{key}": str(clang),
         f"AR_{key}": str(ar),
-        f"CFLAGS_{key}": f"{a['cflags']} {remap_c}".strip(),
+        f"CFLAGS_{key}": f"{' '.join(C_FLAGS)} {remap_c}".strip(),
         f"CARGO_TARGET_{key.upper()}_LINKER": str(lld),
         # (9 Dec) no unwind tables: the apps abort on a panic (tools/no-unwind.ld)
         "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(map(str, [
-            "-C", "linker-flavor=ld.lld", *a["cpu"], *pie_flags(rustc, seal=seal, arch=arch),
+            "-C", "linker-flavor=ld.lld", *CPU_FLAGS, *pie_flags(rustc, seal=seal),
             *remap_rust, "-C", f"link-arg=-T{ROOT / 'tools/no-unwind.ld'}",
         ])),
         "CARGO_TARGET_DIR": str(target_dir),
@@ -307,9 +279,8 @@ def cargo_package(folder):
     return re.search(r'^name\s*=\s*"([^"]+)"', section, re.M).group(1)
 
 
-def build_cargo(work, arch="aarch32"):
-    cargo, env = cargo_build_env(arch)
-    TARGET = ARCHES[arch]["target"]
+def build_cargo():
+    cargo, env = cargo_build_env()
     skip = {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n}
     listed = re.search(r"members\s*=\s*\[(.*?)\]", (ROOT / "apps/Cargo.toml").read_text(), re.S).group(1)
     members = [ROOT / "apps" / m for m in re.findall(r'"([^"]+)"', listed)]
@@ -318,7 +289,7 @@ def build_cargo(work, arch="aarch32"):
     return ROOT / "build/open-cargo" / TARGET / "release"
 
 
-def ladybird_toolchain(version, TARGET=TARGET):
+def ladybird_toolchain(version):
     """A rustc at least as new as Ladybird's pinned Rust, with the musl target.
     VIOLET_LADYBIRD_RUSTC names one; otherwise the hermetic toolchain, rustup's
     toolchain of that version or newer (in ~/.rustup or in a RUSTUP_HOME under build/),
@@ -348,18 +319,16 @@ def ladybird_toolchain(version, TARGET=TARGET):
                      f"rustup toolchain install {version} --target {TARGET}")
 
 
-def build_ladybird(folder, arch="aarch32"):
+def build_ladybird(folder):
     """The Ladybird browser: its own Cargo workspace on Ladybird's Rust HTML
     parser, fetched at a pinned commit, built with Ladybird's Rust version."""
     import shutil
-    a = ARCHES[arch]
-    TARGET = a["target"]
     sys.path.insert(0, str(ROOT / "tools"))
     import fetch_ladybird
     checkout = fetch_ladybird.main()
     version = next(line.split('"')[1] for line in (checkout / "rust-toolchain.toml").read_text().splitlines()
                    if line.strip().startswith("channel"))
-    rustc, sysroot, host = ladybird_toolchain(version, TARGET)
+    rustc, sysroot, host = ladybird_toolchain(version)
     cargo = rustc.parent / "cargo"
     if not cargo.exists():
         cargo = Path(shutil.which("cargo") or "cargo")
@@ -375,7 +344,7 @@ def build_ladybird(folder, arch="aarch32"):
     p_ch = plain(Path(cargo_home))
     p_sys = plain(sysroot)
     remap_c = " ".join(cas.c_remap_flags(p_root, p_lb, cargo_home=str(p_ch)))
-    seal = relro_seal(arch=arch) if pie() else None
+    seal = relro_seal() if pie() else None
     env.update({
         f"CARGO_TARGET_{key.upper()}_LINKER": str(lld),
         "CARGO_TARGET_DIR": str(ROOT / "build/ladybird-cargo"),
@@ -399,72 +368,70 @@ def build_ladybird(folder, arch="aarch32"):
     ar = tc.find_llvm_bin("llvm-ar", repo=ROOT, env=env)
     if clang and ar:
         env.update({f"CC_{key}": str(clang), f"AR_{key}": str(ar),
-                    f"CFLAGS_{key}": f"{a['cflags']} {remap_c}".strip()})
+                    f"CFLAGS_{key}": f"{' '.join(C_FLAGS)} {remap_c}".strip()})
     host_cc, sdk = tc.find_host_cc_linker(repo=ROOT, env=env)
     if host_cc:
         env.setdefault("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", str(host_cc))
         if sdk and not env.get("SDKROOT"):
             env["SDKROOT"] = str(sdk)
     _cargo_dev_profile_env(env)
-    build = ["rustc", "--release", "--locked", "--target", TARGET, "--bin", "ladybird", "--", *map(str, pie_flags(rustc, seal=seal, arch=arch))] if pie() \
+    build = ["rustc", "--release", "--locked", "--target", TARGET, "--bin", "ladybird", "--", *map(str, pie_flags(rustc, seal=seal))] if pie() \
         else ["build", "--release", "--locked", "--target", TARGET]
     subprocess.run([cargo, *build], cwd=folder, env=env, check=True)
     return ROOT / "build/ladybird-cargo" / TARGET / "release/ladybird"
 
 
-def build_go(folder, out, arch="aarch32"):
-    """A standard Go program for linux/arm (ARMv7, hard float) or linux/arm64, statically linked."""
+def build_go(folder, out):
+    """A standard Go program for linux/arm64, statically linked."""
     import shutil
     go = os.environ.get("VIOLET_GO") or shutil.which("go") or "/opt/homebrew/bin/go"
     if not Path(go).exists():
         raise SystemExit("Install Go to build Go apps (for example: brew install go)")
-    env = dict(os.environ, GOOS="linux", **ARCHES[arch]["go"], CGO_ENABLED="0",
+    env = dict(os.environ, **GO_ENV, CGO_ENABLED="0",
                GOCACHE=str(out.parent / "go-cache"), GOPATH=str(out.parent / "go-path"), GOFLAGS="-trimpath")
     if not (folder / "go.mod").exists():
         env["GO111MODULE"] = "off"
     subprocess.run([go, "build", "-ldflags=-s -w", "-o", out.resolve(), "."], cwd=folder, env=env, check=True)
 
 
-def c_toolchain(arch="aarch32"):
+def c_toolchain():
     """clang from the hermetic toolchain (or Android NDK) with the musl sysroot."""
     sys.path.insert(0, str(ROOT / "tools"))
     import build_musl
     clang = tc.find_llvm_bin("clang", repo=ROOT)
     if clang is None:
         raise SystemExit("Install the hermetic toolchain or Android NDK (clang not found)")
-    t = build_musl.TARGETS[arch]
-    sysroot = t.sysroot
+    sysroot = build_musl.Tree().sysroot
     if not (sysroot / "lib/libc.a").exists():
-        hermetic_sysroot = tc.find_musl_sysroot(arch, repo=ROOT)
+        hermetic_sysroot = tc.find_musl_sysroot(repo=ROOT)
         if hermetic_sysroot is not None:
             sysroot = hermetic_sysroot
         else:
-            raise SystemExit("Build the musl sysroot first: " + f"VIOLET_ARCH={arch} "
-                             + "python3 tools/build_musl.py")
-    builtins = tc.find_builtins(arch, clang_bin=clang, repo=ROOT)
+            raise SystemExit("Build the musl sysroot first: python3 tools/build_musl.py")
+    builtins = tc.find_builtins(clang_bin=clang, repo=ROOT)
     if builtins is None:
-        raise SystemExit(f"Missing compiler-rt builtins ({t.builtins})")
-    flags = [*ARCHES[arch]["c_flags"], f"--sysroot={sysroot}", "-isystem", str(sysroot / "include")]
+        raise SystemExit(f"Missing compiler-rt builtins ({tc.BUILTINS})")
+    flags = [*C_FLAGS, f"--sysroot={sysroot}", "-isystem", str(sysroot / "include")]
     link = ["-static", "-fuse-ld=lld", "-nostdlib", str(sysroot / "lib/crt1.o"), str(sysroot / "lib/crti.o")]
     if pie():
         # A static PIE: musl's self-relocating start file, no text relocations,
         # and its RELRO sealed read-only before main (tools/relro_seal.rs).
         flags.append("-fPIE")
         link = ["-static-pie", "-Wl,-z,text", "-Wl,-z,relro", "-fuse-ld=lld", "-nostdlib", str(sysroot / "lib/rcrt1.o"),
-                str(sysroot / "lib/crti.o"), str(relro_seal(arch=arch))]
+                str(sysroot / "lib/crti.o"), str(relro_seal())]
     tail = [f"-L{sysroot / 'lib'}", "-lc", str(builtins), str(sysroot / "lib/crtn.o")]
     return clang, flags, link, tail
 
 
-def build_c(folder, out, arch="aarch32"):
+def build_c(folder, out):
     """A static C program against musl, from every .c file in the folder."""
-    clang, flags, link, tail = c_toolchain(arch)
+    clang, flags, link, tail = c_toolchain()
     flags = [*flags, *cas.c_remap_flags(ROOT, out.parent)]
     sources = sorted(Path(p) for p in folder.glob("*.c"))
     src_hashes = [cas.sha256_file(p) for p in sources]
     sysroot_libc = Path(next(f[10:] for f in flags if str(f).startswith("--sysroot="))) / "lib/libc.a"
     key = hashlib.sha256(json.dumps({
-        "v": 1, "arch": arch, "cc": cas.tool_version(clang, "--version"),
+        "v": 1, "cc": cas.tool_version(clang, "--version"),
         "libc": cas.sha256_file(sysroot_libc),
         "flags": [str(x).replace(str(ROOT), "/violet") for x in flags + link],
         "srcs": src_hashes,
@@ -489,10 +456,6 @@ def build_c(folder, out, arch="aarch32"):
                 pass
 
 
-# The dynamic loader the Open Runtime runs (runtime/open/elf.rs): musl's libc.so.
-LOADER = "lib/ld-musl-armhf.so.1"
-
-
 # The loader maps a shared library's segments in 64 KiB units, not
 # AT_PAGESZ (4 KiB): the runtime's W^X rule (runtime/open/vma.rs) lets no
 # region but code into a 64 KiB window that holds code, and musl first
@@ -500,7 +463,7 @@ LOADER = "lib/ld-musl-armhf.so.1"
 # execute for most libraries), so a data segment mapped over that span in
 # 4 KiB units would share a window with the leftover code mapping and be
 # refused (EACCES). Linkers already place segments 64 KiB apart and
-# congruent modulo 64 KiB (AArch64's max-page-size), so whole 64 KiB units
+# congruent modulo 64 KiB (the ABI's max-page-size), so whole 64 KiB units
 # map the same bytes at the same addresses.
 LOADER_SEGMENTS = [
     ("\taddr_max += PAGE_SIZE-1;\n\taddr_max &= -PAGE_SIZE;\n\taddr_min &= -PAGE_SIZE;\n\toff_start &= -PAGE_SIZE;\n",
@@ -567,15 +530,14 @@ def loader_source(source, copy):
     return copy
 
 
-def musl_loader(arch="aarch32"):
+def musl_loader():
     """musl's shared libc.so, which is also its dynamic loader, built once
     (out of tree, from the musl source tools/build_musl.py fetches) into
-    build/open-toolchain/musl-shared (build/open-toolchain/aarch64/musl-shared).
-    Only images that set VIOLET_OPEN_LDSO=1 (make test-abi) ship it, as
-    /lib/ld-musl-armhf.so.1 (/lib/ld-musl-aarch64.so.1)."""
+    build/open-toolchain/aarch64/musl-shared. Only images that set
+    VIOLET_OPEN_LDSO=1 ship it, as /lib/ld-musl-aarch64.so.1."""
     sys.path.insert(0, str(ROOT / "tools"))
     import build_musl
-    t = build_musl.TARGETS[arch]
+    t = build_musl.Tree()
     work = t.work / "musl-shared"
     lib = work / "lib/libc.so"
     built = work / LOADER_MARKER
@@ -590,12 +552,12 @@ def musl_loader(arch="aarch32"):
     clang_bin = tc.find_llvm_bin("clang", repo=ROOT) or (build_musl.ndk_bin() / "clang")
     ar_bin = tc.find_llvm_bin("llvm-ar", repo=ROOT) or (build_musl.ndk_bin() / "llvm-ar")
     ranlib_bin = tc.find_llvm_bin("llvm-ranlib", repo=ROOT) or (build_musl.ndk_bin() / "llvm-ranlib")
-    builtins = build_musl.plain(tc.find_builtins(arch, clang_bin=clang_bin, repo=ROOT) or build_musl.builtins_for(t))
+    builtins = build_musl.plain(tc.find_builtins(clang_bin=clang_bin, repo=ROOT) or build_musl.builtins())
     clang_p = build_musl.plain(clang_bin)
     tools = {"AR": str(build_musl.plain(ar_bin)), "RANLIB": str(build_musl.plain(ranlib_bin))}
     work.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, CC=f"{clang_p} {t.flags}", **tools)
-    subprocess.run([source / "configure", "--prefix=/", f"--target={t.triple}", "--disable-static"],
+    env = dict(os.environ, CC=f"{clang_p} {build_musl.FLAGS}", **tools)
+    subprocess.run([source / "configure", "--prefix=/", f"--target={build_musl.TRIPLE}", "--disable-static"],
                    cwd=work, env=env, check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["make", f"-j{os.cpu_count()}", *[f"{k}={v}" for k, v in tools.items()], f"LIBCC={builtins}", "lib/libc.so"],
                    cwd=work, check=True, stdout=subprocess.DEVNULL)
@@ -617,21 +579,17 @@ def stripped(lib):
     return out.read_bytes()
 
 
-def build_c_dynamic(folder, out, arch="aarch32"):
-    """A C program linked against musl's libc.so, run by /lib/ld-musl-armhf.so.1
+def build_c_dynamic(folder, out):
+    """A C program linked against musl's libc.so, run by /lib/ld-musl-aarch64.so.1
     (a folder with a file named "dynamic"; only with VIOLET_OPEN_LDSO=1)."""
     if os.environ.get("VIOLET_OPEN_LDSO") != "1":
         raise SystemExit("dynamically linked programs need VIOLET_OPEN_LDSO=1")
-    sys.path.insert(0, str(ROOT / "tools"))
-    import build_musl
-    t = build_musl.TARGETS[arch]
-    clang, flags, _, _ = c_toolchain(arch)
+    clang, flags, _, _ = c_toolchain()
     sysroot = Path(next(f[10:] for f in flags if str(f).startswith("--sysroot=")))
-    lib = musl_loader(arch)
-    LOADER = ARCHES[arch]["loader"]
-    builtins = tc.find_builtins(arch, clang_bin=clang, repo=ROOT)
+    lib = musl_loader()
+    builtins = tc.find_builtins(clang_bin=clang, repo=ROOT)
     if builtins is None:
-        raise SystemExit(f"Missing compiler-rt builtins ({t.builtins})")
+        raise SystemExit(f"Missing compiler-rt builtins ({tc.BUILTINS})")
     sources = sorted(str(p) for p in folder.glob("*.c"))
     subprocess.run([clang, *flags, "-O2", "-fPIE", "-pie", "-fuse-ld=lld", "-nostdlib", sysroot / "lib/Scrt1.o",
                     sysroot / "lib/crti.o", *sources, f"-L{lib.parent}", "-lc", builtins, sysroot / "lib/crtn.o",
@@ -777,35 +735,31 @@ def entry(name, data, mode, mtime=0):
     return blob + bytes(-len(blob) % 4)
 
 
-def release_gate(files, fixed_ok, allow_fixed, arch="aarch32"):
+def release_gate(files, fixed_ok, allow_fixed):
     """tools/elf_check.py over every ELF file in the image ({name: (bytes,
     mode)}), wherever it is: execve runs any of them. Returns the programs let
     through with a fixed base; raises SystemExit for any it refuses.
 
-    The checker skips any file it cannot read. For AArch32 that is how the
-    gate has always worked; for another architecture every ELF file must be
-    one of that architecture's programs and one the checker reads, or the
-    build stops: an unread program would ship with no W^X, PIE or RELRO check."""
+    Every ELF file must be an AArch64 program that the checker reads, or the
+    build stops: an unread one would ship with no W^X, PIE or RELRO check."""
     sys.path.insert(0, str(ROOT / "tools"))
     import elf_check
     elves = {name: data for name, (data, _) in files.items() if data[:4] == b"\x7fELF"}
-    if arch != "aarch32":
-        unread = refused_by_class(elves, arch, elf_check.inspect)
-        if unread:
-            raise SystemExit(f"the release gate (tools/elf_check.py) cannot check these {arch} files, "
-                             "so the image is not built:\n  " + "\n  ".join(unread))
-    return elf_check.check(elves, fixed_ok=fixed_ok, allow_fixed=allow_fixed, arch=arch)
+    unread = refused_by_class(elves, elf_check.inspect)
+    if unread:
+        raise SystemExit("the release gate (tools/elf_check.py) cannot check these files, "
+                         "so the image is not built:\n  " + "\n  ".join(unread))
+    return elf_check.check(elves, fixed_ok=fixed_ok, allow_fixed=allow_fixed)
 
 
-def refused_by_class(elves, arch, inspect):
-    """"name: why" for each ELF file that is not `arch`'s, or that `inspect` cannot read."""
+def refused_by_class(elves, inspect):
+    """"name: why" for each ELF file that is not an AArch64 one, or that `inspect` cannot read."""
     import struct
-    elf_class, machine = ARCHES[arch]["elf"]
     out = []
     for name, data in sorted(elves.items()):
-        if len(data) < 20 or data[4] != elf_class or data[5] != 1 or struct.unpack_from("<H", data, 18)[0] != machine:
-            out.append(f"{name}: not a little-endian {arch} ELF file")
-        elif inspect(data, arch) is None:
+        if len(data) < 20 or data[4:6] != b"\x02\x01" or struct.unpack_from("<H", data, 18)[0] != 183:
+            out.append(f"{name}: not a little-endian AArch64 ELF file")
+        elif inspect(data) is None:
             out.append(f"{name}: tools/elf_check.py does not read it")
     return out
 
@@ -814,13 +768,12 @@ def refused_by_class(elves, arch, inspect):
 HANDSET_SKIP = {"gonet"}
 
 
-def main(out, compress=False, skip=(), arch=None, board=None):
+def main(out, compress=False, skip=(), board=None):
     """compress=True writes "VGZ1", the gzip length, then the gzip of the
     archive (the handset carries it compressed in its boot image's ramdisk).
-    `arch` is the programs' architecture: VIOLET_ARCH (aarch64) unless given.
     `board` ("play" or "pure", else VIOLET_WHATS_NEW_BOARD) is the handset whose features of
     "What's new" are packed; without one the notes are packed whole (QEMU)."""
-    arch = arch_of(arch)
+    check_arch()
     out = Path(out)
     work = out.parent / "initfs-build"
     work.mkdir(parents=True, exist_ok=True)
@@ -867,12 +820,12 @@ def main(out, compress=False, skip=(), arch=None, board=None):
     release_strict = os.environ.get("VIOLET_RELEASE") == "1"
 
     active_apps = [a for a in apps if a.is_dir() and a.name not in skip and
-                   (a.name != "wireguard" or (arch == "aarch64" and board == "play"))]
+                   (a.name != "wireguard" or board == "play")]
     standalone = {"ladybird", "wireguard"}
     need_cargo = any((a / "Cargo.toml").exists() for a in active_apps if a.name not in standalone)
     if pie():
         try:
-            relro_seal(arch=arch)
+            relro_seal()
         except (SystemExit, subprocess.CalledProcessError) as e:
             if release_strict:
                 raise
@@ -880,16 +833,15 @@ def main(out, compress=False, skip=(), arch=None, board=None):
 
     def _build_one(app):
         if app.name == "wireguard":
-            cargo, env = cargo_build_env(arch)
-            target = ARCHES[arch]["target"]
-            subprocess.run([cargo, "build", "--release", "--locked", "--target", target,
+            cargo, env = cargo_build_env()
+            subprocess.run([cargo, "build", "--release", "--locked", "--target", TARGET,
                             "--manifest-path", str(app / "Cargo.toml"), "--bin", "wireguard",
                             "--features", "violet/image-fonts"], cwd=app, env=env, check=True)
-            binary = Path(env["CARGO_TARGET_DIR"]) / target / "release" / "wireguard"
+            binary = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release" / "wireguard"
             return ("bin", app.name, binary.read_bytes(), False)
         if app.name == "ladybird":
             try:
-                return ("bin", app.name, build_ladybird(app, arch).read_bytes(), False)
+                return ("bin", app.name, build_ladybird(app).read_bytes(), False)
             except (SystemExit, subprocess.CalledProcessError) as e:
                 if release_strict:
                     raise
@@ -898,7 +850,7 @@ def main(out, compress=False, skip=(), arch=None, board=None):
         if (app / "main.go").exists():
             binary = work / app.name
             try:
-                build_go(app, binary, arch)
+                build_go(app, binary)
             except (SystemExit, subprocess.CalledProcessError) as e:
                 if release_strict:
                     raise
@@ -908,7 +860,7 @@ def main(out, compress=False, skip=(), arch=None, board=None):
         if (app / "main.c").exists():
             binary = work / app.name
             try:
-                (build_c_dynamic if (app / "dynamic").exists() else build_c)(app, binary, arch)
+                (build_c_dynamic if (app / "dynamic").exists() else build_c)(app, binary)
             except (SystemExit, StopIteration, subprocess.CalledProcessError) as e:
                 if release_strict:
                     raise
@@ -918,7 +870,7 @@ def main(out, compress=False, skip=(), arch=None, board=None):
         if (app / "main.rs").exists():
             binary = work / app.name
             try:
-                build_rust(app / "main.rs", binary, arch)
+                build_rust(app / "main.rs", binary)
             except (SystemExit, subprocess.CalledProcessError) as e:
                 if release_strict:
                     raise
@@ -937,7 +889,7 @@ def main(out, compress=False, skip=(), arch=None, board=None):
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
         certs_fut = pool.submit(root_certificates)
         font_futs = [pool.submit(_load_asset, asset) for asset in font_assets]
-        cargo_fut = pool.submit(build_cargo, work, arch) if need_cargo else None
+        cargo_fut = pool.submit(build_cargo) if need_cargo else None
         app_futs = [(app, pool.submit(_build_one, app)) for app in active_apps if not (app / "Cargo.toml").exists() or app.name in standalone]
 
         for ff in font_futs:
@@ -976,12 +928,11 @@ def main(out, compress=False, skip=(), arch=None, board=None):
                     if app.name not in standalone and (app / "Cargo.toml").exists():
                         files[f"apps/{app.name}"] = ((cargo_out / cargo_package(app)).read_bytes(), 0o100755)
     if board == "play" and (meter := os.environ.get("VIOLET_METER_DIR")):
-        cargo, env = cargo_build_env(arch)
-        target = ARCHES[arch]["target"]
-        subprocess.run([cargo, "build", "--release", "--locked", "--target", target,
+        cargo, env = cargo_build_env()
+        subprocess.run([cargo, "build", "--release", "--locked", "--target", TARGET,
                         "--manifest-path", str(Path(meter).resolve() / "Cargo.toml"),
                         "--features", "violet/image-fonts"], env=env, check=True)
-        binary = Path(env["CARGO_TARGET_DIR"]) / target / "release" / "meter"
+        binary = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release" / "meter"
         files["apps/meter"] = (binary.read_bytes(), 0o100755)
         files["etc/cell-meter"] = (b"1", 0o100444)
     # Ship the handoff's offline region by default: Lastbook's own map set, the centre of
@@ -1034,15 +985,15 @@ def main(out, compress=False, skip=(), arch=None, board=None):
         titles.append("meter\tMeter")
     files["apps/.home"] = ("\n".join(titles).encode() + b"\n", 0o100644)
     files["apps/.manifests"] = (pack_manifests([a for a in apps if a.is_dir() and built(a.name)]).encode(), 0o100644)
-    # musl's dynamic loader, for dynamically linked programs (make test-abi).
+    # musl's dynamic loader, for dynamically linked programs.
     if os.environ.get("VIOLET_OPEN_LDSO") == "1":
-        files[ARCHES[arch]["loader"]] = (stripped(musl_loader(arch)), 0o100755)
+        files[LOADER] = (stripped(musl_loader()), 0o100755)
     # The loader refuses programs that break W^X: fail here, not on the phone.
     # The release gate: every program is position-independent, so its code
     # moves on every start, and seals its RELRO. Only Go test programs
     # (fixed_ok) are let through. Every ELF file is a program execve may run,
     # wherever it is in the tree.
-    fixed = release_gate(files, fixed_ok, allow_fixed, arch)
+    fixed = release_gate(files, fixed_ok, allow_fixed)
     if fixed:
         print(f"{'NOT A RELEASE BUILD (VIOLET_OPEN_PIE=0): ' if allow_fixed else 'test programs with a '}"
               f"fixed code address (not PIE; stack, heap and mappings still move): {' '.join(fixed)}", file=sys.stderr)
@@ -1078,9 +1029,6 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("out", nargs="?")
-    ap.add_argument("--arch")
     ap.add_argument("--gzip", action="store_true")
     args = ap.parse_args()
-    sel_arch = arch_of(args.arch)
-    default = ROOT / ("build/sel4/qemu/initfs.cpio" if sel_arch == "aarch32" else "build/sel4/qemu-aarch64/initfs.cpio")
-    main(Path(args.out) if args.out else default, compress=args.gzip, arch=sel_arch)
+    main(Path(args.out or ROOT / "build/sel4/qemu-aarch64/initfs.cpio"), compress=args.gzip)

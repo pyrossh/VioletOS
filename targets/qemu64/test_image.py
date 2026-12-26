@@ -1,7 +1,9 @@
-"""Host tests for the qemu64 image layout and console check (make test-unit): milliseconds, no build."""
+"""Host tests for the QEMU image layout, the emulator command and the console check (make test-unit): milliseconds, no build."""
+import json
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -38,7 +40,7 @@ class Layout(unittest.TestCase):
             elf64(KVA, [(KVA, KPA - 0x1000, b"x", 4)]),                    # below it
             elf64(KVA, [(KVA, KPA, b"x", 4), (KVA + 0x2000, KPA + 0x3000, b"y", 4)]),  # two different offsets
             elf64(KVA + 0x500000, [(KVA, KPA, b"x", 4)]),                  # entry outside the image
-            elf64(KVA, [(KVA, KPA, b"x", 4)], machine=40),                 # an AArch32 kernel
+            elf64(KVA, [(KVA, KPA, b"x", 4)], machine=40),                 # a 32-bit ARM kernel
             elf64(KVA, [(KVA, KPA, b"xxxx", 2)]),                          # more file than memory
         ]:
             with self.assertRaises(image.ImageError):
@@ -94,7 +96,7 @@ class Console(unittest.TestCase):
 
 
 class Emulator(unittest.TestCase):
-    """tools/run.py boots either architecture's image on the same machine and fixtures."""
+    """tools/run.py boots an image directory as its plan (qemu64.json) says."""
 
     @classmethod
     def setUpClass(cls):
@@ -104,38 +106,55 @@ class Emulator(unittest.TestCase):
         cls.launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.launcher)
 
-    def test_aarch64_boots_its_plan_on_qemu_system_aarch64(self):
-        import json
-        import tempfile
-        with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            (folder / "qemu64.json").write_text(json.dumps({"board": "qemu64", "image": "qemu64.bin", "load": 0x48000000, "entry": 0x48000000}))
-            wide = self.launcher.machine(folder, arch="aarch64")
-            narrow = self.launcher.machine(folder, arch="aarch32")
-        self.assertEqual(wide[:5], ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a53"])
-        self.assertIn(f"loader,file={folder / 'qemu64.bin'},addr=0x48000000,force-raw=on", wide)
-        self.assertIn("loader,addr=0x48000000,cpu-num=0", wide)
-        self.assertFalse(any("zImage" in a or "entry.bin" in a for a in wide))
-        self.assertEqual(narrow[:5], ["qemu-system-arm", "-machine", "virt,gic-version=3,virtualization=on", "-cpu", "max"])
-        self.assertTrue(any(a.endswith("zImage,addr=0x45000000,force-raw=on") for a in narrow))
-        # Everything after the boot loaders is the same machine: devices, fixtures, Wi-Fi records.
-        boot_end = lambda cmd: max(i for i, a in enumerate(cmd) if "cpu-num=0" in a) + 1
-        self.assertEqual(wide[5:wide.index("-device", 5)], narrow[5:narrow.index("-device", 5)])
-        self.assertEqual(wide[boot_end(wide):], narrow[boot_end(narrow):])
+    def image(self, folder, **plan):
+        """An image directory with a plan and the other files a boot reads."""
+        folder = Path(folder)
+        folder.mkdir(exist_ok=True)
+        (folder / "qemu64.json").write_text(json.dumps({"board": "qemu64", "image": "qemu64.bin", "load": 0x48000000, "entry": 0x48000000, "cores": 4, **plan}))
+        for name in ("qemu64.bin", "initfs.cpio"):
+            (folder / name).write_bytes(b"x")
+        return folder
 
-    def test_an_image_of_the_other_architecture_is_refused(self):
-        import json
-        import tempfile
+    def test_an_image_boots_its_plan_on_qemu_system_aarch64(self):
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            (folder / "qemu64.json").write_text(json.dumps({"board": "qemu", "image": "x", "load": 0, "entry": 0}))
-            with self.assertRaises(SystemExit):
-                self.launcher.machine(folder, arch="aarch64")
-        self.assertEqual(self.launcher.image_for("aarch64"), HERE.parents[1] / "build/sel4/qemu-aarch64")
+            folder = self.image(Path(directory) / "a,b", load=0x48000000, entry=0x48000040)
+            command = self.launcher.machine(folder)
+        self.assertEqual(command[:5], ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a53"])
+        self.assertEqual(command[command.index("-smp") + 1], "4")
+        escaped = str(folder).replace(",", ",,")
+        self.assertIn(f"loader,file={escaped}/qemu64.bin,addr=0x48000000,force-raw=on", command)
+        self.assertIn("loader,addr=0x48000040,cpu-num=0", command)
+        self.assertIn(f"loader,file={escaped}/initfs.cpio,addr=0x4a000000,force-raw=on", command)
+
+    def test_an_image_for_another_board_is_refused(self):
+        import board
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(SystemExit, "no emulator"):
+                self.launcher.machine(self.image(Path(directory) / "handset", board="xt2163dl"))
+            with self.assertRaisesRegex(board.BoardError, "no board named qemu "):  # the retired 32-bit machine
+                self.launcher.machine(self.image(Path(directory) / "old", board="qemu"))
+        self.assertEqual(self.launcher.IMAGE, HERE.parents[1] / "build/sel4/qemu-aarch64")
+
+    def test_a_scratch_image_shares_the_build_but_not_its_state(self):
+        before = self.launcher.IMAGE
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                source = self.image(Path(directory) / "source")
+                (source / "stopwatch.disk").write_bytes(b"the emulator's own disk")
+                (Path(directory) / "test").mkdir()
+                image = self.launcher.scratch_image(Path(directory) / "test", source, without=("initfs.cpio",))
+                self.assertEqual(sorted(p.name for p in image.iterdir()), ["qemu64.bin", "qemu64.json"])
+                self.assertEqual((image / "qemu64.bin").read_bytes(), b"x")
+                self.assertEqual(self.launcher.IMAGE, image)
+                (source / "qemu64.bin").unlink()
+                with self.assertRaisesRegex(SystemExit, "build it first"):
+                    self.launcher.scratch_image(Path(directory) / "test", source)
+        finally:
+            self.launcher.IMAGE = before
 
 
 class AppBuild(unittest.TestCase):
-    """The open apps' build for each architecture (tools/build_initfs.py, tools/build_musl.py)."""
+    """The open apps' build (tools/build_initfs.py, tools/build_musl.py)."""
 
     @classmethod
     def setUpClass(cls):
@@ -144,30 +163,29 @@ class AppBuild(unittest.TestCase):
         import build_musl
         cls.initfs, cls.musl = build_initfs, build_musl
 
-    def test_aarch32_keeps_the_original_choices(self):
-        a = self.initfs.ARCHES["aarch32"]
-        self.assertEqual(a["target"], "armv7-unknown-linux-musleabihf")
-        self.assertEqual(a["cpu"], ["-C", "target-cpu=cortex-a53", "-C", "target-feature=+neon"])
-        self.assertEqual(a["go"], {"GOARCH": "arm", "GOARM": "7"})
-        self.assertEqual(a["loader"], self.initfs.LOADER)
-        t = self.musl.TARGETS["aarch32"]
-        self.assertEqual((t.flags, t.triple, t.sysroot), (self.musl.FLAGS, "arm-linux-musleabihf", self.musl.SYSROOT))
-        self.assertEqual(a["c_flags"], self.musl.FLAGS.split())
-
-    def test_aarch64_is_armv8_0_in_its_own_directories(self):
-        sys.path.insert(0, str(HERE.parents[0] / "board"))
+    def test_apps_are_built_for_the_armv8_0_baseline(self):
         import board
-        a, t = self.initfs.ARCHES["aarch64"], self.musl.TARGETS["aarch64"]
-        self.assertEqual(a["target"], board.ARCHES["aarch64"]["app_rust_target"])
-        self.assertEqual(self.initfs.ARCHES["aarch32"]["target"], board.ARCHES["aarch32"]["app_rust_target"])
-        self.assertIn("-mno-outline-atomics", t.flags)
-        self.assertIn("-mno-outline-atomics", a["cflags"])
-        self.assertIn("target-feature=-outline-atomics", a["cpu"])
-        self.assertEqual(a["c_flags"], t.flags.split())
-        self.assertEqual(a["go"], {"GOARCH": "arm64"})
-        self.assertEqual(a["loader"], "lib/ld-musl-aarch64.so.1")
-        self.assertTrue(str(t.sysroot).startswith(str(self.musl.WORK / "aarch64")))
-        self.assertNotEqual(a["seal"], self.initfs.ARCHES["aarch32"]["seal"])
+        initfs, musl = self.initfs, self.musl
+        self.assertEqual(initfs.TARGET, board.APP_RUST_TARGET)
+        # One set of C flags for the apps' C and their library, without the
+        # LSE atomics a Cortex-A53 lacks, or the probe for them, in C and Rust alike.
+        self.assertEqual(initfs.C_FLAGS, musl.FLAGS.split())
+        self.assertIn("-mno-outline-atomics", initfs.C_FLAGS)
+        self.assertIn("-march=armv8-a", initfs.C_FLAGS)
+        self.assertIn("target-feature=-outline-atomics", initfs.CPU_FLAGS)
+        self.assertEqual(initfs.GO_ENV, {"GOOS": "linux", "GOARCH": "arm64"})
+        self.assertEqual(initfs.LOADER, "lib/ld-musl-aarch64.so.1")
+        self.assertEqual(initfs.SEAL.parent, musl.WORK)
+
+    def test_another_architecture_is_refused(self):
+        import os
+        from unittest import mock
+        for name in ("aarch32", "armv7", "x86_64"):
+            with mock.patch.dict(os.environ, {"VIOLET_ARCH": name}), self.assertRaisesRegex(SystemExit, name):
+                self.initfs.check_arch()
+        for name in ("", "aarch64"):
+            with mock.patch.dict(os.environ, {"VIOLET_ARCH": name}):
+                self.initfs.check_arch()
 
     def test_the_release_gate_refuses_what_it_cannot_check(self):
         def program(elf_class, machine):
@@ -176,28 +194,26 @@ class AppBuild(unittest.TestCase):
             struct.pack_into("<HH", head, 16, 3, machine)
             return bytes(head)
         files = {"apps/a": program(2, 183), "apps/b": program(1, 40), "apps/c": program(2, 62)}
-        out = self.initfs.refused_by_class(files, "aarch64", lambda data, arch=None: None)
+        out = self.initfs.refused_by_class(files, lambda data: None)
         self.assertEqual([line.split(":")[0] for line in out], ["apps/a", "apps/b", "apps/c"])
         self.assertIn("does not read it", out[0])
-        self.assertIn("not a little-endian aarch64", out[1])
-        self.assertEqual(self.initfs.refused_by_class({"apps/a": files["apps/a"]}, "aarch64", lambda data, arch=None: {}), [])
-        # The AArch32 gate is the one it always was: unread files are elf_check's to skip.
+        self.assertIn("not a little-endian AArch64", out[1])
+        self.assertEqual(self.initfs.refused_by_class({"apps/a": files["apps/a"]}, lambda data: {}), [])
         with self.assertRaises(SystemExit):
-            self.initfs.release_gate({"apps/a": (files["apps/a"], 0o100755)}, set(), False, "aarch64")
+            self.initfs.release_gate({"apps/a": (files["apps/a"], 0o100755)}, set(), False)
 
     def test_a_seal_object_must_have_an_init_array_entry(self):
         sys.path.insert(0, str(HERE.parents[1] / "image/packages"))
         from test_arch import elf
-        with_entry = elf(True, [(".text", 1, 6, 0, b"code"), (".init_array", 14, 3, 0, bytes(8))])
-        empty = elf(True, [(".text", 1, 6, 0, b"code"), (".init_array", 14, 3, 0, b"")])
-        none = elf(False, [(".text", 1, 6, 0, b"code")])
+        with_entry = elf([(".text", 1, 6, 0, b"code"), (".init_array", 14, 3, 0, bytes(8))])
+        empty = elf([(".text", 1, 6, 0, b"code"), (".init_array", 14, 3, 0, b"")])
+        none = elf([(".text", 1, 6, 0, b"code")])
         self.assertTrue(self.initfs.seals(with_entry))
         self.assertFalse(self.initfs.seals(empty))
         self.assertFalse(self.initfs.seals(none))
 
 
-
-class Differences(unittest.TestCase):
+class Protections(unittest.TestCase):
     def test_the_supervisor_compiles_against_the_kernels_timer_setting(self):
         off, on = "KernelArmExportPTMRUser:BOOL=OFF\n", "x\nKernelArmExportPTMRUser:BOOL=ON\n"
         grant = off + "KernelEllisTimerGrant:INTERNAL=ON\n"
@@ -220,9 +236,9 @@ class Differences(unittest.TestCase):
             image.user_timer(off, [disabled + ellis + "#define CONFIG_ELLIS_TIMER_GRANT  1\n"])
 
     def test_the_lost_protections_are_named(self):
-        self.assertEqual(image.differences("granted"), [])
-        self.assertEqual(image.differences("exported"), [])
-        self.assertEqual(image.differences(""), [image.NO_USER_TIMER])
+        self.assertEqual(image.missing_protections("granted"), [])
+        self.assertEqual(image.missing_protections("exported"), [])
+        self.assertEqual(image.missing_protections(""), [image.NO_USER_TIMER])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// Ellis AArch32 board extension. Invoked only through the dedicated root cap.
+// Ellis board extension. Invoked only through the dedicated root cap.
 // The kernel does one thing: it turns a permitted (label, a, b) into one
 // secure-monitor call with the fixed arguments of table.h and hands back the
 // monitor's reply. When to call, and what the replies mean, is decided at

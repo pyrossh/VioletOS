@@ -1,10 +1,8 @@
-// The Ellis kernel extension's secure-monitor stubs for the AArch64 handset
-// kernel: platform/sel4/board/wifi/monitor.S in A64 (the same four MediaTek
-// SiP calls with the same fixed arguments, as a 64-bit kernel makes them: the
-// SMC64 function IDs (bit 30 set, MediaTek's MTK_SIP_SMC_AARCH_BIT; measured
-// on the XT2163DL: the SMC32 IDs from an AArch64 caller return all ones), the
-// arguments zero-extended in x1-x4; invoke.h and table.h decide which may be
-// made), and moto_power_smc and moto_power_suspend for the power operations
+// The Ellis kernel extension's secure-monitor stubs for the handset kernel:
+// four MediaTek SiP calls with fixed arguments (the SMC64 function IDs, bit 30
+// set, MediaTek's MTK_SIP_SMC_AARCH_BIT; measured on the XT2163DL: the SMC32
+// IDs from an AArch64 caller return all ones; the arguments zero-extended in
+// x1-x4; invoke.h and table.h decide which may be made), and moto_power_smc and moto_power_suspend for the power operations
 // (wifi/power.h, power_invoke.h), with moto_power_resume, the core's way
 // back from a suspend. Only the handset kernel
 // assembles this (src/plat/ellis/config.cmake); QEMU's has C stubs that fail.

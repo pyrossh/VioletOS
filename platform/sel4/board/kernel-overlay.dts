@@ -11,5 +11,5 @@
     reg = <0x0 0x40000000 0x0 0x04000000>;
 };
 
-// Only the boot CPU's redistributor is mapped in this single-core port.
+// The distributor and one redistributor frame per core are mapped (gic-single-core.py).
 &gic { compatible = "violet,ellis-boot-gic", "arm,gic-v3"; };

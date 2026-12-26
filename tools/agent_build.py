@@ -22,9 +22,8 @@ Without one the app gets only its own /data, the screen and touch. Net, the
 microphone, the camera and the Agent's model (llm) are asked of the user the
 first time the app uses them.
 
-Every app is a Rust crate, built for the phone's architecture: AArch64 by
-default, VIOLET_ARCH=aarch32 for the 32-bit system (tools/build_initfs.py
-ARCHES). A python/NAME folder an older workspace holds stays where it is, but
+Every app is a Rust crate, built for the phone's architecture, 64-bit ARM
+(tools/build_initfs.py TARGET). A python/NAME folder an older workspace holds stays where it is, but
 no longer builds: rewrite it in Rust as apps/NAME.
 """
 import fcntl
@@ -49,10 +48,9 @@ TEMPLATE = ROOT / "tools/agent-workspace"
 
 
 def environment(work, *, target_flags=False):
-    arch = build_initfs.arch_of()
-    a = build_initfs.ARCHES[arch]
-    target = a["target"]
-    rustc, lld = build_initfs.toolchain(target)
+    build_initfs.check_arch()
+    target = build_initfs.TARGET
+    rustc, lld = build_initfs.toolchain()
     cargo = tc.find_cargo(rustc, repo=ROOT)
     if cargo is None:
         raise SystemExit("Install cargo alongside rustc")
@@ -63,7 +61,6 @@ def environment(work, *, target_flags=False):
     key = target.replace("-", "_")
     env = tc.apply_build_env(
         os.environ,
-        arch=arch,
         rust_target=target,
         repo=ROOT,
         cargo_home=work / ".cargo-home",
@@ -71,7 +68,7 @@ def environment(work, *, target_flags=False):
     env.update({
         f"CC_{key}": str(clang),
         f"AR_{key}": str(ar),
-        f"CFLAGS_{key}": a["cflags"],
+        f"CFLAGS_{key}": " ".join(build_initfs.C_FLAGS),
         f"CARGO_TARGET_{key.upper()}_LINKER": str(lld),
         "CARGO_TARGET_DIR": str(work / "target"),
         "CARGO_HOME": str(work / ".cargo-home"),
@@ -82,11 +79,11 @@ def environment(work, *, target_flags=False):
     if target_flags:
         # The target's link inputs live in the phone's own workspace. Keep
         # Application Support paths intact when Cargo passes them to rustc.
-        seal = build_initfs.relro_seal(work / "target" / target / "relro-seal.o", arch=arch) if build_initfs.pie() else None
-        flags = ["-C", "linker-flavor=ld.lld", *a["cpu"], *build_initfs.pie_flags(rustc, seal=seal, arch=arch)]
+        seal = build_initfs.relro_seal(work / "target" / target / "relro-seal.o") if build_initfs.pie() else None
+        flags = ["-C", "linker-flavor=ld.lld", *build_initfs.CPU_FLAGS, *build_initfs.pie_flags(rustc, seal=seal)]
         env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(map(str, flags))
     (work / "target/tmp").mkdir(parents=True, exist_ok=True)
-    return cargo, env, arch
+    return cargo, env
 
 
 def setup(work):
@@ -139,7 +136,7 @@ def setup(work):
                 shutil.copytree(resolved, home, symlinks=True)
         else:
             home.mkdir()
-    cargo, env, _ = environment(work)
+    cargo, env = environment(work)
     lock = work / "Cargo.lock"
     if not lock.exists() and (ROOT / "apps/Cargo.lock").exists():
         shutil.copy2(ROOT / "apps/Cargo.lock", lock)
@@ -296,10 +293,10 @@ def build(work, name):
         if (work / "python" / name / "main.py").is_file():
             raise SystemExit(f"python/{name} is a Python app, and VioletOS apps are written in Rust: rewrite it as apps/{name} (AGENTS.md)")
         raise SystemExit(f"no app at {app} (make apps/{name}/Cargo.toml and src/main.rs)")
-    cargo, env, arch = environment(work, target_flags=True)
+    cargo, env = environment(work, target_flags=True)
     if (url := endpoint_url(work, app, name)) is not None:
         env["VIOLET_APP_BASE_URL"] = url
-    target = build_initfs.ARCHES[arch]["target"]
+    target = build_initfs.TARGET
     start = time.monotonic()
     r = subprocess.run([cargo, "build", "--offline", "--profile", "agent", "--target", target, "-p", name],
                        cwd=work, env=env, capture_output=True, text=True)
@@ -312,7 +309,7 @@ def build(work, name):
     # The same gate as the system image: a position-independent program the
     # phone's loader takes (W^X, code in its own pages, relocations it can apply).
     try:
-        elf_check.check({name: out.read_bytes()}, allow_fixed=elf_check.fixed_allowed(), arch=arch)
+        elf_check.check({name: out.read_bytes()}, allow_fixed=elf_check.fixed_allowed())
     except SystemExit as e:
         sys.stderr.write(f"{e}\n")
         print(json.dumps({"ok": False, "name": name, "seconds": seconds}))
@@ -330,7 +327,7 @@ def build(work, name):
         out = packed
     title = (app / "app.txt").read_text().strip() if (app / "app.txt").exists() else name.title()
     print(json.dumps({"ok": True, "name": name, "title": title, "path": str(out), "bytes": out.stat().st_size, "seconds": seconds,
-                      "arch": arch}))
+                      "arch": "aarch64"}))
     return 0
 
 

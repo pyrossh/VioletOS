@@ -1,7 +1,5 @@
-# Ellis platform, AArch64 kernel (kernel/sel4/aarch64): QEMU virt by default,
-# the XT2163DL handset with VioletHandsetBoard=ON. The AArch32 platform file
-# (platform/sel4/board/config.cmake) is untouched and stays the default; this
-# one replaces it in the 64-bit kernel trees alone.
+# The Ellis platform: QEMU virt by default, the XT2163DL handset with
+# VioletHandsetBoard=ON.
 declare_platform(ellis KernelPlatformEllis PLAT_ELLIS KernelArchARM)
 if(KernelPlatformEllis)
     declare_seL4_arch(aarch64)
@@ -10,17 +8,16 @@ if(KernelPlatformEllis)
     set(KernelArmGicV3 ON)
     config_set(KernelARMPlatform ARM_PLAT ellis)
     list(APPEND KernelDTSList "src/plat/ellis/factory-base.dts" "src/plat/ellis/kernel-overlay.dts")
-    # The same memory reservations as the 32-bit kernels, so one memory map serves both.
+    # The handset's memory reservations, on QEMU too, so one memory map serves both.
     list(APPEND KernelDTSList "src/plat/ellis/moto-radio-memory.dts")
-    # The handset's 64-bit kernel also has 224 MiB at 0x80000000 (moto64-memory.dts).
-    # QEMU's has 64 MiB at 0x70000000 for the apps' kernel memory (qemu64-memory.dts).
+    # The handset's kernel also has 224 MiB at 0x80000000 (moto64-memory.dts), QEMU's
+    # 128 MiB at 0x70000000 for the apps' kernel memory (qemu64-memory.dts).
     if(VioletHandsetBoard)
         list(APPEND KernelDTSList "src/plat/ellis/moto64-memory.dts")
     else()
         list(APPEND KernelDTSList "src/plat/ellis/qemu64-memory.dts")
     endif()
-    # The generic timer: QEMU virt's runs at 62.5 MHz, the MT6765's at 13 MHz
-    # (as the 32-bit handset kernel). MCS (off here) would convert ticks to
+    # The generic timer: QEMU virt's runs at 62.5 MHz, the MT6765's at 13 MHz. MCS (off here) would convert ticks to
     # microseconds as (ticks * CLK_MAGIC) >> CLK_SHIFT.
     # The EL0 physical timer only for threads with seL4_TCBFlag_ellisTimer
     # (kernel/sel4/aarch64/ellis-timer.patch): the supervisor's timekeeper.

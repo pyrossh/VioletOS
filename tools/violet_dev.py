@@ -1331,13 +1331,13 @@ def build_push_plan(
 
 
 def _load_aarch64_cargo_env(repo_root: Path) -> Tuple[Path, Dict[str, str]]:
-    """Reuse `tools/build_initfs.py::cargo_build_env('aarch64')` for static-PIE musl builds."""
+    """Reuse `tools/build_initfs.py::cargo_build_env` for static-PIE musl builds."""
     tools_dir = str(repo_root / "tools")
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
     import build_initfs  # type: ignore[import-not-found]
 
-    cargo, env = build_initfs.cargo_build_env("aarch64")
+    cargo, env = build_initfs.cargo_build_env()
     return Path(cargo), env
 
 

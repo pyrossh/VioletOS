@@ -1,15 +1,10 @@
 """What the Open Runtime's loader will make of a program (system/procmgr/procmgr.rs).
 
-`inspect` reads an ARM ELF's program headers and dynamic relocations: a
-32-bit AArch32 program, or a 64-bit AArch64 one (VIOLET_ARCH=aarch64,
-targets/qemu64/stack.py), each against its own loader, relocation types and
-hardware page (ARCHES).
+`inspect` reads an AArch64 ELF's program headers and dynamic relocations.
 `problems` lists what makes the loader refuse it, or what would end it as it
 starts: a segment both writable and executable, or code sharing a 64 KiB
-window with any other segment (the Open Runtime's W^X unit on both
-architectures; on AArch32 the hardware runs the whole page, so constants
-there would be code too), or a dynamic interpreter other than
-musl's (LOADER, which the image must then hold; the loader checks it by the
+window with any other segment (the Open Runtime's W^X unit, WINDOW below), or
+a dynamic interpreter other than musl's (LOADER, which the image must then hold; the loader checks it by the
 same rules), or, in a static position-independent program, a relocation its
 own start code (musl's rcrt1) cannot apply: anything but a relative one, or
 one that patches memory the program may not write (code and constants are
@@ -35,25 +30,20 @@ import os
 import struct
 from pathlib import Path
 
-PAGE = 0x10000
+# The unit of the code/data rule: the Open Runtime's W^X window (runtime/open/
+# vma.rs WINDOW, which procmgr.rs load checks with vma::mixed), though the
+# hardware's pages are 4 KiB. So a program whose code and data sit on
+# different 4 KiB pages of one window is refused here, as the loader refuses it.
+WINDOW = 0x10000
 # The one dynamic loader the Open Runtime runs (runtime/open/elf.rs).
-LOADER = "/lib/ld-musl-armhf.so.1"
-R_ARM_NONE, R_ARM_RELATIVE = 0, 23
-# Per architecture: the dynamic loader, the relocation types a static PIE's
-# start code applies (none, relative), and the unit of the code/data rule.
-# That unit is the Open Runtime's W^X window (runtime/open/vma.rs WINDOW,
-# which procmgr.rs load checks with vma::mixed) on both: 64 KiB, though
-# AArch64's hardware pages are 4 KiB. So an AArch64 program whose code and
-# data sit on different 4 KiB pages of one 64 KiB window is refused here, as
-# the loader refuses it.
-ARCHES = {
-    "aarch32": {"loader": LOADER, "none": R_ARM_NONE, "relative": R_ARM_RELATIVE, "page": PAGE, "word": 4},
-    "aarch64": {"loader": "/lib/ld-musl-aarch64.so.1", "none": 0, "relative": 1027, "page": PAGE, "word": 8},
-}
+LOADER = "/lib/ld-musl-aarch64.so.1"
+# The relocation types a static PIE's start code applies.
+R_NONE, R_RELATIVE = 0, 1027
+WORD = 8
 PT_PHDR, PT_GNU_RELRO = 6, 0x6474E552
 # tools/relro_seal.rs's VIOLET_RELRO_SEAL: the program seals its RELRO.
 SEAL_MARK = b"violet:relro-seal:1\0"
-# The Go test programs (Go links linux/arm PIEs only through cgo), by folder
+# The Go test programs (tools/build_initfs.py build_go links them at a fixed address), by folder
 # under the repository: the only programs a test image may carry at a fixed address.
 FIXED_TEST_PROGRAMS = ("targets/qemu/abi-test-apps/goabi", "targets/qemu/open-test-apps/gohello",
                        "targets/qemu/open-test-apps/gonet")
@@ -78,53 +68,28 @@ def fixed_test_program(root, folder, environ=os.environ):
     """Whether the app in `folder` is one of FIXED_TEST_PROGRAMS (never in a release)."""
     folder = Path(folder).resolve()
     return not release(environ) and any(folder == (Path(root) / name).resolve() for name in FIXED_TEST_PROGRAMS)
-# The most relocations looked at (Python's interpreter has about 70 000).
+# The most relocations looked at (a large program has tens of thousands).
 MAX_RELOCATIONS = 1 << 22
 
 
-def elf_arch(data):
-    """"aarch32" for a little-endian ELF32 ARM file, "aarch64" for an ELF64
-    AArch64 one, else None."""
-    if len(data) < 52 or data[:4] != b"\x7fELF" or data[5] != 1:
-        return None
-    machine = struct.unpack_from("<H", data, 18)[0]
-    if data[4] == 1 and machine == 40:
-        return "aarch32"
-    if data[4] == 2 and machine == 183 and len(data) >= 64:
-        return "aarch64"
-    return None
-
-
-def inspect(data, arch=None):
-    """None if `data` is not a little-endian ARM ELF executable (of `arch`,
-    when given), else {"arch": "aarch32" or "aarch64", "pie": bool,
-     "interp": None or the PT_INTERP path, "segments": [(start, end, flags)],
+def inspect(data):
+    """None if `data` is not a little-endian AArch64 ELF executable, else
+    {"pie": bool, "interp": None or the PT_INTERP path, "segments": [(start, end, flags)],
      "textrel": bool, "relocations": [(address, type)] or None if they cannot be read,
      "relro": (start, end) of PT_GNU_RELRO or None, "phdr": has PT_PHDR,
      "sealed": holds SEAL_MARK}."""
-    found = elf_arch(data)
-    if found is None or arch not in (None, found):
+    if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
         return None
-    kind = struct.unpack_from("<H", data, 16)[0]
-    if kind not in (2, 3):
+    kind, machine = struct.unpack_from("<HH", data, 16)
+    if machine != 183 or kind not in (2, 3):
         return None
-    wide = found == "aarch64"
-    if wide:
-        phoff = struct.unpack_from("<Q", data, 32)[0]
-        phentsize, phnum = struct.unpack_from("<HH", data, 54)
-        least = 56
-    else:
-        phoff = struct.unpack_from("<I", data, 28)[0]
-        phentsize, phnum = struct.unpack_from("<HH", data, 42)
-        least = 32
-    if phentsize < least or phoff + phentsize * phnum > len(data):
+    phoff, = struct.unpack_from("<Q", data, 32)
+    phentsize, phnum = struct.unpack_from("<HH", data, 54)
+    if phentsize < 56 or phoff + phentsize * phnum > len(data):
         return None
     segments, interp, files, dynamic, relro, phdr = [], None, [], None, None, False
     for i in range(phnum):
-        if wide:
-            ptype, flags, offset, vaddr, _paddr, filesz, memsz, _align = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize)
-        else:
-            ptype, offset, vaddr, _paddr, filesz, memsz, flags, _align = struct.unpack_from("<8I", data, phoff + i * phentsize)
+        ptype, flags, offset, vaddr, _paddr, filesz, memsz, _align = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize)
         if ptype == 3:
             raw = data[offset:offset + filesz]
             interp = raw[:-1].decode(errors="replace") if raw.endswith(b"\0") and len(raw) == filesz else "(bad PT_INTERP)"
@@ -136,12 +101,12 @@ def inspect(data, arch=None):
         if ptype == 1 and memsz:
             segments.append((vaddr, vaddr + memsz, flags))
             files.append((vaddr, offset, filesz))
-    textrel, relocations = _dynamic(data, dynamic, files, found)
-    return {"arch": found, "pie": kind == 3, "interp": interp, "segments": segments, "textrel": textrel, "relocations": relocations,
+    textrel, relocations = _dynamic(data, dynamic, files)
+    return {"pie": kind == 3, "interp": interp, "segments": segments, "textrel": textrel, "relocations": relocations,
             "relro": relro, "phdr": phdr, "sealed": SEAL_MARK in data}
 
 
-def _dynamic(data, dynamic, files, arch="aarch32"):
+def _dynamic(data, dynamic, files):
     """(has text relocations, [(address, type)]) from PT_DYNAMIC; the list is
     None if a table lies outside the file or is in a form not read here."""
     if dynamic is None:
@@ -157,11 +122,9 @@ def _dynamic(data, dynamic, files, arch="aarch32"):
     offset, size = dynamic
     if offset + size > len(data):
         return False, None
-    word = ARCHES[arch]["word"]
-    relative = ARCHES[arch]["relative"]
     tags = {}
-    for k in range(size // (2 * word)):
-        tag, value = struct.unpack_from("<QQ" if word == 8 else "<II", data, offset + 2 * word * k)
+    for k in range(size // (2 * WORD)):
+        tag, value = struct.unpack_from("<QQ", data, offset + 2 * WORD * k)
         if tag == 0:
             break
         tags.setdefault(tag, value)
@@ -169,8 +132,8 @@ def _dynamic(data, dynamic, files, arch="aarch32"):
     textrel = 22 in tags or bool(tags.get(30, 0) & 4)
     out = []
     # (table, its size, entry size): DT_REL, DT_RELA, DT_JMPREL (REL unless DT_PLTREL says RELA).
-    # ELF64: Elf64_Rel is 16 bytes, Elf64_Rela 24, and the type is r_info's low 32 bits.
-    rel, rela = (2 * word, 3 * word)
+    # Elf64_Rel is 16 bytes, Elf64_Rela 24, and the type is r_info's low 32 bits.
+    rel, rela = 2 * WORD, 3 * WORD
     tables = [(tags.get(17), tags.get(18, 0), rel), (tags.get(7), tags.get(8, 0), rela),
               (tags.get(23), tags.get(2, 0), rela if tags.get(20) == 7 else rel)]
     for table, total, entry in tables:
@@ -180,26 +143,22 @@ def _dynamic(data, dynamic, files, arch="aarch32"):
         if where is None or total // entry > MAX_RELOCATIONS:
             return textrel, None
         for k in range(total // entry):
-            if word == 8:
-                address, info = struct.unpack_from("<QQ", data, where + entry * k)
-                out.append((address, info & 0xffffffff))
-            else:
-                address, info = struct.unpack_from("<II", data, where + entry * k)
-                out.append((address, info & 0xff))
+            address, info = struct.unpack_from("<QQ", data, where + entry * k)
+            out.append((address, info & 0xffffffff))
     # DT_RELR: packed relative relocations (an address word, then bitmaps of the words after it).
     if tags.get(36) is not None and tags.get(35, 0):
         where = at(tags[36], tags[35])
-        if where is None or tags[35] // word > MAX_RELOCATIONS:
+        if where is None or tags[35] // WORD > MAX_RELOCATIONS:
             return textrel, None
-        base, bits = 0, 8 * word - 1
-        for k in range(tags[35] // word):
-            entry = struct.unpack_from("<Q" if word == 8 else "<I", data, where + word * k)[0]
+        base, bits = 0, 8 * WORD - 1
+        for k in range(tags[35] // WORD):
+            entry, = struct.unpack_from("<Q", data, where + WORD * k)
             if entry & 1 == 0:
-                out.append((entry, relative))
-                base = entry + word
+                out.append((entry, R_RELATIVE))
+                base = entry + WORD
             else:
-                out += [(base + word * bit, relative) for bit in range(bits) if entry >> (bit + 1) & 1]
-                base += word * bits
+                out += [(base + WORD * bit, R_RELATIVE) for bit in range(bits) if entry >> (bit + 1) & 1]
+                base += WORD * bits
             if len(out) > MAX_RELOCATIONS:
                 return textrel, None
     return textrel, out
@@ -210,19 +169,17 @@ def problems(info, loader=False):
     starts (empty: it loads and its start code can relocate it). `loader`:
     this is musl's dynamic loader itself, which binds its own symbols."""
     found = []
-    rules = ARCHES[info.get("arch", "aarch32")]
-    loader_path, page, word = rules["loader"], rules["page"], rules["word"]
-    if info["interp"] is not None and info["interp"] != loader_path:
-        found.append(f"dynamically linked against {info['interp']} (only {loader_path} is supported)")
+    if info["interp"] is not None and info["interp"] != LOADER:
+        found.append(f"dynamically linked against {info['interp']} (only {LOADER} is supported)")
     if any(flags & 3 == 3 for _, _, flags in info["segments"]):
         found.append("a segment is writable and executable")
     code, data = set(), set()
     for start, end, flags in info["segments"]:
         # The loader rounds a segment out to 4 KiB; the W^X window is 64 KiB.
-        first, last = (start & ~0xfff) // page, (((end + 0xfff) & ~0xfff) - 1) // page
+        first, last = (start & ~0xfff) // WINDOW, (((end + 0xfff) & ~0xfff) - 1) // WINDOW
         (code if flags & 1 else data).update(range(first, last + 1))
     if code & data:
-        found.append(f"code shares a {page // 1024} KiB page with data")
+        found.append(f"code shares a {WINDOW // 1024} KiB page with data")
     if info.get("textrel"):
         found.append("it has text relocations (code is never writable)")
     if info["pie"] and info["interp"] is None and not loader:
@@ -232,11 +189,11 @@ def problems(info, loader=False):
             found.append("its relocations cannot be read")
         else:
             writable = sorted((start, end) for start, end, flags in info["segments"] if flags & 2)
-            kinds = sorted({kind for _, kind in relocations} - {rules["none"], rules["relative"]})
+            kinds = sorted({kind for _, kind in relocations} - {R_NONE, R_RELATIVE})
             if kinds:
                 found.append(f"relocations its start code cannot apply (types {', '.join(map(str, kinds))}; only relative ones)")
-            stray = sum(1 for address, kind in relocations if kind == rules["relative"]
-                        and not any(start <= address and address + word <= end for start, end in writable))
+            stray = sum(1 for address, kind in relocations if kind == R_RELATIVE
+                        and not any(start <= address and address + WORD <= end for start, end in writable))
             if stray:
                 found.append(f"{stray} relocation(s) patch memory that is not writable (it would fault as it starts)")
         # Its constant pointer tables must not stay writable after relocation.
@@ -254,21 +211,20 @@ def problems(info, loader=False):
     return found
 
 
-def check(files, fixed_ok=(), allow_fixed=False, arch="aarch32"):
+def check(files, fixed_ok=(), allow_fixed=False):
     """`files` maps a name to a program's bytes. Raises SystemExit naming
     every program the loader would refuse and every program that is not
     position-independent, unless its name is in `fixed_ok` (or `allow_fixed`:
     a development build, not a release). Returns the names with a fixed base
     that were let through."""
     refused, fixed = [], []
-    loader_path = ARCHES[arch]["loader"]
     for name, data in sorted(files.items()):
-        info = inspect(data, arch)
+        info = inspect(data)
         if info is None:
             continue
-        why = problems(info, loader=name == loader_path.lstrip("/"))
-        if info["interp"] == loader_path and loader_path.lstrip("/") not in files:
-            why.append(f"dynamically linked, and the image has no {loader_path}")
+        why = problems(info, loader=name == LOADER.lstrip("/"))
+        if info["interp"] == LOADER and LOADER.lstrip("/") not in files:
+            why.append(f"dynamically linked, and the image has no {LOADER}")
         if not info["pie"]:
             if allow_fixed or name in fixed_ok:
                 fixed.append(name)
@@ -289,7 +245,7 @@ if __name__ == "__main__":
     for path in sys.argv[1:]:
         info = inspect(Path(path).read_bytes())
         if info is None:
-            print(f"{path}: not an ARM executable")
+            print(f"{path}: not an AArch64 executable")
             continue
         why = problems(info) + ([] if info["pie"] else ["not position-independent (ET_EXEC)"])
         bad += bool(why)

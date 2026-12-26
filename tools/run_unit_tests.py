@@ -1555,10 +1555,10 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     # Capability formal verifier & live mutation tests.
     dag.add("py:cap_verify_full", lambda: run_cmd([py, "-m", "tools.cap_verify", "--profile", "full"]), priority=3)
 
-    # Open Runtime dual-target rmeta typecheck from runtime/arch/test_host.sh (if targets installed).
+    # Open Runtime rmeta typecheck from runtime/arch/test_host.sh (if the target is installed), for the handsets and QEMU.
     def open_typecheck_prep() -> tuple[bool, str]:
         sysroot = subprocess.run([str(rustc_bin), "--print", "sysroot"], capture_output=True, text=True).stdout.strip()
-        if not ((Path(sysroot) / "lib/rustlib/aarch64-unknown-none").is_dir() and (Path(sysroot) / "lib/rustlib/armv7a-none-eabi").is_dir()):
+        if not (Path(sysroot) / "lib/rustlib/aarch64-unknown-none").is_dir():
             return True, ""
         open_dir = REPO / "build/tests/aarch64/open-typecheck"
         write_if_changed(open_dir / "glyphs.rs", b'const ALPHABET:&[u8]=b"";\nconst GLYPHS:&[[u8;5]]=&[];\n')
@@ -1574,16 +1574,16 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                 "#[no_mangle] pub extern \"C\" fn component_main(identity:u32){let _=identity;process::run()}\n"
             ).encode(),
         )
-        with ThreadPoolExecutor(3) as pool:
+        with ThreadPoolExecutor(2) as pool:
             res = list(pool.map(
                 lambda spec: cas.compile_rustc(
                     rustc_bin,
-                    ["--edition=2021", "--crate-type=lib", "--emit=metadata", f"--target={spec[0]}", "-Cpanic=abort", *spec[1], str(open_dir / "open.rs")],
-                    open_dir / f"open-{spec[0]}{spec[2]}.rmeta", cwd=REPO,
+                    ["--edition=2021", "--crate-type=lib", "--emit=metadata", "--target=aarch64-unknown-none", "-Cpanic=abort", *spec[0], str(open_dir / "open.rs")],
+                    open_dir / f"open{spec[1]}.rmeta", cwd=REPO,
                     extra_env={"VIOLET_GLYPHS_RS": str((open_dir / "glyphs.rs").resolve())},
                     cc_bin=cc_bin, mode=0o644,
                 ),
-                [("armv7a-none-eabi", [], ""), ("aarch64-unknown-none", [], ""), ("aarch64-unknown-none", ["--cfg", "qemu_board"], "-qemu")],
+                [([], ""), (["--cfg", "qemu_board"], "-qemu")],
             ))
         errs = [err for ok, err, _ in res if not ok]
         return not errs, "\n".join(errs)

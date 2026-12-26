@@ -1,16 +1,16 @@
-"""The Rust standard libraries the AArch64 build needs, in toolchain copies under this tree's build/.
+"""The Rust standard libraries the build needs, in toolchain copies under this tree's build/.
 
     python3 targets/qemu64/toolchain.py --check      say which are missing; downloads nothing
     python3 targets/qemu64/toolchain.py              add the missing ones
-    python3 targets/qemu64/toolchain.py --ladybird   also give Ladybird's Rust the AArch64 musl target
+    python3 targets/qemu64/toolchain.py --ladybird   also give Ladybird's Rust the musl target
 
 The components (supervisor libraries, services, Open Runtime) need
 aarch64-unknown-none; the open apps need aarch64-unknown-linux-musl. The
-toolchain is the pinned 1.91.1 the AArch32 build uses. It is never changed
-where it is (it may be another checkout's): it is copied (an APFS clone, so
-it costs no space) to build/rust-aarch64/rustup, and rustup adds the official
-rust-std components from static.rust-lang.org there, checked against the
-release's signed channel manifest as rustup always does. Ladybird's toolchain
+toolchain is the pinned 1.91.1. It is never changed where it is (it may be
+another checkout's): it is copied (an APFS clone, so it costs no space) to
+build/rust-aarch64/rustup, and rustup adds the official rust-std components
+from static.rust-lang.org there, checked against the release's signed channel
+manifest as rustup always does. Ladybird's toolchain
 (build/rust198, VIOLET_LADYBIRD_RUSTC) is already this tree's own, so its
 target is added in place. tools/build_initfs.py and targets/qemu64/stack.py
 find both through build/*/rustup/toolchains/*/bin/rustc.

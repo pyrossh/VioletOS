@@ -1,10 +1,10 @@
-"""Build the qemu64 image: the AArch64 kernel, the bootstrap task with its test program, and the entry stub.
+"""Build the qemu64 bring-up image: the kernel, the bootstrap task with its test program, and the entry stub.
 
     python3 targets/qemu64/build.py [--out DIR]     default build/sel4/qemu64
 
 Writes DIR/qemu64.bin (one file QEMU loads at the start of RAM) and
-DIR/qemu64.json (where to load it and where to start). Nothing here touches
-the AArch32 build directories.
+DIR/qemu64.json (where to load it and where to start). The system itself is
+stack.py's, which links its image with boot_image() here.
 """
 import argparse
 import importlib.util
@@ -23,18 +23,14 @@ sys.path.insert(0, str(REPO / "targets/board"))
 sys.path.insert(0, str(REPO / "tools"))
 import violet_build_cas as cas
 import violet_toolchain as tc
-# The open apps' image, where tools/run.py loads it (as on AArch32), and the
-# most a bound manifest may cover there.
-APPS_PA = 0x4a000000
-APPS_ROOM = 0x06000000
 import board as boards
 import image as layout
 
 
 def find_rustc():
-    rustc = tc.find_rustc("aarch64-unknown-none", repo=REPO)
+    rustc = tc.find_rustc(boards.RUST_TARGET, repo=REPO)
     if not rustc:
-        sys.exit("Install Rust and run rustup target add aarch64-unknown-none")
+        sys.exit(f"Install Rust and run rustup target add {boards.RUST_TARGET}")
     return str(rustc)
 
 
@@ -61,7 +57,7 @@ def cores(board):
 
 
 def build_kernel(board, out):
-    """The board's AArch64 kernel (its delta-checked build); returns the CMake build directory."""
+    """The board's kernel (its delta-checked build); returns the CMake build directory."""
     spec = importlib.util.spec_from_file_location("violet_kernel64", REPO / board["kernel"]["build"])
     kernel_build = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(kernel_build)
@@ -91,8 +87,7 @@ def kernel_tools(kernel):
 
 def c_flags(cc, board):
     """Freestanding C for the board's CPU: no FP or SIMD registers in C (the kernel saves them lazily)."""
-    arch = boards.ARCHES[board["arch"]]
-    return [cc, "--target=" + arch["clang_triple"], "-mcpu=" + board["cpu"], "-mgeneral-regs-only", "-Oz", "-ffreestanding",
+    return [cc, "--target=" + boards.CLANG_TRIPLE, "-mcpu=" + board["cpu"], "-mgeneral-regs-only", "-Oz", "-ffreestanding",
             "-fno-builtin", "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
             "-ffunction-sections", "-fdata-sections", *cas.c_remap_flags(REPO)]
 
@@ -144,7 +139,8 @@ def boot_image(out, board, kernel, root, root_entry, common, run, verify=None):
         import boot_manifest
         places = {"UART_PA": uart, "FLOOR_PA": boot_manifest.FLOOR_ADDRESS, "KERNEL_PA": address("kernel"),
                   "KERNEL_SIGNED": len(kernel_image), "ROOT_PA": address("root"), "ROOT_SIGNED": len(root),
-                  "APPS_PA": APPS_PA, "APPS_ROOM": APPS_ROOM}
+                  # The open apps' image, where tools/run.py loads it, and the most a bound manifest may cover there.
+                  "APPS_PA": address("initfs"), "APPS_ROOM": address("initfs", "size")}
         run(common + [f"-D{name}={value:#x}" for name, value in places.items()] + ["-c", HERE / "verify.c", "-o", "verify.o"])
         (out / "verify.ld").write_text(f"ENTRY(verify64)\nSECTIONS {{ . = {verifier_pa:#x}; .text : {{ KEEP(*(.text.verify64)) *(.text*) }} "
                                        ".rodata : { *(.rodata*) } .data : { *(.data*) *(.got*) } .bss : { *(.bss*) *(COMMON) } "
@@ -192,7 +188,7 @@ def boot_image(out, board, kernel, root, root_entry, common, run, verify=None):
             boot_manifest.check_loader(stage + blob, verified["manifest"])
         except ValueError as e:
             sys.exit(f"verified boot: {e}")
-        # Where the signed images sit in qemu64.bin (test_system.py --arch aarch64 changes a byte of each).
+        # Where the signed images sit in qemu64.bin (test_system.py changes a byte of each).
         at = lambda pa: len(stage) + pa - base
         plan["verified"] = {"kernel": [at(verified["kernel"]), verified["kernel_bytes"]],
                             "root": [at(verified["root"]), verified["root_bytes"]],
@@ -203,7 +199,6 @@ def boot_image(out, board, kernel, root, root_entry, common, run, verify=None):
 
 def build(out):
     board = boards.load("qemu64")
-    arch = boards.ARCHES[board["arch"]]
     regions = board["memory"]["regions"]
     address = lambda name, key="pa": boards.number(regions[name][key], name)
     kernel = build_kernel(board, out)
@@ -217,7 +212,7 @@ def build(out):
     ld, objcopy, nm = (_llvm_sibling(cc, n) for n in ("ld.lld", "llvm-objcopy", "llvm-nm"))
     common = c_flags(cc, board)
     rustc = find_rustc()
-    rust = [rustc, "--edition=2021", "--target=" + arch["rust_target"], "-Cpanic=abort", "-Copt-level=s", "-Ccodegen-units=1",
+    rust = [rustc, "--edition=2021", "--target=" + boards.RUST_TARGET, "-Cpanic=abort", "-Copt-level=s", "-Ccodegen-units=1",
             "-Crelocation-model=static", "-Ctarget-cpu=" + board["cpu"],
             *cas.rust_remap_flags(REPO, out, sysroot=cas.rust_sysroot(rustc))]
 

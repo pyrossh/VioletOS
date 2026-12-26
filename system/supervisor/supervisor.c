@@ -1950,13 +1950,14 @@ static void open_runtime(void) {
     open_setup[0] = 6;
   }
   // Open apps' sockets ("NET2", runtime/open/net.rs): a control page, 32 slot
-  // headers and 24 KiB of rings a slot, 0xd0000 bytes served by Radio at
-  // 0x0b000000 and used by the network bridge at 0x09400000. In 4 KiB pages, the
+  // headers and each slot's rings, served by Radio at 0x0b000000 and used by
+  // the network bridge at 0x09400000. In 4 KiB pages, the
   // Bluetooth pages at +0x40000 left out: the control page is filled here. Its word 5 says
   // how much is mapped, so a Radio package never serves a slot whose rings a
   // supervisor (an older one says nothing) did not map.
-  // Each slot's receive ring is 64 KiB (net.rs `wide_sockets`,
-  // sockets.c VIOLET_WIDE_SOCKETS), 0x24d000 bytes in all. Those pages come
+  // A slot's rings are 24 KiB on QEMU, 0xd0000 bytes in all; on the handset its
+  // receive ring alone is 64 KiB (net.rs `wide_sockets`, sockets.c
+  // VIOLET_WIDE_SOCKETS), 0x24d000 bytes in all. Those pages come
   // from spare 1 MiB untypeds (spare_heap_pages), so the 8 MiB shared one is
   // not cut into; from the shared one only when no spare one is left.
   static const unsigned net_mapped[6] = {0, 0, 0, 0, 0, NET_EXTENT};

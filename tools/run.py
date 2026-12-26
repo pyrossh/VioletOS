@@ -19,47 +19,44 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE = ROOT / "build/sel4/qemu"
-# IMAGE is the 32-bit (AArch32) system (VIOLET_ARCH=aarch32, make qemu32-image).
-# The default, AArch64 (targets/qemu64/stack.py, make qemu-image), has its image
-# directory here, and the board whose emulator, CPU and memory it boots with
-# (targets/board/qemu64.json).
-IMAGES = {"aarch32": IMAGE, "aarch64": ROOT / "build/sel4/qemu-aarch64"}
+# The image directory `main` boots (targets/qemu64/stack.py, make qemu-image).
+# A test points it at its own (scratch_image).
+IMAGE = ROOT / "build/sel4/qemu-aarch64"
+# What a boot reads from it: the image, its plan (the board, whose emulator, CPU
+# and memory it boots with, and the load address) and the open apps.
+IMAGE_FILES = ("qemu64.bin", "qemu64.json", "initfs.cpio")
 sys.path.insert(0,str(ROOT/"system/package-manager"))
 sys.path.insert(0,str(ROOT/"image/packages"))
 sys.path.insert(0,str(ROOT/"targets/board"))
 from manage import launch_catalogs, acknowledge_rollback
 
 
-def arch_of(arch=None):
-    """`arch`, or VIOLET_ARCH (aarch64 unless set; image/packages/violet_arch.py)."""
-    import violet_arch
-    return arch or violet_arch.selected()
+def scratch_image(folder, source=None, without=()):
+    """A new image directory in `folder` with the files of `source` (IMAGE unless
+    given), except those named in `without`, but not its disk or installed apps,
+    and the one `main` boots from now on: a test never changes the emulator's state."""
+    global IMAGE
+    source = Path(IMAGE if source is None else source)
+    if not all((source/name).exists() for name in IMAGE_FILES):
+        raise SystemExit(f"{source}: no image; build it first (make qemu-image)")
+    image = Path(folder)/"image"
+    image.mkdir()
+    for name in IMAGE_FILES:
+        if name not in without:
+            (image/name).symlink_to(source/name)
+    IMAGE = image
+    return image
 
 
-def image_for(arch=None):
-    """The image main() boots: IMAGE as it is now for AArch32 (tests point it
-    at their own image), the AArch64 directory otherwise."""
-    arch = arch_of(arch)
-    return IMAGE if arch == "aarch32" else IMAGES[arch]
-
-
-def boot_devices(image, arch):
+def boot_devices(image):
     """The emulator binary, machine options and the -device loaders that start
-    `image`: the 32-bit loader zImage and its entry stub, or the AArch64 image
-    at the load address its plan (qemu64.json, targets/qemu64) names."""
-    if arch == "aarch32":
-        cmd = ["qemu-system-arm", "-machine", "virt,gic-version=3,virtualization=on", "-cpu", "max"]
-        for name, address, entry in [("zImage", "0x45000000", ""), ("handoff.dtb", "0x47880000", ""),
-                                      ("entry.bin", "0x44000000", ",cpu-num=0")]:
-            cmd += ["-device", f"loader,file={image/name},addr={address},force-raw=on{entry}"]
-        return cmd[:5], cmd[5:]
+    `image` at the load address its plan (qemu64.json, targets/qemu64) names."""
     import board as boards
     plan = json.loads((image/"qemu64.json").read_text())
     board = boards.load(plan["board"])
-    if board["arch"] != arch:
-        raise SystemExit(f"{image}: built for {board['arch']}, not {arch}")
-    spec = board["emulator"]
+    spec = board.get("emulator")
+    if spec is None:
+        raise SystemExit(f"{image}: built for {board['name']}, which has no emulator")
     devices = ["-device", f"loader,file={str(image/plan['image']).replace(',', ',,')},addr={plan['load']:#x},force-raw=on",
                "-device", f"loader,addr={plan['entry']:#x},cpu-num=0"]
     return [spec["binary"], "-machine", spec["machine"], "-cpu", board["cpu"]], devices
@@ -103,7 +100,7 @@ def _hvf_preflight(emulator_binary):
     return True, None
 
 
-def resolve_accel(emulator_binary, arch, accel=None):
+def resolve_accel(emulator_binary, accel=None):
     """Resolve effective accelerator ('hvf' or 'tcg') and optional fallback reason."""
     raw = accel if accel is not None else os.environ.get("VIOLET_EMULATOR_ACCEL")
     if raw is None:
@@ -113,10 +110,6 @@ def resolve_accel(emulator_binary, arch, accel=None):
         return "tcg", None
     if policy not in ("auto", "hvf", "tcg"):
         raise SystemExit(f"Unsupported VIOLET_EMULATOR_ACCEL={policy!r}; expected auto, hvf, or tcg")
-    if arch != "aarch64":
-        if policy == "hvf":
-            raise SystemExit(f"HVF acceleration is unsupported for architecture {arch!r}")
-        return "tcg", None
     if policy == "tcg":
         return "tcg", None
     ok, reason = _hvf_preflight(emulator_binary)
@@ -127,19 +120,17 @@ def resolve_accel(emulator_binary, arch, accel=None):
     return "tcg", reason
 
 
-def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,None),peer=None,arch=None,accel=None):
-    arch = arch_of(arch)
-    # The default is the directory as it was at import (tests rely on that).
-    image = IMAGES[arch] if image is None else image
+def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,None),peer=None,accel=None):
+    image = Path(IMAGE if image is None else image)
     network="guestport" if peer is not None else "wifi"
-    emulator, boot = boot_devices(Path(image), arch)
-    chosen_accel, _ = resolve_accel(emulator[0], arch, accel=accel)
+    emulator, boot = boot_devices(image)
+    chosen_accel, _ = resolve_accel(emulator[0], accel=accel)
     if chosen_accel == "hvf" and len(emulator) >= 5 and emulator[3] == "-cpu":
         emulator = list(emulator)
         emulator[4] = "host"
     # The cores the image's kernel is built for, exactly: its boot core waits
-    # for every one (qemu64.json "cores"; the 32-bit image has one unless VIOLET_CORES says).
-    cores = os.environ.get("VIOLET_CORES") or (str(json.loads((Path(image)/"qemu64.json").read_text()).get("cores", 1)) if arch == "aarch64" else "1")
+    # for every one (qemu64.json "cores").
+    cores = os.environ.get("VIOLET_CORES") or str(json.loads((image/"qemu64.json").read_text()).get("cores", 1))
     cmd = emulator + ["-accel", chosen_accel, "-m", "1G", "-smp", cores, "-display", "none",
            "-monitor", "none", "-global","virtio-mmio.force-legacy=false",
            "-netdev","user,id=wifi,restrict=on","-device",
@@ -181,13 +172,13 @@ def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,No
     if inbox:
         from package_format import inspect
         source=Path(inbox).resolve()
-        inspect(source.read_bytes(), arch=arch)
+        inspect(source.read_bytes())
         cmd+=["-device",f"loader,file={str(source).replace(',', ',,')},addr=0x49800000,force-raw=on"]
-    # Both QEMU architectures reserve two MiB per catalog (supervisor.c).
+    # Two MiB per catalog are reserved (supervisor.c).
     from package_format import catalog_limit
     for address,path in zip(("0x49400000","0x49600000"),catalogs):
         if path:
-            if path.stat().st_size>catalog_limit("qemu", arch):raise ValueError("catalog exceeds boot window")
+            if path.stat().st_size>catalog_limit("qemu"):raise ValueError("catalog exceeds boot window")
             cmd+=["-device",f"loader,file={str(path).replace(',', ',,')},addr={address},force-raw=on"]
     # Discoverable virtual access points. Profile keys survive scan reordering.
     # An entry is a name (an open network) or {"name": ..., "password": ...} (WPA2);
@@ -265,7 +256,7 @@ def _run_session(IMAGE, tmp, ram, disk, catalogs, viewer, watchdog, accel):
     last_source = 1
 
     with endpoint_peer() as peer:
-        cmd = machine(watchdog=watchdog, disk=disk, catalogs=catalogs, peer=peer, accel=accel) + [
+        cmd = machine(IMAGE, watchdog=watchdog, disk=disk, catalogs=catalogs, peer=peer, accel=accel) + [
             "-object", f"memory-backend-file,id=ram,size=1G,mem-path={ram},share=on",
             "-machine", "memory-backend=ram", "-serial", "stdio",
             "-qmp", f"unix:{monitor_path},server=on,wait=off",
@@ -367,11 +358,11 @@ def _run_session(IMAGE, tmp, ram, disk, catalogs, viewer, watchdog, accel):
 def main(viewer, watchdog=False):
     # watchdog: the fixture's watchdog register enabled (machine), as
     # targets/qemu/test_open_apps.py checks it on CI's one boot.
-    IMAGE = image_for()
-    arch = arch_of()
-    emulator, _ = boot_devices(IMAGE, arch)
+    if not (IMAGE/"qemu64.json").exists():
+        raise SystemExit(f"{IMAGE}: no image; build it first (make qemu-image)")
+    emulator, _ = boot_devices(IMAGE)
     req_policy = (os.environ.get("VIOLET_EMULATOR_ACCEL") or "auto").strip().lower()
-    initial_accel, preflight_reason = resolve_accel(emulator[0], arch, accel=req_policy)
+    initial_accel, preflight_reason = resolve_accel(emulator[0], accel=req_policy)
     if preflight_reason:
         print(f"emulator: HVF unavailable ({preflight_reason}); falling back to TCG", file=sys.stderr, flush=True)
 

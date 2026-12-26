@@ -35,11 +35,6 @@ pub enum TargetArch {
 
 impl TargetArch {
     pub const fn current() -> Self {
-        #[cfg(target_arch = "arm")]
-        {
-            TargetArch::Armv7
-        }
-        #[cfg(not(target_arch = "arm"))]
         {
             TargetArch::Aarch64
         }

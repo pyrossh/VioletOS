@@ -318,7 +318,6 @@ def build_builtin_app(name: str, cargo_target_dir: Path | None = None, offline: 
 
 def build_c_test_pie(src_code: str, out_bin: Path) -> Path:
     """Compile a minimal standalone AArch64 static PIE C test binary using NDK + musl."""
-    os.environ["VIOLET_ARCH"] = "aarch64"
     os.environ.pop("VIOLET_OPEN_PIE", None)
     import build_initfs
     import elf_check
@@ -326,7 +325,7 @@ def build_c_test_pie(src_code: str, out_bin: Path) -> Path:
 
     env = violet_emu._configured_build_env("aarch64-unknown-linux-musl")
     os.environ.update(env)
-    clang, flags, link, tail = build_initfs.c_toolchain("aarch64")
+    clang, flags, link, tail = build_initfs.c_toolchain()
 
     src_dir = out_bin.parent / f"{out_bin.name}-src"
     src_dir.mkdir(parents=True, exist_ok=True)
@@ -341,7 +340,7 @@ def build_c_test_pie(src_code: str, out_bin: Path) -> Path:
         check=True,
     )
     data = out_bin.read_bytes()
-    elf_check.check({f"apps/{out_bin.name}": data}, fixed_ok=set(), allow_fixed=False, arch="aarch64")
+    elf_check.check({f"apps/{out_bin.name}": data}, fixed_ok=set(), allow_fixed=False)
     return out_bin
 
 

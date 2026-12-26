@@ -7,7 +7,6 @@
 """
 
 import binascii
-import os
 import json
 from pathlib import Path
 import struct
@@ -18,8 +17,6 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-# The fixtures are AArch32 packages; the arch test below sets VIOLET_ARCH itself.
-os.environ["VIOLET_ARCH"] = "aarch32"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "system/package-manager"))
 sys.path.insert(0, str(REPO / "tools"))
@@ -34,11 +31,11 @@ def public_pem(private, path):
     return path
 
 
-def unsigned(identity, size=8192, fill=0x5A, abi=None, code=4096, arch="aarch32"):
+def unsigned(identity, size=8192, fill=0x5A, abi=None, code=4096):
     image = bytearray([fill]) * size
     if 11 <= identity <= 14:
         image[-20:] = b"APP1" + b"NOTEBOOK".ljust(16, b"\0")
-    abi = package_format.package_abi(identity, arch) if abi is None else abi
+    abi = package_format.package_abi(identity) if abi is None else abi
     return struct.pack("<4s5I", b"VPK2", abi, identity, code, size, binascii.crc32(image)) + bytes(image)
 
 
@@ -196,12 +193,13 @@ class Format(unittest.TestCase):
         for identity, size in [(7, 0x81000), (4, 0x81000), (1, 0x3F000), (3, 0x39000), (24, 0xC1000)]:
             with self.assertRaises(ValueError):
                 inspect(self.keys.dev.sign(unsigned(identity, size=size), 1))
-        # The handset's Radio is ABI 3 (128 KiB of private RAM) or ABI 4 (192 KiB); nothing else is.
-        for abi in (3, 4):
-            self.assertEqual(inspect(self.keys.dev.sign(unsigned(7, abi=abi), 1)), 7)
-        for identity, abi in [(7, 2), (7, 5), (6, 3), (6, 4), (24, 4)]:
+        # A handset's Radio is ABI 3 (128 KiB of private RAM), 4 (192 KiB) or 5 (1 MiB); nothing else is.
+        arch = package_format.ARCH_ABI
+        for abi in (3, 4, 5):
+            self.assertEqual(inspect(self.keys.dev.sign(unsigned(7, abi=abi | arch), 1)), 7)
+        for identity, abi in [(7, 2), (7, 6), (6, 3), (6, 4), (6, 5), (24, 4)]:
             with self.assertRaisesRegex(ValueError, "unsupported package or ABI"):
-                inspect(self.keys.dev.sign(unsigned(identity, abi=abi), 1))
+                inspect(self.keys.dev.sign(unsigned(identity, abi=abi | arch), 1))
 
     def test_test_fixtures_that_edit_a_package(self):
         # What targets/moto-g-pure/test_boot.py does to make a stalled or
@@ -245,67 +243,39 @@ class Format(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "signature is invalid"):
             inspect(for_qemu[:-TRAILER] + for_handset[-TRAILER:-68] + b"QEMU" + for_handset[-64:], self.keys.points, "qemu")
 
-    def test_each_supervisor_takes_only_its_own_architecture(self):
-        # The 32-bit words are what they always were; AArch64 adds 0x64 in the top byte.
-        self.assertEqual([package_format.package_abi(i) for i in (1, 3, 7)], [1, 2, 1])
-        self.assertEqual([package_format.package_abi(i, "aarch64") for i in (1, 3, 7)],
-                         [0x64000001, 0x64000002, 0x64000001])
-        self.assertEqual(package_format.radio_abi(4, "aarch64"), 0x64000004)
-        wide = {i: self.keys.dev.sign(unsigned(i, arch="aarch64"), 1) for i in (1, 3, 4, 5, 7)}
-        narrow = {i: self.keys.dev.sign(unsigned(i), 1) for i in (1, 3, 4, 5, 7)}
-        self.assertEqual(package_format.package_arch(wide[3]), "aarch64")
-        self.assertEqual(package_format.package_arch(narrow[3]), "aarch32")
-        for identity in wide:
-            self.assertEqual(inspect(wide[identity], self.keys.points, "qemu", arch="aarch64"), identity)
-            self.assertEqual(inspect(narrow[identity], self.keys.points, "qemu", arch="aarch32"), identity)
-            with self.assertRaisesRegex(ValueError, "built for aarch64, not aarch32"):
-                inspect(wide[identity], arch="aarch32")
-            with self.assertRaisesRegex(ValueError, "built for aarch32, not aarch64"):
-                inspect(narrow[identity], arch="aarch64")
-        # The architecture is in the signed bytes: relabelling a package breaks its signature.
-        relabelled = bytearray(narrow[5])
-        struct.pack_into("<I", relabelled, 4, package_format.package_abi(5, "aarch64"))
-        with self.assertRaisesRegex(ValueError, "signature is invalid"):
-            inspect(bytes(relabelled), self.keys.points, "qemu", arch="aarch64")
-        # Radio's private-RAM ABIs exist for both architectures, and only as their own.
-        self.assertEqual(inspect(self.keys.dev.sign(unsigned(7, abi=package_format.radio_abi(4, "aarch64")), 1), arch="aarch64"), 7)
-        self.assertEqual(inspect(self.keys.dev.sign(unsigned(7, abi=package_format.radio_abi(5, "aarch64")), 1), arch="aarch64"), 7)
+    def test_only_64_bit_packages_are_taken(self):
+        # 0x64 in the ABI word's top byte, as supervisor.c ABI_ARCH.
+        self.assertEqual([package_format.package_abi(i) for i in (1, 3, 7)], [0x64000001, 0x64000002, 0x64000001])
+        self.assertEqual([package_format.radio_abi(r) for r in (3, 4, 5)], [0x64000003, 0x64000004, 0x64000005])
+        self.assertIn("#define ABI_ARCH 0x64000000u", (REPO / "system/supervisor/supervisor.c").read_text())
         with self.assertRaises(ValueError):
-            inspect(self.keys.dev.sign(unsigned(7, abi=4), 1), arch="aarch64")
-        # An unknown top byte is refused, whichever architecture asks.
-        for arch in ("aarch32", "aarch64"):
-            with self.assertRaisesRegex(ValueError, "unknown architecture"):
-                inspect(self.keys.dev.sign(unsigned(5, abi=0x20000001), 1), arch=arch)
-        # A catalog is of one architecture: mixing them fails, each packs alone.
-        self.assertEqual(sorted(unpack(pack(wide.values(), arch="aarch64"), arch="aarch64")), [1, 3, 4, 5, 7])
-        with self.assertRaises(ValueError):
-            unpack(pack(wide.values(), arch="aarch64"), arch="aarch32")
-        with self.assertRaises(ValueError):
-            pack([*list(narrow.values())[:4], wide[7]], arch="aarch32")
-        # With no arch given, the build's own (VIOLET_ARCH) decides; unset, it is AArch64.
-        from unittest import mock
-        with mock.patch.dict("os.environ", {"VIOLET_ARCH": ""}):
-            self.assertEqual(package_format.selected_arch(), "aarch64")
-            self.assertEqual(inspect(wide[5]), 5)
-        with mock.patch.dict("os.environ", {"VIOLET_ARCH": "aarch32"}):
-            self.assertEqual(inspect(narrow[5]), 5)
-        with mock.patch.dict("os.environ", {"VIOLET_ARCH": "aarch64"}):
-            self.assertEqual(inspect(wide[5]), 5)
+            package_format.radio_abi(6)
+        # A package of the retired 32-bit system (nothing in that byte) is refused by
+        # name, alone or in a catalog, and so is any other architecture's.
+        current = [self.keys.dev.sign(unsigned(i), 1) for i in (1, 3, 4, 5, 7)]
+        self.assertEqual(sorted(unpack(pack(current))), [1, 3, 4, 5, 7])
+        for identity, abi in ((5, 1), (3, 2), (7, 4), (4, 6)):
+            old = self.keys.dev.sign(unsigned(identity, abi=abi), 1)
+            with self.assertRaisesRegex(ValueError, "built for 32-bit ARM, not 64-bit ARM"):
+                inspect(old)
             with self.assertRaises(ValueError):
-                inspect(narrow[5])
-        with self.assertRaises(ValueError):
-            package_format.selected_arch("arm64")
+                pack([b for b in current if inspect(b) != identity] + [old])
+        with self.assertRaisesRegex(ValueError, "an unknown architecture"):
+            inspect(self.keys.dev.sign(unsigned(5, abi=0x20000001), 1))
+        # The architecture is in the signed bytes: relabelling a package breaks its signature.
+        relabelled = bytearray(self.keys.dev.sign(unsigned(5, abi=1), 1))
+        struct.pack_into("<I", relabelled, 4, package_format.package_abi(5))
+        with self.assertRaisesRegex(ValueError, "signature is invalid"):
+            self.check(bytes(relabelled))
 
     def test_touch_board_asset_contract(self):
-        for arch in ("aarch32", "aarch64"):
-            abi = package_format.touch_assets_abi(arch)
-            def record(identity, extra):
-                return self.keys.dev.sign(unsigned(identity, arch=arch, abi=abi, size=4096 + extra), 1)
-            self.assertEqual(inspect(record(4, 32), arch=arch), 4)
-            with self.assertRaisesRegex(ValueError, "missing board asset digest"):
-                inspect(record(4, 31), arch=arch)
-            with self.assertRaisesRegex(ValueError, "unsupported package or ABI"):
-                inspect(record(5, 32), arch=arch)
+        def record(identity, extra):
+            return self.keys.dev.sign(unsigned(identity, abi=package_format.TOUCH_ASSETS_ABI, size=4096 + extra), 1)
+        self.assertEqual(inspect(record(4, 32)), 4)
+        with self.assertRaisesRegex(ValueError, "missing board asset digest"):
+            inspect(record(4, 31))
+        with self.assertRaisesRegex(ValueError, "unsupported package or ABI"):
+            inspect(record(5, 32))
 
     def test_zeros_a_package_leaves_out(self):
         """Blank memory at the end, and the code's padding, are counted in the header."""
@@ -388,18 +358,14 @@ class Format(unittest.TestCase):
         big = [self.keys.dev.sign(unsigned(i, size=0x3E000), 1) for i in (1, 4, 5, 6, 7)]
         with self.assertRaisesRegex(ValueError, "exceeds boot window"):
             pack(big + [self.keys.dev.sign(unsigned(3, size=0x38000), 1)])
-        # The handset's banks take 1.4375 MiB, both QEMU architectures' 1.9375 MiB
+        # The handset's banks take 1.4375 MiB, QEMU's 1.9375 MiB
         # (catalog_volume.rs, supervisor.c CATALOG_LIMIT), twice in the 4 MiB
         # package disk of tools/run.py. The generic unpack default remains one MiB.
-        self.assertEqual((package_format.catalog_limit("moto"), package_format.catalog_limit("qemu", "aarch32"),
-                          package_format.catalog_limit("qemu", "aarch64")),
-                         (package_format.HANDSET_LIMIT, package_format.QEMU_LIMIT, package_format.QEMU_LIMIT))
+        self.assertEqual((package_format.catalog_limit("moto"), package_format.catalog_limit("qemu")),
+                         (package_format.HANDSET_LIMIT, package_format.QEMU_LIMIT))
         self.assertLessEqual(2 * (512 + package_format.QEMU_LIMIT), 4 << 20)
-        # A 64-bit image's factory catalog is not in a bank and has one bound on every board;
-        # on QEMU it must also fit a bank, as the first install writes all of it to one.
-        self.assertEqual([package_format.factory_limit(t, "aarch64") for t in ("qemu", "moto", "fogona")],
-                         [package_format.FACTORY_LIMIT] * 3)
-        self.assertEqual(package_format.factory_limit("moto", "aarch32"), package_format.HANDSET_LIMIT)
+        # The factory catalog is not in a bank and has one bound on every board; on QEMU
+        # it must also fit a bank, as the first install writes all of it to one.
         self.assertLessEqual(package_format.FACTORY_LIMIT, package_format.QEMU_LIMIT)
         handset = pack(big + [self.keys.dev.sign(unsigned(3), 1)], limit=package_format.HANDSET_LIMIT)
         self.assertGreater(len(handset), package_format.LIMIT)

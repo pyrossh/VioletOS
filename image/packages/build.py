@@ -115,32 +115,24 @@ def sentinel_key(repo, dest):
 BASE = 0x100000
 
 
-def component_script(arch):
-    """Every component's linker script: linked at BASE, its entry first.
-
-    AArch64 also drops the unwind tables clang and rustc emit there (panics
-    abort; nothing unwinds). The AArch32 text is the one the build always used.
-    """
-    discard = "*(.ARM.exidx*) *(.ARM.extab*)" + (" *(.eh_frame*)" if arch == "aarch64" else "")
-    return f"""ENTRY(process_entry)
+# Every component's linker script: linked at BASE, its entry first, without the
+# unwind tables clang and rustc emit (panics abort; nothing unwinds).
+COMPONENT_SCRIPT = f"""ENTRY(process_entry)
 SECTIONS {{
  . = {BASE:#x};
  .text : {{ KEEP(*(.entry)) *(.text*) *(.rodata*) . = ALIGN(4096); }}
  .data : {{ *(.data*) *(.got*) }}
  .bss (NOLOAD) : {{ *(.bss*) *(COMMON) }}
  image_end = .;
- /DISCARD/ : {{ {discard} }}
+ /DISCARD/ : {{ *(.eh_frame*) }}
 }}"""
 
-
-def link_flags(arch):
-    """ld.lld flags beyond the script. lld's AArch64 default page size is 64 KiB;
-    the supervisor maps packages in 4 KiB pages on both architectures."""
-    return ["-z", "max-page-size=4096"] if arch == "aarch64" else []
+# lld's default page size for AArch64 is 64 KiB; the supervisor maps packages in 4 KiB pages.
+LINK_FLAGS = ["-z", "max-page-size=4096"]
 
 
 def package_image(data, skip_bss_at=None):
-    """(code size, image bytes) of a linked component ELF (ELF32 or ELF64).
+    """(code size, image bytes) of a linked component ELF.
 
     The image is every allocated section from BASE, NOBITS left zero, except a
     NOBITS section at `skip_bss_at` (the handset Radio's private RAM, which is
@@ -165,14 +157,8 @@ def package_image(data, skip_bss_at=None):
 
 
 def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, radio_objects=(), audio_backend=None, camera_backend=None, fingerprint_backend=None, fingerprint_objects=(), gpu_backend=None):
-    from package_format import package_abi, radio_abi
-    # The architecture comes from VIOLET_ARCH (violet_arch.py): aarch32 unless set.
-    # It decides the Rust target, the link, and the architecture recorded in
-    # every package's ABI word (package_format.ARCH_ABI); `common` and `incs`
-    # (the C flags and libsel4 headers) come from the caller for the same one.
     import violet_arch
-    violet_arch.require_components()
-    arch = violet_arch.selected()
+    violet_arch.check()
 
     platform_include = repo / "platform/sel4/include"
     dest = out / "packages"
@@ -219,9 +205,8 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
         scripts["radio"] = board / "radio.rs"
         scripts["usb-diagnostics"] = repo / "services/usb-diagnostics/process.rs"
     script = dest / "component.ld"
-    ld_text = component_script(arch)
-    if not script.is_file() or script.read_text() != ld_text:
-        script.write_text(ld_text)
+    if not script.is_file() or script.read_text() != COMPONENT_SCRIPT:
+        script.write_text(COMPONENT_SCRIPT)
 
     repo_res = repo.resolve()
     out_res = out.resolve()
@@ -290,28 +275,20 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             scripts[item["name"]] = item["entry"]
     if target == "moto":
         manifest.append({"id": 21, "name": "usb-diagnostics", "required": True})
-    if fingerprint_backend is not None and arch == "aarch64":
+    if fingerprint_backend is not None:
         manifest.append({"id": 30, "name": "fingerprint", "required": False, "version": 1})
-    if gpu_backend is not None and arch == "aarch64":
+    if gpu_backend is not None:
         manifest.append({"id": 31, "name": "gpu", "required": False})
-    # The network bridge (services/net) and the file bridge (services/files)
-    # are AArch64's: the 32-bit Open Runtime keeps its sockets
-    # (runtime/open/net.rs) and /data (data.rs) itself, as its catalog window
-    # has no room for another package.
-    # So is the Bluetooth service (services/bluetooth/process.rs): the 32-bit
-    # Open Runtime runs the HCI multiplexer and the host itself.
-    if arch == "aarch32":
-        manifest = [item for item in manifest if item["name"] not in ("net", "bluetooth", "files")]
-    # VIOLET_NO_BLUETOOTH=1 (the 64-bit Moto G Pure, targets/moto-g-pure/build64.py):
+    # VIOLET_NO_BLUETOOTH=1 (the Moto G Pure, targets/moto-g-pure/build64.py):
     # an image without the Bluetooth service, to fit the catalog limit. Its
     # Open Runtime is built to answer for the missing service (cfg no_bluetooth).
     no_bluetooth = os.environ.get("VIOLET_NO_BLUETOOTH") == "1"
     if no_bluetooth:
-        if arch != "aarch64" or target != "moto":
-            sys.exit("VIOLET_NO_BLUETOOTH=1 is for the 64-bit Moto G Pure image (make moto) only")
+        if target != "moto":
+            sys.exit("VIOLET_NO_BLUETOOTH=1 is for the Moto G Pure image (make moto) only")
         manifest = [item for item in manifest if item["name"] != "bluetooth"]
     # VIOLET_OPEN_OPT=z builds the Open Runtime for size where it is built for
-    # speed by default (the 64-bit Moto G Pure, below).
+    # speed by default (the Moto G Pure, below).
     open_opt = os.environ.get("VIOLET_OPEN_OPT", "")
     if open_opt not in ("", "s", "z"):
         sys.exit("VIOLET_OPEN_OPT is s (speed and size) or z (size)")
@@ -352,7 +329,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     env_kv = {
         k: env_snapshot.get(k, "")
         for k in (
-            "VIOLET_ARCH", "VIOLET_BUILD_EPOCH", "VIOLET_LOOP_METER", "VIOLET_FOGONA_BEAM",
+            "VIOLET_BUILD_EPOCH", "VIOLET_LOOP_METER", "VIOLET_FOGONA_BEAM",
             "VIOLET_PHONE_BAND", "VIOLET_DISPLAY_OVERLAY", "VIOLET_SENTINEL_FAULT",
             "VIOLET_TEST_FAULT", "VIOLET_RELEASE", "VIOLET_CORES", "VIOLET_RELEASE_PARITY",
             "VIOLET_NO_BLUETOOTH", "VIOLET_OPEN_OPT",
@@ -363,7 +340,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
         env_kv[env_file_var + ":sha"] = cas.sha256_file(p) if p and Path(p).is_file() else ""
     obj_hashes = [cas.sha256_file(o) for o in objects]
     transport_hash = cas.sha256_file(transport)
-    from package_format import package_abi, package_window, radio_abi, touch_assets_abi, code_word, trim_zeros
+    from package_format import package_abi, package_window, radio_abi, TOUCH_ASSETS_ABI, code_word, trim_zeros
 
     def _build_component(item):
         name = item["name"]
@@ -442,27 +419,23 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             "--target=" + violet_arch.rust_target(),
             "-Cpanic=abort",
             f"-Copt-level={open_opt}" if name == "open" and open_opt else
-            "-Copt-level=s" if name == "open" and arch == "aarch64" and target == "moto" else
+            "-Copt-level=s" if name == "open" and target == "moto" else
             "-Copt-level=z" if name in ("open", "sentinel", "procmgr", "net", "bluetooth", "files")
             # Preview draws the full handset overlay. Use the same size profile as
             # the Play display to keep the catalog inside the QEMU root window.
             or (target == "qemu" and name == "display" and env_snapshot.get("VIOLET_PHONE_BAND") == "1")
-            or (arch == "aarch64" and target == "moto")
-            or (arch == "aarch32" and name in ("runtime", "display", "storage", "radio", "audio", "touch", "power", "camera", "launcher"))
+            or target == "moto"
             or (target == "fogona" and name in ("fingerprint", "power", "touch", "storage", "radio", "display", "camera", "audio")) else "-Copt-level=s",
             "-Clto=fat",
             # A component is under 1 MiB (package_window), so one instruction reaches
             # any of its addresses instead of two. Not the handsets' Radio, whose
             # private RAM is linked at 0x02800000.
-            *(["-Ccode-model=tiny"] if arch == "aarch64" and name != "radio" else []),
+            *(["-Ccode-model=tiny"] if name != "radio" else []),
             *(["--cfg", "preserve_plain_volume"] if name == "storage" and target == "fogona" else []),
-            *(["--cfg", "files_bridge"] if name == "files" else []),
             *(["--cfg", "open_runtime"] if name == "open" else []),
             *(["--cfg", "no_bluetooth"] if name == "open" and no_bluetooth else []),
-            *(["--cfg", "small_catalog"] if target == "qemu" and arch == "aarch32" and name in ("open", "display") else []),
             *(["--cfg", "loop_meter"] if name == "open" and env_snapshot.get("VIOLET_LOOP_METER") == "1" else []),
             *(["--cfg", "heap_free"] if name == "procmgr" else []),
-            *(["-Ctarget-feature=+thumb-mode"] if arch == "aarch32" else []),
             "-Ccodegen-units=1",
             *(["--cfg", "daily_audio", "--cfg", "fogona_speaker"] if audio_backend and name == "power" else []),
             *(["--cfg", "fogona_dsp_protect"] if audio_backend and target == "fogona" and name == "audio" else []),
@@ -482,32 +455,30 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "sha2_instructions"] if target=="fogona" and name == "open" else []),
             *(["--cfg", "motion_slow"] if name == "open" and env_snapshot.get("VIOLET_MOTION_SLOW") == "1" else []),
             *(["--cfg", "qemu_board"] if target=="qemu" and name in ("open", "display") else []),
-            *(["--cfg", "qemu_vaud"] if target == "qemu" and arch == "aarch64" and name == "audio" else []),
-            *(["--cfg", "wide_sockets"] if target == "moto" and name == "net" and arch == "aarch64" else []),
-            *(["--cfg", "fogona_wide_sockets"] if target == "fogona" and name == "net" and arch == "aarch64" else []),
-            *(["--cfg", "display_overlay"] if target == "moto" and name == "display" and arch == "aarch64"
+            *(["--cfg", "qemu_vaud"] if target == "qemu" and name == "audio" else []),
+            *(["--cfg", "wide_sockets"] if target == "moto" and name == "net" else []),
+            *(["--cfg", "fogona_wide_sockets"] if target == "fogona" and name == "net" else []),
+            *(["--cfg", "display_overlay"] if target == "moto" and name == "display"
               and env_snapshot.get("VIOLET_DISPLAY_OVERLAY") != "0" else []),
             *(["--cfg", "sentinel_fault"] if name == "open" and env_snapshot.get("VIOLET_SENTINEL_FAULT") == "1" else []),
             *(["--cfg", "device_root_key"] if name == "sentinel" and target != "moto" else []),
             *(["--cfg", "open_fault_probe"] if name == "open" and env_snapshot.get("VIOLET_TEST_FAULT") == "1"
               and env_snapshot.get("VIOLET_RELEASE") != "1" else []),
-            *(["--cfg", "net_fault_probe"] if name in ("open", "net") and target == "qemu" and arch == "aarch64"
+            *(["--cfg", "net_fault_probe"] if name in ("open", "net") and target == "qemu"
               and env_snapshot.get("VIOLET_RELEASE") != "1" else []),
-            *(["--cfg", "bt_fault_probe"] if name in ("open", "bluetooth") and target == "qemu" and arch == "aarch64"
+            *(["--cfg", "bt_fault_probe"] if name in ("open", "bluetooth") and target == "qemu"
               and env_snapshot.get("VIOLET_RELEASE") != "1" else []),
-            *(["--cfg", "bt_service"] if name == "display" and arch == "aarch64" else []),
             # The Mac emulator's frame doorbell (docs/design/doorbell-frame-signaling.md):
             # QEMU virt's second PL011, armed at boot by the host's parameter word.
-            *(["--cfg", "frame_doorbell"] if target == "qemu" and arch == "aarch64" and name == "display" else []),
-            *(["--cfg", "files_fault_probe"] if name in ("open", "files") and target == "qemu" and arch == "aarch64"
+            *(["--cfg", "frame_doorbell"] if target == "qemu" and name == "display" else []),
+            *(["--cfg", "files_fault_probe"] if name in ("open", "files") and target == "qemu"
               and env_snapshot.get("VIOLET_RELEASE") != "1" else []),
             *(["--cfg", "boot_trace", "--cfg", "package_catalog"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "large_catalog"] if target == "qemu" and name == "storage" else []),
-            *(["--cfg", "large_slices"] if target == "qemu" and arch == "aarch64" and name == "procmgr" else []),
             *(["--cfg", "disk_root_key"] if target == "moto" and name == "storage" else []),
-            *(["--cfg", "slot_mark"] if target == "moto" and name == "storage" and arch == "aarch64" else []),
-            *(["--cfg", "emmc_dma"] if target == "moto" and name == "storage" and arch == "aarch64" else []),
-            *(["--cfg", "disk_reports_aes"] if target in ("moto", "fogona") and name == "storage" and arch == "aarch64" else []),
+            *(["--cfg", "slot_mark"] if target == "moto" and name == "storage" else []),
+            *(["--cfg", "emmc_dma"] if target == "moto" and name == "storage" else []),
+            *(["--cfg", "disk_reports_aes"] if target in ("moto", "fogona") and name == "storage" else []),
             *rust_remap,
             f"--emit=dep-info={dep_file},link",
             crate,
@@ -517,9 +488,9 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
         fogona_radio = bool(radio_objects) and name == "radio"
         moto_radio = (target == "moto" and name == "radio") or fogona_radio
         version = int(test_versions.get(name, item.get("version", 1)))
-        abi = radio_abi(5 if fogona_radio else 4, arch) if moto_radio else package_abi(item["id"], arch)
+        abi = radio_abi(5 if fogona_radio else 4) if moto_radio else package_abi(item["id"])
         if target == "moto" and name == "touch":
-            abi = touch_assets_abi(arch)
+            abi = TOUCH_ASSETS_ABI
         extra_hashes = []
         if target == "moto" and name == "touch":
             extra_hashes.append(cas.sha256_file(out / "touch-assets.bin"))
@@ -535,9 +506,9 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             if bear_tar.is_file():
                 extra_hashes.append(cas.sha256_file(bear_tar))
         link_script_text = (
-            ld_text.replace(".bss (NOLOAD)", ". = 0x02800000; .bss (NOLOAD)")
+            COMPONENT_SCRIPT.replace(".bss (NOLOAD)", ". = 0x02800000; .bss (NOLOAD)")
             + f'\nASSERT(SIZEOF(.bss) <= {(0x100000 if fogona_radio else 0x30000):#x}, "Radio private RAM exceeded")\n'
-        ) if moto_radio else ld_text
+        ) if moto_radio else COMPONENT_SCRIPT
         pub_hex = package_signer.keys[package_signer.key_id].hex()
         comp_digest = hashlib.sha256(json.dumps({
             "v": 3,
@@ -547,7 +518,6 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             "abi": abi,
             "version": version,
             "target": target,
-            "arch": arch,
             "pub": pub_hex,
             "key_id": package_signer.key_id,
             "sign_cmd": package_signer.command or "",
@@ -644,7 +614,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                 sys.path.insert(0, str(repo / "services/radio"))
                 from build_tls import build
                 tls_objects.extend(supplicant_objects(repo, out, common_mapped))
-                tls_objects.extend(ip_objects(repo, out, [*common_mapped, "-DVIOLET_WIDE_SOCKETS"] if arch == "aarch64" else common_mapped))
+                tls_objects.extend(ip_objects(repo, out, [*common_mapped, "-DVIOLET_WIDE_SOCKETS"]))
                 tls_objects.extend(build(repo, out, common_mapped))
                 eap_tls = dest / "eap-tls.o"
                 run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",
@@ -662,7 +632,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             run([
                 ld_path,
                 "--gc-sections",
-                *link_flags(arch),
+                *LINK_FLAGS,
                 "-T",
                 link_script,
                 "--start-group",
@@ -721,8 +691,6 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
         list(pool.map(_build_component, selected_items))
     if only:
         return
-    from package_format import factory_limit, pack
+    from package_format import FACTORY_LIMIT, pack
 
-    (out / "catalog.bin").write_bytes(
-        pack([(dest / (n + ".vpk")).read_bytes() for n in names], limit=factory_limit(target, arch), arch=arch)
-    )
+    (out / "catalog.bin").write_bytes(pack([(dest / (n + ".vpk")).read_bytes() for n in names], limit=FACTORY_LIMIT))

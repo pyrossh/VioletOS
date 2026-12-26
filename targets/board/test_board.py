@@ -13,19 +13,20 @@ import board as boards
 
 class Descriptions(unittest.TestCase):
     def test_every_board_is_valid_and_matches_the_code(self):
-        self.assertEqual(boards.names(), ["qemu", "qemu64", "xt2163dl"])
+        self.assertEqual(boards.names(), ["qemu64", "xt2163dl"])
         for name in boards.names():
             self.assertEqual(boards.drift(boards.load(name)), [], name)
 
     def test_the_handset_is_one_board_among_several(self):
-        handset, qemu, qemu64 = (boards.load(n) for n in ("xt2163dl", "qemu", "qemu64"))
-        self.assertEqual((handset["arch"], qemu["arch"], qemu64["arch"]), ("aarch32", "aarch32", "aarch64"))
-        # The same kernel platform and memory reservations on all three.
-        self.assertEqual(handset["memory"]["kernel_ram"], qemu["memory"]["kernel_ram"])
-        self.assertEqual(handset["memory"]["kernel_ram"], qemu64["memory"]["kernel_ram"])
-        # Only the handset has no emulator; only qemu64 says what it lacks.
+        handset, qemu = boards.load("xt2163dl"), boards.load("qemu64")
+        self.assertEqual((handset["arch"], qemu["arch"]), ("aarch64", "aarch64"))
+        # The same kernel platform and memory reservations on both, and one more range each for the apps' kernel memory.
+        self.assertEqual(handset["kernel"]["platform"], qemu["kernel"]["platform"])
+        self.assertEqual(handset["memory"]["kernel_ram"][:3], qemu["memory"]["kernel_ram"][:3])
+        self.assertEqual([len(b["memory"]["kernel_ram"]) for b in (handset, qemu)], [4, 4])
+        # Only the handset has no emulator.
         self.assertNotIn("emulator", handset)
-        self.assertIn("storage", qemu64["absent"])
+        self.assertIn("emulator", qemu)
         self.assertEqual(boards.number(handset["devices"]["storage"]["pa"], "pa"), 0x11230000)
         self.assertEqual(boards.number(qemu["devices"]["storage"]["pa"], "pa"), 0x0a000000)
 
@@ -36,7 +37,8 @@ class Descriptions(unittest.TestCase):
             change(board)
             with self.assertRaises(boards.BoardError):
                 boards.validate(board)
-        broken(lambda b: b.update(arch="riscv64"))
+        for arch in ("riscv64", "aarch32", "x86_64"):
+            broken(lambda b: b.update(arch=arch))
         broken(lambda b: b.pop("memory"))
         broken(lambda b: b["memory"]["regions"]["root"].update(pa="0x40000000"))          # overlaps the kernel
         broken(lambda b: b["memory"]["regions"]["root"].update(pa="0x40400800"))          # not page aligned
@@ -48,19 +50,15 @@ class Descriptions(unittest.TestCase):
         broken(lambda b: b["devices"]["uart"].update(pa="0x08000000"))                    # two devices at one address
         broken(lambda b: b["devices"]["uart"].update(pa="zero"))
         broken(lambda b: b["devices"]["uart"].update(windows=[{"owner": "x", "va": "0xfffff000", "rights": "rw"}], size="0x2000"))
-        broken(lambda b: b["absent"].append("uart"))
         # A window without rights, or larger than its device.
         broken(lambda b: b["devices"]["uart"].update(windows=[{"owner": "x", "va": "0x09000000"}]))
         broken(lambda b: b["devices"]["uart"].update(windows=[{"owner": "x", "va": "0x09000000", "rights": "rwx"}]))
         broken(lambda b: b["devices"]["uart"].update(windows=[{"owner": "x", "va": "0x09000000", "rights": "r", "frames": 2}]))
         broken(lambda b: b.update(supervisor_windows=[{"owner": "x", "pa": "0x1000", "va": "0x1000", "bits": 12}]))
         with self.assertRaises(boards.BoardError):
-            boards.validate(good, name="qemu")
-        # A 32-bit board cannot place an image above 4 GiB.
-        handset = copy.deepcopy(boards.load("xt2163dl"))
-        handset["memory"]["regions"]["root"]["va"] = "0xfff00000"
-        with self.assertRaises(boards.BoardError):
-            boards.validate(handset)
+            boards.validate(good, name="xt2163dl")
+        with self.assertRaisesRegex(boards.BoardError, "no board named qemu "):
+            boards.load("qemu")
         boards.validate(good)
 
     def test_generated_sources_carry_the_board_facts(self):
@@ -83,14 +81,11 @@ class Descriptions(unittest.TestCase):
         with self.assertRaises(boards.BoardError):
             boards.emulator(boards.load("xt2163dl"))
 
-    def test_architecture_table(self):
-        a32, a64 = boards.ARCHES["aarch32"], boards.ARCHES["aarch64"]
-        # The 32-bit entries are the values the default build has always used.
-        self.assertEqual((a32["clang_triple"], a32["rust_target"], a32["app_rust_target"]),
-                         ("arm-none-eabi", "armv7a-none-eabi", "armv7-unknown-linux-musleabihf"))
-        self.assertEqual((a64["clang_triple"], a64["rust_target"], a64["elf_class"], a64["elf_machine"]),
-                         ("aarch64-none-elf", "aarch64-unknown-none", 2, 183))
-        self.assertEqual(set(a32), set(a64))
+    def test_there_is_one_architecture(self):
+        self.assertEqual((boards.ARCH, boards.CLANG_TRIPLE, boards.RUST_TARGET, boards.APP_RUST_TARGET),
+                         ("aarch64", "aarch64-none-elf", "aarch64-unknown-none", "aarch64-unknown-linux-musl"))
+        for name in boards.names():
+            self.assertEqual(boards.load(name)["arch"], boards.ARCH)
 
 
 SOURCE = """
@@ -133,19 +128,19 @@ class Supervisor(unittest.TestCase):
         # QEMU virt's second PL011 (the Mac emulator's frame doorbell) and the
         # page that arms it: mapped into Display and nothing else, so no open
         # app or other service can ring the host (docs/design/doorbell-frame-signaling.md).
-        windows = boards.supervisor_windows(boards.SUPERVISOR.read_text())["qemu"]
+        windows = boards.supervisor_windows(boards.SUPERVISOR.read_text())["qemu64"]
         for pa in (0x09040000, 0x49005000):
             self.assertEqual(sorted(w["owner"] for w in windows if w["pa"] == pa), ["display"], hex(pa))
         # The QEMU table's device untypeds are consumed in ascending physical order.
         table = [w["pa"] for w in windows if w["pa"] in (0x09010000, 0x09040000, 0x0a000000, 0x49003000, 0x49005000, 0x49100000)]
         self.assertEqual(table, sorted(table))
-        self.assertEqual(boards.load("qemu")["devices"]["frame_doorbell"]["pa"], "0x09040000")
+        self.assertEqual(boards.load("qemu64")["devices"]["frame_doorbell"]["pa"], "0x09040000")
 
     def test_windows_are_read_from_each_boards_part_of_the_source(self):
         windows = boards.supervisor_windows(SOURCE)
         key = lambda pa, owner, va, bits=12, frames=1, rights="rw": (pa, owner, va, bits, frames, rights)
         # QEMU: its own calls, the unconditional one, then the devices[] rows.
-        self.assertEqual([boards.window_key(w) for w in windows["qemu"]], [
+        self.assertEqual([boards.window_key(w) for w in windows["qemu64"]], [
             key(0x49300000, "supervisor", 0x09100000), key(0x12345000, "supervisor", 0x09000000),
             key(0x09000000, "touch", 0x09003000), key(0x09010000, "radio", 0x09004000),
             key(0x0a003000, "supervisor", 0x0a003000), key(0x49230000, "open_rt", 0x09400000, 16)])
@@ -179,7 +174,7 @@ class Supervisor(unittest.TestCase):
   }
 """
         windows = boards.supervisor_windows(text)
-        qemu = {boards.window_key(w) for w in windows["qemu"]}
+        qemu = {boards.window_key(w) for w in windows["qemu64"]}
         moto = {boards.window_key(w) for w in windows["xt2163dl"]}
         self.assertIn((0x49300000, "supervisor", 0x09100000, 12, 1, "rw"), qemu)
         self.assertNotIn((0x43c00000, "supervisor", 0x0d000000, 20, 1, "rw"), qemu)
@@ -232,15 +227,15 @@ class Supervisor(unittest.TestCase):
         # The three edits a review made to supervisor.c, each of which the
         # check used to miss, and the read-only image window made writable.
         live = boards.SUPERVISOR.read_text()
-        edits = [("device(DISPLAY, 0x79450000 + off", "device(DISPLAY, 0x79460000 + off", ("qemu", "xt2163dl")),
+        edits = [("device(DISPLAY, 0x79450000 + off", "device(DISPLAY, 0x79460000 + off", ("qemu64", "xt2163dl")),
                  ("off < 0xa000; off += PAGE)\n      map_device(0x11220000", "off < 0x40000; off += PAGE)\n      map_device(0x11220000", ("xt2163dl",)),
-                 ("report = device(0, 0x49300000", "report = device(0, 0x49310000", ("qemu",)),
+                 ("report = device(0, 0x49300000", "report = device(0, 0x49310000", ("qemu64",)),
                  ("map_device_rights(0x4a000000 + off, 0x10000000 + off, 24, seL4_CanRead)",
-                  "map_device(0x4a000000 + off, 0x10000000 + off, 24)", ("qemu",))]
+                  "map_device(0x4a000000 + off, 0x10000000 + off, 24)", ("qemu64",))]
         for old, new, affected in edits:
             self.assertIn(old, live, "supervisor.c changed: update this test")
             text = live.replace(old, new)
-            for name in ("qemu", "xt2163dl"):
+            for name in ("qemu64", "xt2163dl"):
                 errors = boards.drift(boards.load(name), text)
                 if name in affected:
                     self.assertTrue(errors, f"{name} missed: {new}")
@@ -250,12 +245,12 @@ class Supervisor(unittest.TestCase):
     def test_a_board_fact_changed_in_the_code_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            for _, _, file, _, _ in boards.FACTS:
+            for file in {*(fact[2] for fact in boards.FACTS), *boards.KERNEL_RAM.values()}:
                 (repo / file).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(boards.REPO / file, repo / file)
-            shutil.copyfile(boards.REPO / "platform/sel4/board/moto-radio-memory.dts", repo / "platform/sel4/board/moto-radio-memory.dts")
             handset = boards.load("xt2163dl")
-            self.assertEqual(boards.fact_errors(handset, repo), [])
+            for name in boards.names():
+                self.assertEqual(boards.fact_errors(boards.load(name), repo), [])
             loader = repo / "boot/loader/loader.c"
             loader.write_text(loader.read_text().replace("fb = 0x79450000", "fb = 0x79460000"))
             errors = boards.fact_errors(handset, repo)
@@ -264,9 +259,10 @@ class Supervisor(unittest.TestCase):
             # A fact the check can no longer find is an error too, not a silent pass.
             loader.write_text(loader.read_text().replace("open_base", "apps_base"))
             self.assertEqual(len(boards.fact_errors(handset, repo)), 2)
-            dts = repo / "platform/sel4/board/moto-radio-memory.dts"
-            dts.write_text(dts.read_text().replace("0x00d00000", "0x00c00000"))
-            self.assertTrue(any("kernel_ram" in e for e in boards.fact_errors(boards.load("qemu64"), repo)))
+            for name, file in boards.KERNEL_RAM.items():
+                dts = repo / file
+                dts.write_text(dts.read_text().replace("0x00d00000", "0x00c00000"))
+                self.assertTrue(any("kernel_ram" in e for e in boards.fact_errors(boards.load(name), repo)), name)
 
 
 if __name__ == "__main__":

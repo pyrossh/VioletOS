@@ -109,10 +109,10 @@ def assemble(regions, base):
     return bytes(image)
 
 
-# What this image gives up against the AArch32 one, as test_system.py --arch
-# aarch64 prints and checks it (stack.py writes it to differences.json), so a
-# boot that passes every layer cannot read as one with these protections.
-# (Verified boot is not one: the entry stub checks a signed manifest, verify.c.)
+# Protections of VioletOS that an image can be built without: stack.py writes
+# the ones this image lacks to missing-protections.json, and test_system.py
+# prints and checks them, so a boot that passes every layer cannot read as one
+# with these protections. (Verified boot is always there: verify.c.)
 NO_USER_TIMER = ("no user timer (KernelArmExportPTMRUser=OFF and no KernelEllisTimerGrant): the supervisor's timekeeper "
                  "and its stuck-WFI guard are compiled out, and the Open Runtime polls at a fixed priority instead of taking IRQ 30")
 
@@ -125,7 +125,7 @@ def _flag(pattern, text):
 
 def user_timer(cache, headers):
     """Who may program the EL0 physical timer, from the kernel's CMakeCache.txt text: "exported" (every
-    thread, KernelArmExportPTMRUser, as on AArch32), "granted" (only threads with seL4_TCBFlag_ellisTimer,
+    thread, KernelArmExportPTMRUser), "granted" (only threads with seL4_TCBFlag_ellisTimer,
     KernelEllisTimerGrant: kernel/sel4/aarch64/ellis-timer.patch) or "" (nobody). Checked against every
     gen_config.h text the supervisor compiles against (`headers`): those decide vm.h VM_USER_TIMER, and one
     that says otherwise (a stale build tree) would build a supervisor whose timer writes trap. Raises
@@ -147,6 +147,6 @@ def user_timer(cache, headers):
     return "exported" if exported else "granted" if granted else ""
 
 
-def differences(timer):
-    """The AArch64 image's security differences from AArch32, for differences.json."""
+def missing_protections(timer):
+    """The protections the image lacks, for missing-protections.json."""
     return [] if timer else [NO_USER_TIMER]

@@ -55,12 +55,11 @@ PINNED_RUST = "1.91.1"
 OK_X20_HOST_TOOLS = Path.home() / "Documents/Codex/2026-11-23/ok-x20/work/host-tools"
 UV_PYTHON_ROOT = Path.home() / ".local/share/uv/python"
 
-# Rust's musl target per VioletOS architecture, and the compiler-rt builtins name.
-MUSL_TRIPLES = {"aarch64": "aarch64-unknown-linux-musl", "aarch32": "armv7-unknown-linux-musleabihf"}
-_ARCH_ALIASES = {"aarch64": "aarch64", "arm64": "aarch64", "aarch32": "aarch32", "arm": "aarch32",
-                 "armv7": "aarch32", "armhf": "aarch32"}
-_BUILTINS_ARCH = {"aarch64": "aarch64", "aarch32": "arm"}
-_MUSL_ALT_DIRS = {"aarch64": ("aarch64-linux-musl",), "aarch32": ("armv7-linux-musleabihf", "arm-linux-musleabihf")}
+# The phone's programs: Rust's musl target, the names its C library's folder
+# may have in a toolchain, and compiler-rt's builtins as the NDK names them.
+MUSL_TARGET = "aarch64-unknown-linux-musl"
+MUSL_DIRS = (MUSL_TARGET, "aarch64-linux-musl")
+BUILTINS = "libclang_rt.builtins-aarch64-android.a"
 
 # Apple SDK locations that mean "Xcode or the Command Line Tools are really installed".
 XCODE_SDK_GLOBS = (
@@ -228,28 +227,17 @@ def llvm_bin_dir(repo=ROOT, env=None):
     return clang.parent if clang else None
 
 
-def _norm_arch(arch):
-    return _ARCH_ALIASES.get(str(arch), str(arch))
-
-
-def builtins_name(arch):
-    return f"libclang_rt.builtins-{_BUILTINS_ARCH.get(_norm_arch(arch), arch)}-android.a"
-
-
-def find_builtins(arch, clang_bin=None, repo=ROOT, env=None):
-    """compiler-rt's builtins archive for `arch` (musl needs its soft-fp128 helpers)."""
-    a = _norm_arch(arch)
-    short = _BUILTINS_ARCH.get(a, a)
-    names = (builtins_name(a), f"libclang_rt.builtins-{short}.a", f"libclang_rt.builtins-{short}*.a")
+def find_builtins(clang_bin=None, repo=ROOT, env=None):
+    """compiler-rt's builtins archive for the phone's programs (musl needs its soft-fp128 helpers)."""
+    names = (BUILTINS, "libclang_rt.builtins-aarch64.a", "libclang_rt.builtins-aarch64*.a")
     bases = []
     if clang_bin:
         bases.append(Path(clang_bin).parent.parent)
     root = find_toolchain_root(repo, env)
     if root:
-        if a == "aarch64":
-            listed = _manifest_path(root, "builtins_aarch64")
-            if listed and listed.is_file():
-                return listed
+        listed = _manifest_path(root, "builtins_aarch64")
+        if listed and listed.is_file():
+            return listed
         bases.append(Path(root))
     nb = ndk_bin_dir(env)
     if nb:
@@ -262,20 +250,14 @@ def find_builtins(arch, clang_bin=None, repo=ROOT, env=None):
     return None
 
 
-def find_musl_sysroot(arch, repo=ROOT, env=None):
-    """The hermetic toolchain's prebuilt static musl sysroot for `arch`, or None."""
-    a = _norm_arch(arch)
+def find_musl_sysroot(repo=ROOT, env=None):
+    """The hermetic toolchain's prebuilt static musl sysroot for the phone's programs, or None."""
     root = find_toolchain_root(repo, env)
     if not root:
         return None
-    cands = []
-    if a == "aarch64":
-        listed = _manifest_path(root, "musl_sysroot_aarch64")
-        if listed:
-            cands.append(listed)
-    triple = MUSL_TRIPLES.get(a, str(arch))
-    cands.append(Path(root) / "sysroot" / triple)
-    cands += [Path(root) / "sysroot" / alt for alt in _MUSL_ALT_DIRS.get(a, ())]
+    listed = _manifest_path(root, "musl_sysroot_aarch64")
+    cands = [listed] if listed else []
+    cands += [Path(root) / "sysroot" / name for name in MUSL_DIRS]
     for cand in cands:
         if (cand / "lib/libc.a").is_file() and (cand / "include").is_dir():
             return cand
@@ -642,8 +624,7 @@ def _append_unique(env, key, value):
     env[key] = os.pathsep.join(parts)
 
 
-def apply_build_env(env=None, *, arch="aarch64", rust_target="aarch64-unknown-linux-musl", repo=ROOT,
-                    cargo_home=None) -> dict:
+def apply_build_env(env=None, *, rust_target=MUSL_TARGET, repo=ROOT, cargo_home=None) -> dict:
     """A copy of `env` (os.environ by default) set up to cross-build Rust and C for `rust_target`:
     PATH, RUSTC/VIOLET_HOST_RUSTC, CC_<key>/AR_<key>, CARGO_TARGET_<KEY>_LINKER, the macOS-side linker
     and SDKROOT when the hermetic host-cc is needed, DYLD_FALLBACK_LIBRARY_PATH when rust-lld needs
@@ -707,7 +688,7 @@ def apply_build_env(env=None, *, arch="aarch64", rust_target="aarch64-unknown-li
 
 def describe(repo=ROOT, env=None) -> dict:
     root = find_toolchain_root(repo, env)
-    rustc = find_rustc("aarch64-unknown-linux-musl", repo, env)
+    rustc = find_rustc(MUSL_TARGET, repo, env)
     lld, dyld = find_lld(rustc, repo, env)
     host_cc, sdk = find_host_cc_linker(repo, env)
 
@@ -721,8 +702,8 @@ def describe(repo=ROOT, env=None) -> dict:
             "schema_version", "arch", "rust_version", "llvm_version", "python_version", "musl_version")},
         "rustc": s(rustc), "cargo": s(find_cargo(rustc, repo, env)), "lld": s(lld), "dyld_fallback": s(dyld),
         "clang": s(find_llvm_bin("clang", repo, env)), "llvm_ar": s(find_llvm_bin("llvm-ar", repo, env)),
-        "builtins_aarch64": s(find_builtins("aarch64", repo=repo, env=env)),
-        "musl_sysroot_aarch64": s(find_musl_sysroot("aarch64", repo, env)),
+        "builtins_aarch64": s(find_builtins(repo=repo, env=env)),
+        "musl_sysroot_aarch64": s(find_musl_sysroot(repo, env)),
         "host_cc": s(host_cc), "sdkroot": s(sdk), "xcode_sdk": s(xcode_sdk_path(env)),
         "cargo_home": s(find_cargo_home(repo, env)),
         "python312": s(find_python312(repo, env)), "python310": s(find_python_310_plus(repo, env)),
@@ -733,7 +714,7 @@ def describe(repo=ROOT, env=None) -> dict:
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "env":
-        target = args[1] if len(args) > 1 else "aarch64-unknown-linux-musl"
+        target = args[1] if len(args) > 1 else MUSL_TARGET
         base = dict(os.environ)
         built = apply_build_env(base, rust_target=target)
         for k in sorted(built):
