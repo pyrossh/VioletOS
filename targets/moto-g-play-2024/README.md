@@ -756,6 +756,10 @@ on the boot partition’s UFS unit (LUN 5 for B, LUN 3 for A), locates the
 active boot entry, and matches the installed ARM64
 image’s build stamp against the one the loader passed to Storage. A RAM
 trial of a different image leaves the installed slot’s trial state intact.
+When the running system is installed once more into the other slot, both slots
+match that stamp. Until the phone restarts, the slot switched to still has all
+the tries of the switch and the one it left is proven: Storage then neither
+marks it nor takes it for the one that runs.
 
 The Motorola boot-control HAL sets bit 6 of byte 54 in the boot partition
 entry. Storage updates the backup entry and header first, updates the primary

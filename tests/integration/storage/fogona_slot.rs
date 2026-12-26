@@ -1531,6 +1531,39 @@ fn fogona_a_slot_whose_neighbour_cannot_be_read_is_neither_marked_nor_held() {
     assert_eq!(dev.healthy(&mut u), Ok(1));
 }
 
+/// The system that runs is installed once more, into the other slot. Both slots hold the same image
+/// then, so until the phone restarts only the records say which of the two runs.
+#[test]
+fn fogona_a_system_installed_over_itself_proves_nothing_before_it_starts() {
+    use slot_health::{BootSlot, Marked};
+    for home in [BootSlot::A, BootSlot::B] {
+        for as_try in [false, true] {
+            // Slot `home` runs what `staged` writes.
+            let mut dev = armed(home.other(), false);
+            assert_eq!(dev.power_on(), home);
+            let stamp = dev.stamp;
+            assert_eq!(slot_health::mark_or_hold(&mut dev, &stamp), Ok(Marked::Now));
+            let mut u = dev.updater();
+            let digest = staged(&mut dev, &mut u, 0x44, as_try);
+            u.switch(&mut dev, 16, &digest).unwrap();
+            let waits = dev.attr(home.other());
+            dev.clear_writes();
+            // The supervisor's word comes late, and is not about the slot that waits.
+            assert_eq!(dev.healthy(&mut u), Err(()));
+            // Nor does a Storage that starts again now take that one for the slot that runs, and the other for free.
+            assert!(dev.open_ab(&stamp).is_err());
+            assert_eq!(slot_health::mark_or_hold(&mut dev, &stamp), Err(()));
+            assert!(dev.lun3.writes.is_empty() && dev.lun5.writes.is_empty());
+            assert_eq!(dev.attr(home.other()), waits);
+            // It has started: from now on it is the one, and proves itself as any other.
+            assert_eq!(dev.power_on(), home.other());
+            let held = if as_try { Marked::Held } else { Marked::Now };
+            assert_eq!(slot_health::mark_or_hold(&mut dev, &stamp), Ok(held));
+            assert_eq!(dev.power_on(), if as_try { home } else { home.other() });
+        }
+    }
+}
+
 /// The power goes at every write of arming a try and of keeping one: the phone starts one of the
 /// two systems, whole, and no start is a try that Storage did not arm.
 #[test]

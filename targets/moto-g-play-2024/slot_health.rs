@@ -847,6 +847,19 @@ fn slot_matches_stamp(
     Ok(&image[64..104] == stamp)
 }
 
+/// Whether `slot`, the active one, was switched to and has not started since,
+/// so that the *other* slot is running. `stamp` cannot tell that when both hold
+/// the same system (one installed again over itself), but the records can:
+/// every start spends one of the tries that the switch gave, and the slot it
+/// left is proven. What cannot be read does not say so.
+fn waits(luns: &mut impl LunMedia, slot: BootSlot, attr: SlotAttr, stamp: &[u8; 40]) -> bool {
+    (attr.0 == TRIAL_ATTR || attr.0 == TRY_ATTR)
+        && luns.with_lun(slot.other().boot_lun(), |d, cap| {
+            let left = read_slot_state(d, cap, slot.other())?;
+            Ok(left.successful && !left.unbootable && slot_matches_stamp(d, &left, stamp)?)
+        }) == Ok(true)
+}
+
 /// Inspect BOTH LUN 3 (`boot_a`) and LUN 5 (`boot_b`) GPTs against the loader's
 /// 40-byte `FGIMAGE1` + SHA-256 `stamp` through a multi-LUN adapter.
 ///
@@ -856,7 +869,8 @@ fn slot_matches_stamp(
 ///   + `ARM\x64` + `FGIMAGE1` header matches `stamp`.
 ///
 /// Refuses (`Err(())`) on temporary `fastboot boot` RAM trials (neither slot
-/// matches) or ambiguous dual-active GPT state (both active).
+/// matches), ambiguous dual-active GPT state (both active), or when the active
+/// slot still waits for its first start (`waits`).
 pub fn detect_running_slot_luns(
     luns: &mut impl LunMedia,
     stamp: &[u8; 40],
@@ -877,11 +891,15 @@ pub fn detect_running_slot_luns(
     if info_a.active && info_b.active {
         return Err(());
     }
-    match (match_a, match_b) {
-        (true, false) => Ok(AbSlotInfo { running: info_a, target: info_b }),
-        (false, true) => Ok(AbSlotInfo { running: info_b, target: info_a }),
-        _ => Err(()),
+    let (running, target) = match (match_a, match_b) {
+        (true, false) => (info_a, info_b),
+        (false, true) => (info_b, info_a),
+        _ => return Err(()),
+    };
+    if waits(luns, running.slot, SlotAttr(running.attr), stamp) {
+        return Err(());
     }
+    Ok(AbSlotInfo { running, target })
 }
 
 struct TwoLuns<'a, M1: Media, M2: Media> {
@@ -1433,7 +1451,8 @@ pub fn mark(d: &mut (impl Media + ?Sized), capacity: u32, stamp: &[u8; 40]) -> R
 
 /// The slot that runs (its image is the loader's `stamp`) and whether this
 /// start is a try. The other slot's record is read only where it decides
-/// that, and then a record that cannot be read is an error, not a "no".
+/// that, and then a record that cannot be read is an error, not a "no". An
+/// active slot that only waits for the restart is not the one that runs.
 fn running_slot(luns: &mut impl LunMedia, stamp: &[u8; 40]) -> Result<(BootSlot, bool), ()> {
     for slot in [BootSlot::B, BootSlot::A] {
         let found = luns.with_lun(slot.boot_lun(), |d, cap| {
@@ -1441,6 +1460,9 @@ fn running_slot(luns: &mut impl LunMedia, stamp: &[u8; 40]) -> Result<(BootSlot,
             Ok((loc.slot, SlotAttr(loc.authoritative_attr())))
         });
         let Ok((running, attr)) = found else { continue };
+        if waits(luns, running, attr, stamp) {
+            return Err(());
+        }
         if attr.successful() || attr.tries() > TRY_TRIES {
             return Ok((running, false));
         }
