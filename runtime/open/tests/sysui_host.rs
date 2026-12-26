@@ -407,16 +407,71 @@ fn consent_rules() {
     assert_eq!(c.request(7, "notes", Cap::MIC, true, false), Decision::Prompt, "still asking");
     assert_eq!(c.request(8, "other", Cap::CAMERA, true, false), Decision::Deny, "one prompt at a time");
     assert_eq!(c.request(7, "notes", Cap::CAMERA, true, false), Decision::Deny);
-    c.answer(false);
-    assert!(c.prompt.is_none());
+    assert_eq!(c.answered(7, true), None, "Display has not been asked");
+    assert_eq!(c.request(7, "notes", Cap::MIC, true, false), Decision::Prompt);
+    shown(&mut c);
+    assert_eq!(c.answered(7, false), Some(("notes".into(), Cap::MIC)));
+    assert!(!c.busy());
     assert_eq!(c.request(7, "notes", Cap::MIC, true, false), Decision::Deny, "a denied app cannot nag");
     assert_eq!(c.decided("notes", Cap::MIC), Some(false));
     assert_eq!(c.request(9, "music", Cap::MIC, true, false), Decision::Prompt);
     assert!(!c.cancel(7) && c.cancel(9));
     assert_eq!(c.decided("music", Cap::MIC), None, "a cancelled prompt keeps no answer");
     c.request(9, "music", Cap::MIC, true, false);
-    c.answer(true);
+    shown(&mut c);
+    assert_eq!(c.answered(9, true), Some(("music".into(), Cap::MIC)));
     assert_eq!(c.request(10, "music", Cap::MIC, false, false), Decision::Allow, "kept for the boot");
+}
+
+/// Display is told of the question that is up, and shows it.
+fn shown(c: &mut Consent) {
+    let (None, Some(_)) = c.tell() else { panic!("nothing new to show") };
+    c.raised(true);
+    assert_eq!(c.tell(), (None, None), "told once");
+}
+
+/// What an answer is taken for (tests/tla/Consent.tla goes through every order of these).
+#[test]
+fn an_answer_is_for_the_question_that_was_shown() {
+    let mic = (7, Cap::MIC.0);
+    let mut c = Consent::default();
+    // Refused by Display, taken down by it, or for another app: no answer.
+    c.request(7, "notes", Cap::MIC, true, false);
+    assert_eq!(c.tell(), (None, Some(mic)));
+    c.raised(false);
+    assert!(!c.busy() && c.answered(7, true).is_none());
+    c.request(7, "notes", Cap::MIC, true, false);
+    shown(&mut c);
+    c.gone(8);
+    assert!(c.busy());
+    c.gone(7);
+    assert!(!c.busy() && c.answered(7, true).is_none());
+    c.request(7, "notes", Cap::MIC, true, false);
+    shown(&mut c);
+    assert_eq!(c.answered(8, true), None);
+    // The app asks for another thing meanwhile: the old answer is not for that.
+    c.cancel(7);
+    c.request(7, "notes", Cap::CAMERA, true, false);
+    assert_eq!(c.answered(7, true), None);
+    assert_eq!(c.tell(), (None, Some((7, Cap::CAMERA.0))));
+    c.raised(true);
+    // Another program under the name: even the same question is a new one.
+    c.forget("notes");
+    c.request(7, "notes", Cap::CAMERA, true, false);
+    assert_eq!(c.tell(), (Some(7), Some((7, Cap::CAMERA.0))), "the old one goes first");
+    c.raised(true);
+    assert_eq!(c.answered(7, true), Some(("notes".into(), Cap::CAMERA)));
+    assert_eq!(c.decided("notes", Cap::MIC), None);
+}
+
+/// No SYNC's events are lost to the next one's.
+#[test]
+fn every_event_is_heard_once() {
+    let mut h = Heard::default();
+    h.sync(4 | 32, 7);
+    h.sync(1, 0);
+    assert_eq!(h.take(), (4 | 32 | 1, 7));
+    assert_eq!(h.take(), (0, 0));
 }
 
 #[test]
@@ -438,7 +493,8 @@ fn overlay_routes_touches() {
     // Only the answer comes back, for the pid that asked.
     let (pid, allow) = ui.answer.take().unwrap();
     assert_eq!((pid, allow), (3, false));
-    c.answer(allow);
+    shown(&mut c);
+    assert!(c.answered(pid, allow).is_some());
     assert_eq!(c.decided("probe", Cap::MIC), Some(false));
     // The lock outranks a prompt, and none is raised over it.
     ui.pass.boot(Some(Info { state: State::Locked, pin_set: true, iterations: N, ..Info::default() }), 0);

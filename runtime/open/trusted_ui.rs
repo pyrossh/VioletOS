@@ -72,8 +72,8 @@ struct State {
     /// Shield's owner all its programs share). A browser's renderer, which
     /// is never the process on screen, asks for the app's capabilities too.
     front_owner: String,
-    /// The prompt Display was asked to show (pid, capability bit).
-    asked: Option<(u32, u32)>,
+    /// What its SYNCs brought, until `ui_heard`.
+    heard: sysui::Heard,
     /// Active ephemeral app-scoped screen share: (pid, owner, one_shot).
     /// Display holds the authoritative grant; this mirrors owner/mode for local checks.
     screen_share: Option<(u32, String, bool)>,
@@ -150,7 +150,7 @@ fn st() -> &'static mut State {
             shown: Mode::App,
             front: 0,
             front_owner: String::new(),
-            asked: None,
+            heard: sysui::Heard::default(),
             screen_share: None,
             screen_prompt: None,
             release_prompt: None,
@@ -193,16 +193,16 @@ fn st() -> &'static mut State {
 pub(super) fn call(m: Message) -> Message {
     let r = m.call(sys::SLOT_DISPLAY);
     st().word = r.value;
-    // Every SYNC consumes Display events, including the immediate screen-off call.
+    // Every SYNC takes Display's events, also the one that says the screen goes off.
+    if m.key == SCREEN_SYNC && r.op == OK {
+        st().heard.sync(r.arg, u32::from_le_bytes([r.data[0], r.data[1], r.data[2], r.data[3]]));
+    }
     if m.key == SCREEN_SYNC && r.op == OK && r.arg & EV_PROMPT_GONE != 0 {
         let gone = u32::from_le_bytes(r.data[16..20].try_into().unwrap());
         if gone != 0 {
             // A withdrawn question has no answer to save in /data/.grants.
             let s = st();
-            if s.asked.is_some_and(|(pid, _)| pid == gone) {
-                s.asked = None;
-                s.consent.cancel(gone);
-            }
+            s.consent.gone(gone);
             if s.screen_prompt.as_ref().is_some_and(|(pid, _, _)| *pid == gone) {
                 s.screen_prompt = None;
             }
@@ -663,6 +663,8 @@ impl Runtime {
     /// says, a slice of a running passcode check (Display's, done in its
     /// SYNC), and overlays coming and going.
     pub fn ui_tick(&mut self, now: u64) {
+        // (what the SYNC of a screen going off brought, before anything new is asked)
+        self.ui_heard(now);
         let front = if self.focused { self.foreground.and_then(|f| self.apps[f].as_ref()).map_or(0, |a| a.pid) } else { 0 };
         st().front = front;
         cable_touched(now);
@@ -801,10 +803,8 @@ impl Runtime {
             m.tail[5] = v_out;
             m.tail[6] = v_in;
             m.tail[7] = drop;
-            let r = call(m);
-            if r.op == OK {
-                self.ui_events(r.arg, u32::from_le_bytes([r.data[0], r.data[1], r.data[2], r.data[3]]), now);
-            }
+            call(m);
+            self.ui_heard(now);
         }
         let (mode, was) = (Mode::from(st().word & SCREEN_MODE), st().shown);
         if mode != was {
@@ -815,11 +815,8 @@ impl Runtime {
 
     /// The prompt Display shows is the one Consent has up (or none).
     fn ui_prompt(&mut self) {
-        let want = st().consent.prompt.as_ref().map(|p| (p.pid, p.cap.display_word()));
-        if want == st().asked {
-            return;
-        }
-        if let Some((pid, _)) = st().asked.take() {
+        let (goes, want) = st().consent.tell();
+        if let Some(pid) = goes {
             call(Message::new(EXECUTE, SCREEN_PROMPT, 0).with_arg(pid));
         }
         let Some((pid, cap)) = want else { return };
@@ -829,12 +826,8 @@ impl Runtime {
         let mut m = Message::new(EXECUTE, SCREEN_PROMPT, cap).with_arg(pid);
         put_title(&mut m, &title);
         m.tail[0] = installed as u8;
-        if call(m).op == OK {
-            st().asked = want;
-        } else {
-            // Not now (locked, the pad up): no answer is kept.
-            st().consent.cancel(pid);
-        }
+        let shown = call(m).op == OK;
+        st().consent.raised(shown);
     }
 
     /// What Studio's prompt says of app `i` besides its title, told Display just before it
@@ -854,6 +847,14 @@ impl Runtime {
             let mut m = Message::new(EXECUTE, SCREEN_PROMPT_WHY, k as u32 + 1).with_arg(pid);
             m.data[..piece.len()].copy_from_slice(piece);
             call(m);
+        }
+    }
+
+    /// What Display's SYNCs brought since the last time.
+    fn ui_heard(&mut self, now: u64) {
+        let (events, answered) = st().heard.take();
+        if events != 0 {
+            self.ui_events(events, answered, now);
         }
     }
 
@@ -920,12 +921,8 @@ impl Runtime {
                 note("screen share denied");
             }
         } else if events & EV_ANSWER != 0 {
-            let s = st();
-            let asked = s.consent.prompt.as_ref().filter(|p| p.pid == answered).map(|p| (String::from(p.owner.as_str()), p.cap));
-            s.asked = None;
-            if let Some((owner, cap)) = asked {
-                let allow = events & EV_ALLOW != 0;
-                s.consent.answer(allow);
+            let allow = events & EV_ALLOW != 0;
+            if let Some((owner, cap)) = st().consent.answered(answered, allow) {
                 // The user answered: policy.rs keeps it across restarts.
                 if let Some(&(c, _)) = super::policy::CAPS.iter().find(|(c, _)| c.bit() as u32 == cap.0) {
                     self.record_consent(&owner, c, allow);
@@ -1206,7 +1203,7 @@ impl Runtime {
                 None => Err("credential migration pending"),
             };
         }
-        if st().release_prompt.is_some() || st().consent.prompt.is_some() || st().asked.is_some()
+        if st().release_prompt.is_some() || st().consent.busy()
             || st().screen_prompt.is_some() || st().enroll_prompt.is_some() {
             return Err("credential migration busy");
         }
@@ -1250,8 +1247,7 @@ impl Runtime {
         if locked() || covers() || st().asleep || !opened() {
             return Err("locked or busy");
         }
-        if st().consent.prompt.is_some()
-            || st().asked.is_some()
+        if st().consent.busy()
             || st().screen_prompt.is_some()
             || st().enroll_prompt.is_some()
         {
@@ -1281,7 +1277,7 @@ impl Runtime {
         if let Some((ppid, _, _)) = st().screen_prompt {
             return if ppid == pid { "pending" } else { "busy" };
         }
-        if st().consent.prompt.is_some() || st().asked.is_some() {
+        if st().consent.busy() {
             return "busy";
         }
         let (title, installed) = self.app_title(fg);

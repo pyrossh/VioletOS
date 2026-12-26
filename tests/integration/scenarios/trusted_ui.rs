@@ -254,6 +254,41 @@ fn a_passcode_locks_the_next_boot_with_a_back_off() {
     assert_eq!(w.logged("trusted ui: passcode not checked: waiting"), 1);
 }
 
+/// The power key while the passcode typed after a restart is still being checked: the check ends
+/// with the screen off, and the SYNC that says so to Display is the one that hears of it.
+#[test]
+fn data_opens_even_if_the_screen_goes_off_during_the_check() {
+    use crate::open::trusted_ui;
+    let mut w = phone();
+    w.install("recorder", "caps: mic\n");
+    set_passcode(&mut w, "2580");
+    let app = w.open_app("recorder");
+    w.app(app).write_file("/data/recorder.note", b"kept").unwrap();
+    let mut w = w.reboot();
+    assert!(w.locked());
+    for key in [1, 4, 7, 10] {
+        w.key(key);
+    }
+    // OK is pressed; the finger lifts, and the check begins, just before the power key.
+    let [x, y, width, height] = crate::open::sysui::pad_rect(11);
+    w.advance_ms(800);
+    w.finger((x + width / 2) as i32, (y + height / 2) as i32, true);
+    w.advance_ms(150);
+    crate::display::with(|_, b| b.finger = None);
+    w.rt.display_touch();
+    trusted_ui::screen_off();
+    w.settle();
+    trusted_ui::screen_on();
+    w.settle();
+    if w.locked() {
+        w.enter("2580");
+    }
+    assert!(!w.locked());
+    assert_eq!(w.logged("trusted ui: volume open"), 1, "{}", w.log());
+    let app = w.open_app("recorder");
+    assert_eq!(w.app(app).read_file("/data/recorder.note").as_deref(), Ok(&b"kept"[..]));
+}
+
 #[test]
 fn the_phone_locks_itself_when_left_alone() {
     let mut w = phone();

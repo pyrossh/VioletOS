@@ -73,15 +73,27 @@ pub enum Decision {
 
 // ---- secure prompts ----
 
+#[derive(Clone)]
 pub struct Ask {
     pub pid: u32,
     pub owner: String,
     pub cap: Cap,
 }
+impl Ask {
+    /// The question as Display is told it: the pid and the word.
+    fn told(&self) -> (u32, u32) {
+        (self.pid, self.cap.display_word())
+    }
+}
 
-#[derive(Default)]
+/// The question of the app on screen that is up, and the answers. Display shows it and hears the
+/// person, so what it was told last is kept too (`asked`), and an answer is taken for that
+/// question alone. tests/tla/Consent.tla has the whole exchange, whatever comes in between.
+#[derive(Clone, Default)]
 pub struct Consent {
     pub prompt: Option<Ask>,
+    /// The question Display was told to show, by pid and word: nothing has come of it yet.
+    asked: Option<(u32, u32)>,
     /// Answers this boot: (owner, cap bit, allowed), oldest first.
     answers: Vec<(String, u32, bool)>,
 }
@@ -110,13 +122,44 @@ impl Consent {
             }
         }
     }
-    pub fn answer(&mut self, allow: bool) {
-        if let Some(p) = self.prompt.take() {
-            if self.answers.len() >= 32 {
-                self.answers.remove(0);
-            }
-            self.answers.push((p.owner, p.cap.0, allow));
+    /// A question is up, here or still in Display.
+    pub fn busy(&self) -> bool {
+        self.prompt.is_some() || self.asked.is_some()
+    }
+    /// What Display has to be told, for it to show the question that is up here, or none: whose
+    /// question goes, then the one to raise (pid and word; `raised` hears what came of that).
+    pub fn tell(&mut self) -> (Option<u32>, Option<(u32, u32)>) {
+        let want = self.prompt.as_ref().map(Ask::told);
+        if want == self.asked {
+            return (None, None);
         }
+        (self.asked.take().map(|a| a.0), want)
+    }
+    /// Display shows the question that is up here, or cannot now (locked, the pad up): then it is
+    /// dropped, and no answer kept.
+    pub fn raised(&mut self, shown: bool) {
+        self.asked = self.prompt.as_ref().filter(|_| shown).map(Ask::told);
+        if !shown {
+            self.prompt = None;
+        }
+    }
+    /// Display took down the question of `pid` without an answer: the phone locked.
+    pub fn gone(&mut self, pid: u32) {
+        if self.asked.is_some_and(|a| a.0 == pid) {
+            self.asked = None;
+            self.cancel(pid);
+        }
+    }
+    /// The person answered the question of `pid`: whose it was and for what, to be kept. Nothing
+    /// if that is not what Display was asked last for an app, or it is no longer up here.
+    pub fn answered(&mut self, pid: u32, allow: bool) -> Option<(String, Cap)> {
+        let asked = self.asked.take();
+        let p = self.prompt.take_if(|p| p.pid == pid && asked == Some(p.told()))?;
+        if self.answers.len() >= 32 {
+            self.answers.remove(0);
+        }
+        self.answers.push((p.owner.clone(), p.cap.0, allow));
+        Some((p.owner, p.cap))
     }
     /// A program was installed or removed under `owner`: this boot's answers
     /// for that name (and a prompt up for it) no longer hold.
@@ -124,15 +167,37 @@ impl Consent {
         self.answers.retain(|a| a.0 != owner);
         if self.prompt.as_ref().is_some_and(|p| p.owner == owner) {
             self.prompt = None;
+            // (Display's goes even if the same is asked again before it is told)
+            if let Some(a) = &mut self.asked {
+                a.1 = 0;
+            }
         }
     }
     /// The asking app went away or left the front: no answer is kept.
     pub fn cancel(&mut self, pid: u32) -> bool {
-        let gone = self.prompt.as_ref().is_some_and(|p| p.pid == pid);
-        if gone {
-            self.prompt = None;
+        self.prompt.take_if(|p| p.pid == pid).is_some()
+    }
+}
+
+/// What Display's SYNCs brought that `ui_events` (trusted_ui.rs) has yet to act on. Every SYNC
+/// takes Display's events with it, also the one that only says the screen goes off: the passcode
+/// may have opened the volume just then.
+#[derive(Clone, Default)]
+pub struct Heard {
+    events: u32,
+    answered: u32,
+}
+impl Heard {
+    /// A SYNC's answer: the events (protocol.rs EV_*), and whose question was answered (0: none).
+    pub fn sync(&mut self, events: u32, answered: u32) {
+        self.events |= events;
+        if answered != 0 {
+            self.answered = answered;
         }
-        gone
+    }
+    pub fn take(&mut self) -> (u32, u32) {
+        let h = core::mem::take(self);
+        (h.events, h.answered)
     }
 }
 

@@ -30,7 +30,7 @@ pub struct State {
     pub shown: Mode,
     /// The pid of the app on screen (0: none).
     pub front: u32,
-    pub asked: Option<(u32, u32)>,
+    pub heard: sysui::Heard,
     pub screen_share: Option<(u32, String, bool)>,
     pub screen_prompt: Option<(u32, String, bool)>,
     pub screen_denied: Option<u32>,
@@ -50,7 +50,7 @@ pub struct State {
 }
 thread_local!(static STATE: RefCell<State> = RefCell::new(fresh()));
 fn fresh() -> State {
-    State { consent: sysui::Consent::default(), notes: sysui::Notes::default(), word: 0, shown: Mode::App, front: 0, asked: None, screen_share: None, screen_prompt: None, screen_denied: None, usb: false, asleep: false, pending: None, answers: 0, system: sysui::SystemAsk::default(), usb_asking: false, cable: sysui::CableTouches::default(), cable_sent: 0 }
+    State { consent: sysui::Consent::default(), notes: sysui::Notes::default(), word: 0, shown: Mode::App, front: 0, heard: sysui::Heard::default(), screen_share: None, screen_prompt: None, screen_denied: None, usb: false, asleep: false, pending: None, answers: 0, system: sysui::SystemAsk::default(), usb_asking: false, cable: sysui::CableTouches::default(), cable_sent: 0 }
 }
 pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
@@ -64,14 +64,14 @@ pub fn reset() {
 pub fn call(m: Message) -> Message {
     let r = m.call(SLOT_DISPLAY);
     with(|s| s.word = r.value);
+    if m.key == SCREEN_SYNC && r.op == OK {
+        with(|s| s.heard.sync(r.arg, u32::from_le_bytes([r.data[0], r.data[1], r.data[2], r.data[3]])));
+    }
     if m.key == SCREEN_SYNC && r.op == OK && r.arg & EV_PROMPT_GONE != 0 {
         let gone = u32::from_le_bytes(r.data[16..20].try_into().unwrap());
         if gone != 0 {
             with(|s| {
-                if s.asked.is_some_and(|(pid, _)| pid == gone) {
-                    s.asked = None;
-                    s.consent.cancel(gone);
-                }
+                s.consent.gone(gone);
                 if s.screen_prompt.as_ref().is_some_and(|(pid, _, _)| *pid == gone) {
                     s.screen_prompt = None;
                 }
@@ -327,7 +327,7 @@ impl Runtime {
         if let Some(ppid) = with(|s| s.screen_prompt.as_ref().map(|(p, _, _)| *p)) {
             return if ppid == pid { "pending" } else { "busy" };
         }
-        if with(|s| s.consent.prompt.is_some() || s.asked.is_some()) {
+        if with(|s| s.consent.busy()) {
             return "busy";
         }
         let (title, installed) = self.app_title(fg);
@@ -465,8 +465,17 @@ impl Runtime {
         }
     }
 
+    /// trusted_ui.rs `ui_heard`.
+    fn ui_heard(&mut self) {
+        let (events, answered) = with(|s| s.heard.take());
+        if events != 0 {
+            self.ui_events(events, answered);
+        }
+    }
+
     /// trusted_ui.rs `ui_tick`, `ui_prompt`, `ui_events` and `ui_switch`.
     pub fn ui_tick(&mut self) {
+        self.ui_heard();
         let front = if self.focused { self.foreground.and_then(|i| self.apps[i].as_ref()).map_or(0, |a| a.pid) } else { 0 };
         with(|s| {
             s.front = front;
@@ -483,24 +492,19 @@ impl Runtime {
             let _ = self.fs.unlink("/tmp/.agent-screen", false);
         }
         // ui_prompt
-        let (want, asked) = with(|s| (s.consent.prompt.as_ref().map(|p| (p.pid, p.cap.display_word())), s.asked));
-        if want != asked {
-            if let Some((pid, _)) = with(|s| s.asked.take()) {
-                call(Message::new(EXECUTE, SCREEN_PROMPT, 0).with_arg(pid));
-            }
-            if let Some((pid, cap)) = want {
-                let i = self.index_of(pid);
-                let (title, installed) = i.map_or((String::new(), true), |i| self.app_title(i));
-                self.prompt_words(i, pid);
-                let mut m = Message::new(EXECUTE, SCREEN_PROMPT, cap).with_arg(pid);
-                put_title(&mut m, &title);
-                m.tail[0] = installed as u8;
-                if call(m).op == OK {
-                    with(|s| s.asked = want);
-                } else {
-                    with(|s| s.consent.cancel(pid));
-                }
-            }
+        let (goes, want) = with(|s| s.consent.tell());
+        if let Some(pid) = goes {
+            call(Message::new(EXECUTE, SCREEN_PROMPT, 0).with_arg(pid));
+        }
+        if let Some((pid, cap)) = want {
+            let i = self.index_of(pid);
+            let (title, installed) = i.map_or((String::new(), true), |i| self.app_title(i));
+            self.prompt_words(i, pid);
+            let mut m = Message::new(EXECUTE, SCREEN_PROMPT, cap).with_arg(pid);
+            put_title(&mut m, &title);
+            m.tail[0] = installed as u8;
+            let shown = call(m).op == OK;
+            with(|s| s.consent.raised(shown));
         }
         let app = self.foreground.filter(|&f| self.apps[f].is_some());
         let mut flags = (self.focused as u32) * SYNC_FOCUSED | with(|s| s.asleep as u32) * SYNC_ASLEEP;
@@ -513,10 +517,8 @@ impl Runtime {
         put_title(&mut m, &title);
         // The app in front, which a pairing prompt is shown over (Display's rule).
         m.tail[..4].copy_from_slice(&front.to_le_bytes());
-        let r = call(m);
-        if r.op == OK {
-            self.ui_events(r.arg, u32::from_le_bytes([r.data[0], r.data[1], r.data[2], r.data[3]]));
-        }
+        call(m);
+        self.ui_heard();
         let (to, from) = (mode(), with(|s| s.shown));
         if to != from {
             with(|s| s.shown = to);
@@ -587,13 +589,8 @@ impl Runtime {
                 crate::log!("trusted ui: screen share denied");
             }
         } else if events & EV_ANSWER != 0 {
-            let asked = with(|s| {
-                s.asked = None;
-                s.consent.prompt.as_ref().filter(|p| p.pid == answered).map(|p| (p.owner.clone(), p.cap))
-            });
-            if let Some((owner, cap)) = asked {
-                let allow = events & EV_ALLOW != 0;
-                with(|s| s.consent.answer(allow));
+            let allow = events & EV_ALLOW != 0;
+            if let Some((owner, cap)) = with(|s| s.consent.answered(answered, allow)) {
                 if let Some(&(c, _)) = super::policy::CAPS.iter().find(|(c, _)| c.bit() as u32 == cap.0) {
                     self.record_consent(&owner, c, allow);
                 }
