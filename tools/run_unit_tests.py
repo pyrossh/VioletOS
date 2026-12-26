@@ -853,6 +853,11 @@ class CompileCAS:
             "srcs": sorted(src_entries),
             "env": sw_env,
         }
+        # `#filePath` and `#file` compile this folder into the program: another
+        # clone's, or one of this clone before it moved, would look for its
+        # files there.
+        if any(b"#file" in Path(s).read_bytes() for s in srcs):
+            primary["repo"] = str(REPO)
         key = hashlib.sha256(json.dumps(primary, sort_keys=True).encode()).hexdigest()
         manifest_path = self.manifests / f"swift-{key}.json"
         hit = self._deliver_hit(manifest_path, os.environ, dest, 0o755)

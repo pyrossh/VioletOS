@@ -68,6 +68,10 @@ def calls(has, threads=2):
     return {"Has": names(has), "Threads": threads}
 
 
+def window(has, most=3):
+    return {"Has": names(has), "Most": most}
+
+
 def phone(taken="", cellular=False, fingers=False):
     return {"Taken": names(taken), "Cellular": str(cellular).upper(), "Fingers": str(fingers).upper()}
 
@@ -76,7 +80,7 @@ WIRED = wiring.wiring()
 PARTS = WIRED[0]
 # Whoever has one of the first has everything; who has all of the second has nothing.
 KEEPERS = "DISPLAY GPU STORAGE TOUCH"
-IDLE = "FINGERPRINT LAUNCHER PACKAGES POWER WATCH WIFI WORKER_DISPLAY WORKER_PACKAGES WORKER_POWER WORKER_TOUCH"
+IDLE = "FINGERPRINT LAUNCHER PACKAGES POWER WATCH WIFI WORKER_DISPLAY WORKER_PACKAGES WORKER_POWER WORKER_STORAGE WORKER_TOUCH"
 
 PLAY, PURE = True, False
 # (model, constants): every promise, or those named after them, holds in every state.
@@ -100,6 +104,8 @@ HOLDS = [
     ("Calls", calls("failures")),
     ("Calls", calls("pages")),
     ("Calls", calls("own")),
+    ("Window", window("")),
+    ("Window", window("lies faults")),
     ("Phone", phone()),
     ("Phone", phone(IDLE)),
     # All but four of the phone's parts at once, and every app.
@@ -131,6 +137,7 @@ MORE = [
     ("Calls", calls("own pages")),
     ("Calls", calls("pages failures")),
     ("Calls", calls("pages failures", 3)),
+    ("Window", window("lies faults", 6)),
 ]
 # (model, constants, what takes the place of what, the promise that must break)
 BROKEN = [
@@ -196,8 +203,20 @@ BROKEN = [
     ("Calls", calls("failures"), "Done", "OthersUnharmed"),
     ("Calls", calls("own"), "Forged", "NothingIsLost"),
     ("Calls", calls("pages"), "Fits", "RightAnswer"),
+    ("Window", window("lies"), "Takes", "OnlyAsked"),
+    ("Window", window("lies"), "Asking", "OnlyAsked"),
+    ("Window", window("lies"), "Marks", "NotTwice"),
+    ("Window", window("lies"), "TakesBack", "FailedIsFailed"),
+    ("Window", window("lies"), "GoesBy", "OwnAnswer"),
+    ("Window", window("lies"), "Serving", "OwnAnswer"),
+    ("Window", window("lies faults"), "Again", "OneAtATime"),
+    ("Window", window("lies"), "HandOver", "SeesTheLatest"),
+    ("Window", window("lies"), "Look", "SeesTheLatest"),
+    ("Window", window("lies"), "Take", "SeesTheLatest"),
+    ("Window", window(""), "Hears", "Served"),
     ("Phone", phone(), "PadStaysInside", "PasscodeStays"),
     ("Phone", phone("RUNTIME"), "FingerOnItsScreen", "PasscodeStays"),
+    ("Phone", phone("RUNTIME"), "RuntimeOnlyRings", "FilesApart"),
     ("Phone", phone(), "TriesRunOut", "LockHolds"),
     ("Phone", phone(), "DataNeedPasscode", "OffMeansOff"),
     ("Phone", phone(), "PowersAreAsked", "NobodyListens"),
@@ -231,6 +250,7 @@ TABLES = [
     ("Calls", calls("failures"), "calls"),
     ("Calls", calls("own"), "calls"),
     ("Calls", calls("own pages failures", 1), "calls"),
+    ("Window", window("lies faults"), "window"),
 ]
 MORE_TABLES = [
     ("Calls", calls("own failures"), "calls"),
@@ -245,6 +265,7 @@ WRONG = [
     ("Consent", consent("notes_mic"), "Counts", "consent"),
     ("Memory", memory("mem"), "Last", "memory"),
     ("Calls", calls("failures"), "Closes_onlyTheCaller", "calls"),
+    ("Window", window("lies"), "Take", "window"),
 ]
 # What conform/supervisor.c takes out of the supervisor, as it is.
 SUPERVISOR = {
@@ -383,6 +404,12 @@ def harness():
     calls = "".join("\n".join([before, *(item((ROOT / file).read_text(), start) for start in starts)]) for before, file, *starts in CALLS) + "    }\n}\n"
     runtime = kept("runtime", calls).with_suffix(".rs")
     runtime.write_text(calls)
+    # Without its header, which cannot stand inside a module, and with the atomics of conform/window.rs.
+    header, atomics, rest = (ROOT / "services/storage/turn.rs").read_text().partition("use core::sync::atomic::{AtomicU32, Ordering::*};\n")
+    turn = kept("turn", rest).with_suffix(".rs")
+    turn.write_text("use core::sync::atomic::Ordering::*;\n" + rest)
+    if not atomics or re.search(r"^(?!//!)", header.rstrip("\n"), re.M) or "sync" in rest:
+        raise AssertionError("turn.rs begins in a way that conform/window.rs does not know")
     source = (ROOT / "system/supervisor/supervisor.c").read_text()
     parts = {name: "".join(item(source, start) for start in items) for name, items in SUPERVISOR.items()}
     glue = HERE / "conform/supervisor.c"
@@ -399,7 +426,7 @@ def harness():
     out = OUT / "conform"
     subprocess.run([sys.executable, ROOT / "tools/run_unit_tests.py", "--cas-rustc", out, "--", "--edition=2021", "-O", "--crate-name", "conform",
                     "-C", f"link-arg={stem.with_suffix('.o')}", HERE / "conform/main.rs"], check=True, cwd=ROOT,
-                   env={**os.environ, "HOST_RUSTC": str(rustc), "VIOLET_PACKAGE_KEYS_RS": str(HERE / "conform/keys.rs"), "VIOLET_CALLS_RS": str(runtime)})
+                   env={**os.environ, "HOST_RUSTC": str(rustc), "VIOLET_PACKAGE_KEYS_RS": str(HERE / "conform/keys.rs"), "VIOLET_CALLS_RS": str(runtime), "VIOLET_TURN_RS": str(turn)})
     return out
 
 

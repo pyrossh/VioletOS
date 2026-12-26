@@ -3355,7 +3355,9 @@ class FogonaExtractor:
                     if wake is not None and badged is not None:
                         self._run_timekeeper_open(wake, badged)
                     continue
-                ctx = "storage_files_window" if isinstance(st, IfStmt) and "STORAGE" in st.cond else ""
+                ctx = ""
+                if isinstance(st, IfStmt) and "STORAGE" in st.cond:
+                    ctx = "storage_files_turn" if "STORAGE_TURN" in str(st.then_branch) else "storage_files_window"
                 self._exec_stmt(st, li, lc, lt, lr, lrow, context_tag=ctx)
         finally:
             self.current_file = prev_file

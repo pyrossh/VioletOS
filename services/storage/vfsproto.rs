@@ -1,5 +1,6 @@
-//! The /data protocol between the Open Runtime and Storage's filesystem
-//! server (vfs.rs). A request travels as an `APPSTORE` message whose `value`
+//! The /data protocol between the file bridge and Storage's filesystem
+//! server (vfs.rs). A request is an `APPSTORE` operation (turn.rs; Display's
+//! and Fingerprint's, on their own windows, come as a message) whose `value`
 //! has the `VFS` bit and whose `arg` is the request's length; the request
 //! and the reply themselves are in the 64 KiB window the two share:
 //!
@@ -112,10 +113,9 @@ pub const KEY_ALNUM: u32 = 4;
 /// SHA-256 of its bytes and its hash table (32). Refused (EINVAL) for a
 /// generation not above the record's. Reply data: the tag (32).
 pub const APPS_SEAL: u32 = 22;
-/// Judge a directory copy. Data: generation, digest, then its tag (32), or
-/// nothing for one written without a tag (an earlier build's). Reply value:
-/// one of APPS_*; data: the record's generation (u32) and 1 if it has one.
-/// A tagged copy above the record's generation moves the record up to it
+/// Judge a directory copy. Data: generation, digest, then its tag (32).
+/// Reply value: one of APPS_*; data: the record's generation (u32) and 1 if
+/// it has one. A copy above the record's generation moves the record up to it
 /// (its write was cut before this was asked, or this asks it now).
 pub const APPS_CHECK: u32 = 23;
 pub const APPS_DATA: usize = 36;
@@ -123,13 +123,9 @@ pub const APPS_DATA: usize = 36;
 pub const APPS_OK: u64 = 0;
 /// Older than the record: put back from an older state.
 pub const APPS_STALE: u64 = 1;
-/// The tag does not verify, or names a generation the record cannot have.
+/// Storage did not make the tag for this. (3 and 4 were for a directory with
+/// no tag, which nobody has judged: such a one is not taken any more.)
 pub const APPS_BAD: u64 = 2;
-/// Untagged and newer than the record: an earlier build wrote it since.
-pub const APPS_NEWER: u64 = 3;
-/// Untagged, and the record has no generation yet: the first boot of this
-/// build over an app store an earlier one made.
-pub const APPS_FIRST: u64 = 4;
 
 /// What the disk driver read of the card at start (emmc.rs `card_info`:
 /// EXT_CSD's RPMB and boot partition fields; zeros off the handset), then

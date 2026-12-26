@@ -171,20 +171,17 @@ impl appstore::Medium for HostMedium {
         if self.sealed_gen.is_some_and(|g| generation <= g) { return None; }
         Some(Self::tag_for(generation, digest))
     }
-    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: Option<&[u8; 32]>) -> Option<(u64, u32, bool)> {
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)> {
         if self.refuse_check { return None; }
-        let verdict = match tag {
-            Some(tag) if tag != &Self::tag_for(generation, digest) => appstore::CHECK_BAD,
-            _ if self.sealed_gen.is_some_and(|g| generation < g) => appstore::CHECK_STALE,
-            Some(tag) => {
-                self.sealed_gen = Some(generation);
-                self.sealed_digest = *digest;
-                self.sealed_tag = *tag;
-                appstore::CHECK_OK
-            },
-            None if self.sealed_gen.is_none() => appstore::CHECK_FIRST,
-            None if self.sealed_gen.is_some_and(|g| generation < g) => appstore::CHECK_STALE,
-            None => appstore::CHECK_NEWER,
+        let verdict = if *tag != Self::tag_for(generation, digest) {
+            appstore::CHECK_BAD
+        } else if self.sealed_gen.is_some_and(|g| generation < g) {
+            appstore::CHECK_STALE
+        } else {
+            self.sealed_gen = Some(generation);
+            self.sealed_digest = *digest;
+            self.sealed_tag = *tag;
+            appstore::CHECK_OK
         };
         Some((verdict, self.sealed_gen.unwrap_or(0), self.sealed_gen.is_some()))
     }

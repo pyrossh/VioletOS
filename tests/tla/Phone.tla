@@ -84,6 +84,11 @@ ServicesAreJudged == TRUE
 \* Vault: UsbStaysOff
 \* tests/integration/scenarios/usb_access.rs only_finding_checking_and_restarting_the_phone_are_open
 CableIsOff == TRUE
+\* Storage does for the file bridge what the bridge asked for, and the bridge gets its answer to that,
+\* whatever Runtime makes of it, which calls Storage for the bridge.
+\* Window: OnlyAsked NotTwice FailedIsFailed OwnAnswer OneAtATime SeesTheLatest
+\* tests/integration/scenarios/filebridge.rs a_runtime_that_lies_can_only_make_requests_fail
+RuntimeOnlyRings == TRUE
 \* Only the GPU service writes the graphics chip's commands.
 \* runtime/open/motion_draw.rs the_gpu_runs_only_the_services_own_commands_unless_on_a_bench
 ChipIsTheSystems == TRUE
@@ -95,6 +100,7 @@ ChipIsTheSystems == TRUE
 \* Consent: NobodyWaitsInVain DataComesIn
 \* Memory: NothingIsLost
 \* Calls: NobodyWaitsInVain RightAnswer NothingIsLost EveryProgramRuns
+\* Window: Served
 
 -----------------------------------------------------------------------------
 (* What passes where. A_to_B: B only reads there. A_and_B: both read and write. *)
@@ -120,9 +126,9 @@ Where == [
   disk       |-> {"STORAGE_alone"},
   rootkey    |-> {"SUPERVISOR_to_SENTINEL_and_STORAGE"},
   \* An installed app's program on its way from the flash: its bytes, which of the flash's sectors
-  \* they are read from, and Storage's word that it is whole (README.md, "Known to be open").
-  programs   |-> {"FILES_and_STORAGE", "FILES_and_OPEN_RT", "FILES_for_OPEN_RT",
-                  "RUNTIME_for_FILES", "RUNTIME_and_WORKER_STORAGE", "STORAGE_for_WORKER_STORAGE"},
+  \* they are read from, and Storage's word that it is whole.
+  programs   |-> {"FILES_and_STORAGE", "FILES_and_OPEN_RT", "FILES_for_OPEN_RT"}
+                 \cup IF RuntimeOnlyRings THEN {} ELSE {"RUNTIME_for_FILES", "RUNTIME_and_WORKER_STORAGE", "STORAGE_for_WORKER_STORAGE"},
   \* A chip that copies from and to any memory.
   memory     |-> {"GPU_alone"} \cup IF Cellular THEN {"RADIO_alone"} ELSE {},
 
@@ -149,6 +155,8 @@ Nothing == {
   \* today. What is not theirs to ask, Runtime refuses (runtime/router.rs).
   "LAUNCHER_to_DISPLAY", "WATCH_to_DISPLAY", "WIFI_to_DISPLAY", "RUNTIME_for_LAUNCHER", "RUNTIME_for_WATCH", "RUNTIME_for_WIFI",
   "RUNTIME_and_WORKER_DISPLAY", "RUNTIME_and_WORKER_TOUCH", FromWorkers,
+  \* The small files of those three, and that the file bridge has something to ask of Storage.
+  "RUNTIME_for_FILES", "RUNTIME_and_WORKER_STORAGE", "STORAGE_for_WORKER_STORAGE",
   \* A package to install: the supervisor looks at it itself.
   "RUNTIME_and_WORKER_PACKAGES", "PACKAGES_for_WORKER_PACKAGES",
   \* Battery, buttons, motor, which way is down, and off.
@@ -288,5 +296,6 @@ OwnMemoryOnly_not     == FALSE
 SystemsAreJudged_not  == FALSE
 ServicesAreJudged_not == FALSE
 CableIsOff_not        == FALSE
+RuntimeOnlyRings_not  == FALSE   \* as it was until December 2026
 ChipIsTheSystems_not  == FALSE   \* as it was on the Moto G Play until December 2026
 =============================================================================

@@ -10,9 +10,10 @@
 //! What is sent when, what happens when a save fails and what a sync
 //! reports is decided in services/storage/writeback.rs, which the host tests
 //! run against the real Storage server; this file is its link to Storage,
-//! through Runtime's Storage lane and the window. It runs in the file bridge
-//! (services/files), whose /data it is; the Open Runtime asks the bridge
-//! (datalink.rs, with these names).
+//! through the window the two share, and Runtime's Storage lane, which wakes
+//! Storage and learns no more than that (services/storage/turn.rs). It runs in
+//! the file bridge (services/files), whose /data it is; the Open Runtime asks
+//! the bridge (datalink.rs, with these names).
 use crate::log;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -23,171 +24,209 @@ use super::fs::Fs;
 #[path = "../../services/storage/writeback.rs"]
 pub mod writeback;
 use writeback::{Limiter, Saver, View, Why};
+/// Whose turn it is with the window, and what is asked (Storage has it too).
+#[path = "../../services/storage/turn.rs"]
+#[allow(dead_code)]
+mod turn;
 
 pub const DIR: &str = "/data";
-// The runtime is one thread; these are touched only from its loop.
+
+/// What is kept here from one pass of the bridge's loop to the next. Its one
+/// thread alone touches it.
+struct Here {
+    saver: Saver,
+    limit: Limiter,
+    next_want: u32,
+    way: edge::Way,
+}
+impl Here {
+    const fn new() -> Here {
+        Here { saver: Saver::new(), limit: Limiter::new(), next_want: 0, way: edge::Way::new() }
+    }
+}
 #[cfg(target_os = "none")]
-static mut SAVER: Saver = Saver::new();
-#[cfg(target_os = "none")]
-static mut LIMIT: Limiter = Limiter::new();
-#[cfg(target_os = "none")]
-static mut NEXT_WANT: u32 = 0;
-#[cfg(target_os = "none")]
+fn here() -> *mut Here {
+    static mut HERE: Here = Here::new();
+    &raw mut HERE
+}
+// On a host, one per thread (each test is a phone).
+#[cfg(not(target_os = "none"))]
+fn here() -> *mut Here {
+    std::thread_local!(static HERE: core::cell::UnsafeCell<Here> = const { core::cell::UnsafeCell::new(Here::new()) });
+    HERE.with(|h| h.get())
+}
 fn saver() -> &'static mut Saver {
-    unsafe { &mut *core::ptr::addr_of_mut!(SAVER) }
+    unsafe { &mut (*here()).saver }
 }
-#[cfg(target_os = "none")]
 fn limit() -> &'static mut Limiter {
-    unsafe { &mut *core::ptr::addr_of_mut!(LIMIT) }
+    unsafe { &mut (*here()).limit }
 }
-#[cfg(target_os = "none")]
 fn next_want() -> &'static mut u32 {
-    unsafe { &mut *core::ptr::addr_of_mut!(NEXT_WANT) }
-}
-// On a host, one of each per thread (each test is a phone).
-#[cfg(not(target_os = "none"))]
-std::thread_local!(static HERE: core::cell::UnsafeCell<(Saver, Limiter, u32)> = const { core::cell::UnsafeCell::new((Saver::new(), Limiter::new(), 0)) });
-#[cfg(not(target_os = "none"))]
-fn saver() -> &'static mut Saver {
-    HERE.with(|h| unsafe { &mut (*h.get()).0 })
-}
-#[cfg(not(target_os = "none"))]
-fn limit() -> &'static mut Limiter {
-    HERE.with(|h| unsafe { &mut (*h.get()).1 })
-}
-#[cfg(not(target_os = "none"))]
-fn next_want() -> &'static mut u32 {
-    HERE.with(|h| unsafe { &mut (*h.get()).2 })
+    unsafe { &mut (*here()).next_want }
 }
 
-// Storage itself, through Runtime's Storage lane and the window: the
-// kernel's edge, which a host test replaces (`super::host_storage`, with the
-// same names: tests/integration filebridge.rs).
-#[cfg(not(target_os = "none"))]
-pub use super::host_storage::*;
-#[cfg(target_os = "none")]
 pub use edge::*;
-#[cfg(target_os = "none")]
+/// Storage itself, through the window and Runtime's Storage lane. A host test
+/// brings the memory and what answers for Runtime (`sys`); all else is as on
+/// the phone (tests/integration filebridge).
 mod edge {
+    use super::super::sys::{pause, storage_window as window_at, SLOT_RUNTIME};
+    use super::turn::Turn;
     use super::writeback;
     use super::writeback::proto::{answer_raw, encode_raw, Req, REPLY, VFS};
     use super::writeback::{Port, Reply};
     use crate::protocol::*;
+    use alloc::vec::Vec;
 
     /// The 64 KiB window shared with Storage (also appstore.rs's and update.rs's;
     /// one at a time).
-    pub const WINDOW: *mut u8 = super::super::sys::STORAGE_WINDOW as *mut u8;
+    pub fn storage_window() -> &'static mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(window_at(), writeback::proto::WINDOW) }
+    }
+    /// The page beside it: whose turn it is with the window, and what is asked.
+    fn turn() -> &'static Turn {
+        unsafe { &*(window_at().add(writeback::proto::WINDOW) as *const Turn) }
+    }
 
-    /// The background write-back's request on its way to Storage (its
-    /// Runtime ticket: Runtime's Storage lane makes the call while this
-    /// process's loop goes on serving apps), and its answer once Storage gave
-    /// it, kept until the write-back takes it. The window is that request's
-    /// until then: every other user of it waits first (`settle`).
-    static mut TICKET: Option<u32> = None;
-    static mut LANDED: Option<Reply> = None;
+    /// The one request that is on its way to Storage, by its ticket at Runtime,
+    /// and what came of an earlier one until whoever asked takes it: any other
+    /// use of the window waits for the answer first (`settle`) and keeps it here.
+    pub struct Way {
+        /// The background write-back's request.
+        saving: Option<u32>,
+        saved: Option<Reply>,
+        /// An app's read or write of an open file, not waited for (`job_send`:
+        /// the file bridge's HSEND): its answer and data.
+        job: Option<u32>,
+        job_done: Option<(Reply, Vec<u8>)>,
+        /// Sectors of the installed apps' extent, not waited for (`app_send`: a
+        /// page-in or the bundle check, runtime/open/pagein.rs): the ticket and
+        /// how many; then their bytes, None if the read failed.
+        read: Option<(u32, u32)>,
+        read_done: Option<Option<Vec<u8>>>,
+    }
+    impl Way {
+        pub const fn new() -> Way {
+            Way { saving: None, saved: None, job: None, job_done: None, read: None, read_done: None }
+        }
+    }
+    fn way() -> &'static mut Way {
+        unsafe { &mut (*super::here()).way }
+    }
 
-    /// The answer to a request through the window, from Runtime's answer `p`.
-    fn reply_of(p: &Message, len: &mut usize) -> Reply {
-        let mut a = unsafe { answer_raw(WINDOW) };
-        match p.op {
-            // Storage says what stopped /data's filesystem (vfs.rs `fault`).
-            OK if a.status != 0 && a.len > 0 => {
-                let text = unsafe { core::slice::from_raw_parts(WINDOW.add(REPLY), a.len.min(160)) };
-                crate::log!("storage: /data error {}: {}", a.status, core::str::from_utf8(text).unwrap_or("?"));
+    /// Ask Storage for an operation of APPSTORE (storage.rs's loop) on what is
+    /// in the window, which is Storage's until the answer is heard. Runtime's
+    /// Storage lane makes the call while this process goes on serving, and
+    /// learns no more than that there is something to do (turn.rs). The ticket
+    /// to hear the answer by; Err: the answer is here already.
+    fn ask(op: u32, value: u32, arg: u32) -> Result<u32, Message> {
+        if !turn().ask([op, value, arg]) {
+            return Err(Message::error(INVALID));
+        }
+        let p = Message::new(EXECUTE, APPSTORE, 0).call(SLOT_RUNTIME);
+        if p.op == OK { Ok(p.value) } else { Err(answer()) }
+    }
+    /// Storage's answer, whatever Runtime says of it: what Storage has begun is
+    /// waited for, and what it has not begun it will not do any more.
+    fn answer() -> Message {
+        match turn().finish(pause) {
+            Some([op, value, arg]) => Message::new(op, 0, value).with_arg(arg),
+            None => Message::error(INVALID),
+        }
+    }
+    /// The answer under `ticket`: None while Runtime's lane is at it.
+    fn heard(ticket: u32) -> Option<Message> {
+        let p = Message::new(POLL, 0, ticket).call(SLOT_RUNTIME);
+        (p.op != BUSY).then(answer)
+    }
+    fn waited(ticket: u32) -> Message {
+        loop {
+            if let Some(p) = heard(ticket) {
+                return p;
             }
-            OK => *len = a.len,
+            pause();
+        }
+    }
+    /// Wait for the request that is on its way, if there is one, and keep its
+    /// answer for whoever asked: the window is free after. Everything that
+    /// writes into the window calls this first (appstore.rs, update.rs, the
+    /// requests here).
+    pub fn settle() {
+        if let Some((ticket, count)) = way().read.take() {
+            way().read_done = Some(sectors_of(&waited(ticket), count));
+        }
+        if let Some(ticket) = way().job.take() {
+            way().job_done = Some(data_of(&waited(ticket)));
+        }
+        if let Some(ticket) = way().saving.take() {
+            way().saved = Some(reply_of(&waited(ticket), &mut 0));
+        }
+        // And one whose ticket went with a fault of this process.
+        turn().finish(pause);
+    }
+
+    fn failed(status: i32) -> Reply {
+        Reply { status, epoch: 0, value: 0, more: false }
+    }
+    /// The answer to a request through the window, from Storage's words `p`.
+    fn reply_of(p: &Message, len: &mut usize) -> Reply {
+        match p.op {
+            OK => {}
             // Storage has no disk at all (a disk with no room for a data
             // volume, or whose volume is not where it was made, is ENODEV).
-            OFFLINE => a.status = writeback::ENXIO,
-            _ => a.status = super::super::syscall::EIO,
+            OFFLINE => return failed(writeback::ENXIO),
+            _ => return failed(super::super::syscall::EIO),
+        }
+        let win = storage_window();
+        let a = unsafe { answer_raw(win.as_mut_ptr()) };
+        if a.status != 0 && a.len > 0 {
+            // Storage says what stopped /data's filesystem (vfs.rs `fault`).
+            crate::log!("storage: /data error {}: {}", a.status, core::str::from_utf8(&win[REPLY..REPLY + a.len.min(160)]).unwrap_or("?"));
+        } else {
+            *len = a.len;
         }
         Reply { status: a.status, epoch: a.epoch, value: a.value, more: a.more }
     }
-
-    /// An app's read or write of an open file, asked of Storage and not
-    /// waited for (`job_send`: the file bridge's HSEND), its Runtime ticket
-    /// while Storage works; its answer and data if another use of the
-    /// window had to wait for it first (`settle`), until `job_take`.
-    static mut JOB: Option<u32> = None;
-    static mut JOB_LANDED: Option<(Reply, alloc::vec::Vec<u8>)> = None;
-    fn job() -> &'static mut Option<u32> {
-        unsafe { &mut *core::ptr::addr_of_mut!(JOB) }
-    }
-    fn job_landed() -> &'static mut Option<(Reply, alloc::vec::Vec<u8>)> {
-        unsafe { &mut *core::ptr::addr_of_mut!(JOB_LANDED) }
-    }
-    fn job_reply(p: &Message) -> (Reply, alloc::vec::Vec<u8>) {
+    fn data_of(p: &Message) -> (Reply, Vec<u8>) {
         let mut len = 0;
         let r = reply_of(p, &mut len);
-        (r, unsafe { core::slice::from_raw_parts(WINDOW.add(REPLY), len.min(writeback::proto::DATA_MAX)) }.to_vec())
+        (r, storage_window()[REPLY..REPLY + len.min(writeback::proto::DATA_MAX)].to_vec())
     }
-    fn settle_job() {
-        let Some(ticket) = job().take() else { return };
-        let p = loop {
-            let p = Message::new(POLL, 0, ticket).call(super::super::sys::SLOT_RUNTIME);
-            if p.op != BUSY {
-                break p;
-            }
-            super::super::sys::pause();
-        };
-        *job_landed() = Some(job_reply(&p));
+    fn sectors_of(p: &Message, count: u32) -> Option<Vec<u8>> {
+        (p.op == OK).then(|| storage_window()[..count as usize * 512].to_vec())
     }
-    /// The request handed to Runtime's Storage lane, and this returns:
-    /// `job_take` has its answer. False while an earlier one is not taken.
+
+    /// The request handed to Storage, and this returns: `job_take` has its
+    /// answer. False while an earlier one is not taken.
     pub fn job_send(r: &Req, path: &[u8], data: &[u8]) -> bool {
-        if job().is_some() || job_landed().is_some() {
+        if way().job.is_some() || way().job_done.is_some() {
             return false;
         }
         settle();
-        let win = unsafe { core::slice::from_raw_parts_mut(WINDOW, writeback::proto::WINDOW) };
-        let Some(n) = writeback::proto::encode(win, r, path, b"", b"", data) else {
-            *job_landed() = Some((Reply { status: -22, epoch: 0, value: 0, more: false }, alloc::vec::Vec::new()));
+        let Some(n) = writeback::proto::encode(storage_window(), r, path, b"", b"", data) else {
+            way().job_done = Some((failed(-22), Vec::new()));
             return true;
         };
-        let p = Message::new(EXECUTE, APPSTORE, VFS).with_arg(n as u32).call(super::super::sys::SLOT_RUNTIME);
-        if p.op == OK {
-            *job() = Some(p.value);
-        } else {
-            *job_landed() = Some(job_reply(&p));
+        match ask(EXECUTE, VFS, n as u32) {
+            Ok(ticket) => way().job = Some(ticket),
+            Err(p) => way().job_done = Some(data_of(&p)),
         }
         true
     }
     /// The answer to `job_send` and its data: None while Storage works;
     /// EIO if none was asked (a bridge started again has none).
-    pub fn job_take() -> Option<(Reply, alloc::vec::Vec<u8>)> {
-        if let Some(got) = job_landed().take() {
+    pub fn job_take() -> Option<(Reply, Vec<u8>)> {
+        if let Some(got) = way().job_done.take() {
             return Some(got);
         }
-        let Some(ticket) = *job() else { return Some((Reply { status: super::super::syscall::EIO, epoch: 0, value: 0, more: false }, alloc::vec::Vec::new())) };
-        let p = Message::new(POLL, 0, ticket).call(super::super::sys::SLOT_RUNTIME);
-        if p.op == BUSY {
-            return None;
-        }
-        *job() = None;
-        Some(job_reply(&p))
+        let Some(ticket) = way().job else { return Some((failed(super::super::syscall::EIO), Vec::new())) };
+        let p = heard(ticket)?;
+        way().job = None;
+        Some(data_of(&p))
     }
     /// Is Storage working on `job_send`'s request?
     pub fn job_busy() -> bool {
-        job().is_some()
-    }
-
-    /// Wait for the background write-back's request on its way, if there is
-    /// one, and keep its answer for the write-back: the window is free after.
-    /// Everything else that uses the window calls this first (appstore.rs,
-    /// update.rs, the synchronous requests here).
-    pub fn settle() {
-        settle_read();
-        settle_job();
-        let Some(ticket) = (unsafe { TICKET.take() }) else { return };
-        let p = loop {
-            let p = Message::new(POLL, 0, ticket).call(super::super::sys::SLOT_RUNTIME);
-            if p.op != BUSY {
-                break p;
-            }
-            super::super::sys::pause();
-        };
-        let r = reply_of(&p, &mut 0);
-        unsafe { LANDED = Some(r) };
+        way().job.is_some()
     }
 
     /// A request to Storage's filesystem server already in the window (`n`
@@ -196,179 +235,90 @@ mod edge {
     pub fn call_encoded(n: usize, len: &mut usize) -> Reply {
         settle();
         *len = 0;
-        let mut p = Message::new(EXECUTE, APPSTORE, VFS).with_arg(n as u32).call(super::super::sys::SLOT_RUNTIME);
-        if p.op == OK {
-            let ticket = p.value;
-            loop {
-                p = Message::new(POLL, 0, ticket).call(super::super::sys::SLOT_RUNTIME);
-                if p.op != BUSY {
-                    break;
-                }
-                super::super::sys::pause();
-            }
-        }
+        let p = ask(EXECUTE, VFS, n as u32).map_or_else(|p| p, waited);
         reply_of(&p, len)
     }
 
-    /// Storage's filesystem server, through Runtime and the window.
+    /// Storage's filesystem server, through the window.
     pub struct Storage(pub usize);
     impl Port for Storage {
         fn call(&mut self, r: &Req, path: &[u8], data: &[u8]) -> Reply {
             settle();
-            let n = unsafe { encode_raw(WINDOW, r, path, data) };
+            let n = unsafe { encode_raw(window_at(), r, path, data) };
             call_encoded(n, &mut self.0)
         }
         fn call_full(&mut self, r: &Req, path: &[u8], path2: &[u8], who: &[u8], data: &[u8]) -> Reply {
             settle();
-            let win = unsafe { core::slice::from_raw_parts_mut(WINDOW, writeback::proto::WINDOW) };
-            match writeback::proto::encode(win, r, path, path2, who, data) {
+            match writeback::proto::encode(storage_window(), r, path, path2, who, data) {
                 Some(n) => call_encoded(n, &mut self.0),
-                None => Reply { status: -36, epoch: 0, value: 0, more: false },
+                None => failed(-36),
             }
         }
-        /// The background pass: hand the request to Runtime and return; the
-        /// answer is polled once per pass (`answer`).
+        /// The background pass: hand the request over and return; the
+        /// answer is asked for once per pass (`answer`).
         fn send(&mut self, r: &Req, path: &[u8], data: &[u8]) -> bool {
             settle();
-            if unsafe { LANDED.is_some() } {
+            if way().saved.is_some() {
                 return false; // an answer the write-back has not taken: it asks synchronously
             }
             self.0 = 0;
-            let n = unsafe { encode_raw(WINDOW, r, path, data) };
-            let p = Message::new(EXECUTE, APPSTORE, VFS).with_arg(n as u32).call(super::super::sys::SLOT_RUNTIME);
-            if p.op == OK {
-                unsafe { TICKET = Some(p.value) };
-            } else {
-                let r = reply_of(&p, &mut 0);
-                unsafe { LANDED = Some(r) };
+            let n = unsafe { encode_raw(window_at(), r, path, data) };
+            match ask(EXECUTE, VFS, n as u32) {
+                Ok(ticket) => way().saving = Some(ticket),
+                Err(p) => way().saved = Some(reply_of(&p, &mut 0)),
             }
             true
         }
         fn answer(&mut self) -> Option<Reply> {
-            if let Some(r) = unsafe { LANDED.take() } {
+            if let Some(r) = way().saved.take() {
                 return Some(r);
             }
-            let ticket = unsafe { TICKET }?;
-            let p = Message::new(POLL, 0, ticket).call(super::super::sys::SLOT_RUNTIME);
-            if p.op == BUSY {
-                return None;
-            }
-            unsafe { TICKET = None };
+            let p = heard(way().saving?)?;
+            way().saving = None;
             Some(reply_of(&p, &mut 0))
         }
         fn finish(&mut self) -> Reply {
             settle();
-            unsafe { LANDED.take() }.unwrap_or(Reply { status: super::super::syscall::EIO, epoch: 0, value: 0, more: false })
+            way().saved.take().unwrap_or(failed(super::super::syscall::EIO))
         }
         fn data(&self) -> &[u8] {
-            unsafe { core::slice::from_raw_parts(WINDOW.add(REPLY), self.0) }
+            &storage_window()[REPLY..REPLY + self.0]
         }
     }
-    /// One request to Storage through Runtime (APPSTORE: the installed apps'
+
+    /// One request to Storage about sectors (APPSTORE: the installed apps'
     /// extent, the inactive boot slot), waiting for its answer.
     pub fn app_call(op: u32, first: u32, count: u32) -> Message {
         settle();
-        let m = Message::new(op, APPSTORE, first).with_arg(count);
-        let r = m.call(super::super::sys::SLOT_RUNTIME);
-        if r.op != OK {
-            return r;
-        }
-        loop {
-            let p = Message::new(POLL, 0, r.value).call(super::super::sys::SLOT_RUNTIME);
-            if p.op != BUSY {
-                return p;
-            }
-            super::super::sys::pause();
-        }
-    }
-
-
-    /// A read of the installed apps' extent asked for and not waited for
-    /// (`app_send`: a page-in or the bundle check, runtime/open/pagein.rs):
-    /// its Runtime ticket and sectors while Storage reads; its bytes (None:
-    /// it failed) if another use of the window had to wait for it first
-    /// (`settle`), until `app_take` takes them.
-    static mut READ: Option<(u32, u32)> = None;
-    static mut READ_LANDED: Option<Option<alloc::vec::Vec<u8>>> = None;
-    // The loop's thread alone touches them (as TICKET and LANDED).
-    fn read() -> &'static mut Option<(u32, u32)> {
-        unsafe { &mut *core::ptr::addr_of_mut!(READ) }
-    }
-    fn read_landed() -> &'static mut Option<Option<alloc::vec::Vec<u8>>> {
-        unsafe { &mut *core::ptr::addr_of_mut!(READ_LANDED) }
-    }
-
-    fn read_poll(ticket: u32) -> Message {
-        Message::new(POLL, 0, ticket).call(super::super::sys::SLOT_RUNTIME)
-    }
-    fn read_bytes(p: &Message, count: u32, out: &mut alloc::vec::Vec<u8>) -> bool {
-        out.clear();
-        if p.op != OK {
-            return false;
-        }
-        out.extend_from_slice(unsafe { core::slice::from_raw_parts(WINDOW, count as usize * 512) });
-        true
-    }
-    /// Wait for the read on its way, if there is one, and keep its bytes.
-    fn settle_read() {
-        let Some((ticket, count)) = read().take() else { return };
-        let p = loop {
-            let p = read_poll(ticket);
-            if p.op != BUSY {
-                break p;
-            }
-            super::super::sys::pause();
-        };
-        let mut b = alloc::vec::Vec::new();
-        let ok = read_bytes(&p, count, &mut b);
-        *read_landed() = Some(ok.then_some(b));
+        ask(op, first, count).map_or_else(|p| p, waited)
     }
     /// Sectors [first, first + count) of the installed apps' extent asked
-    /// of Storage (through Runtime) and not waited for: `app_take` has them.
+    /// of Storage and not waited for: `app_take` has them.
     /// False while an earlier one is not taken.
     pub fn app_send(first: u32, count: u32) -> bool {
-        if read().is_some() || read_landed().is_some() {
+        if way().read.is_some() || way().read_done.is_some() {
             return false;
         }
         settle();
-        let r = Message::new(GET, APPSTORE, first).with_arg(count).call(super::super::sys::SLOT_RUNTIME);
-        if r.op == OK {
-            *read() = Some((r.value, count));
-        } else {
-            *read_landed() = Some(None);
+        match ask(GET, first, count) {
+            Ok(ticket) => way().read = Some((ticket, count)),
+            Err(p) => way().read_done = Some(sectors_of(&p, count)),
         }
         true
     }
     /// The answer to `app_send`: None while Storage reads; Some(true) with
     /// the sectors in `out`; Some(false) if the read failed or none was asked.
-    pub fn app_take(out: &mut alloc::vec::Vec<u8>) -> Option<bool> {
-        if let Some(got) = read_landed().take() {
-            return Some(got.map(|b| *out = b).is_some());
-        }
-        let Some((ticket, count)) = *read() else { return Some(false) };
-        let p = read_poll(ticket);
-        if p.op == BUSY {
-            return None;
-        }
-        *read() = None;
-        Some(read_bytes(&p, count, out))
-    }
-
-    /// The window's answer to the write-back's last request is forgotten
-    /// (the file bridge starting again: data.rs `after_fault`), and a read's.
-    pub fn forget_landed() {
-        unsafe {
-            LANDED = None;
-            *read() = None;
-            *job() = None;
-            core::ptr::write(core::ptr::addr_of_mut!(JOB_LANDED), None);
-            // Not dropped: the bytes were on the heap that is forgotten.
-            core::ptr::write(core::ptr::addr_of_mut!(READ_LANDED), None);
-        }
-    }
-    /// Storage's window, for the file bridge's relayed requests (services/files).
-    pub fn storage_window() -> &'static mut [u8] {
-        unsafe { core::slice::from_raw_parts_mut(WINDOW, writeback::proto::WINDOW) }
+    pub fn app_take(out: &mut Vec<u8>) -> Option<bool> {
+        let got = match way().read_done.take() {
+            Some(got) => got,
+            None => {
+                let Some((ticket, count)) = way().read else { return Some(false) };
+                let p = heard(ticket)?;
+                way().read = None;
+                sectors_of(&p, count)
+            }
+        };
+        Some(got.map(|b| *out = b).is_some())
     }
 }
 
@@ -644,8 +594,8 @@ pub fn waiting() -> bool {
 
 /// One pass of the runtime's loop: one piece of the file being written
 /// back (or a folder, or a removal), so a save never holds the runtime for
-/// long, and the commit when the last has gone. The request goes to
-/// Runtime's Storage lane and this returns at once; a later pass hears the
+/// long, and the commit when the last has gone. Runtime's Storage lane
+/// takes the request on and this returns at once; a later pass hears the
 /// answer (writeback.rs `Port::send`), so apps' calls are served while
 /// Storage writes.
 pub fn flush(fs: &mut Fs) {
@@ -653,16 +603,13 @@ pub fn flush(fs: &mut Fs) {
 }
 
 /// The bridge started again after a fault (services/files/process.rs), its
-/// heap empty: the write-back's request with Storage is heard, and the
-/// write-back and the sync allowance start afresh, unloaded (what they held
+/// heap empty: the request with Storage is heard, and all that is kept here
+/// starts afresh, unloaded, but for the sync tickets' numbers (what it held
 /// was on the heap, which is not freed but forgotten).
 pub fn after_fault() {
     settle();
-    unsafe {
-        forget_landed();
-        core::ptr::write(saver(), Saver::new());
-        core::ptr::write(limit(), Limiter::new());
-    }
+    let next_want = *next_want();
+    unsafe { core::ptr::write(here(), Here { next_want, ..Here::new() }) };
 }
 
 #[cfg(target_os = "none")]

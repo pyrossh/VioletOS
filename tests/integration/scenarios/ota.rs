@@ -466,7 +466,7 @@ fn the_previous_system_starts_again_once_approved() {
 struct SlotHandlerGuard;
 impl Drop for SlotHandlerGuard {
     fn drop(&mut self) {
-        crate::filebridge::bridge::host_storage::set_slot_handler(None);
+        crate::storage::set_slot_handler(None);
     }
 }
 
@@ -547,7 +547,7 @@ fn answer(r: Result<u32, Error>) -> crate::protocol::Message {
 fn attach_slot_handler<S: Slots>(state: std::rc::Rc<std::cell::RefCell<S>>) -> SlotHandlerGuard {
     use crate::filebridge::bridge::proto;
     use crate::protocol::{Message, DENIED};
-    crate::filebridge::bridge::host_storage::set_slot_handler(Some(Box::new(move |write, value, count, win| {
+    crate::storage::set_slot_handler(Some(Box::new(move |write, value, count, win| {
         let slots = &mut *state.borrow_mut();
         if !write && value == 0 && count == 0 {
             return Message::result(slots.info());

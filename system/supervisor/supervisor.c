@@ -165,10 +165,14 @@ enum { BT = COUNT + 8, OPEN_SLOT_BT = 19, BT_SLOT_DISPLAY = 2, BT_SLOT_TCB = 12,
 // The file bridge (29, services/files/): open apps' /data and
 // its write-back to Storage. It maps Storage's 64 KiB window (the installed
 // apps' extent and /data's requests: at 0x0d300000 in Storage, here at
-// FILES_STORAGE_WINDOW) instead of the Open Runtime, and holds a Runtime
-// endpoint under its own badge (FILES_RUNTIME_BADGE), on which Runtime
-// serves Storage's lane (APPSTORE) and nothing else, and refuses that lane
-// to the Open Runtime when the bridge runs. The Open Runtime forwards its
+// FILES_STORAGE_WINDOW) instead of the Open Runtime, and the page beside it
+// that says what it asks and whose turn it is with the window
+// (services/storage/turn.rs: at STORAGE_TURN in Storage, here at FILES_TURN).
+// It holds a Runtime endpoint under its own badge (FILES_RUNTIME_BADGE), on
+// which Runtime serves Storage's lane (APPSTORE) and nothing else, and refuses
+// that lane to the Open Runtime when the bridge runs. Runtime maps neither the
+// window nor the page: on this lane it wakes Storage, and cannot say what for,
+// nor what came of it. The Open Runtime forwards its
 // apps' file calls under /data over one endpoint (its slot OPEN_SLOT_FILES)
 // and a 64 KiB window, and holds no Storage capability. The process manager
 // maps the bridge's heap from the pool (runtime/open/pages.rs
@@ -177,7 +181,7 @@ enum { BT = COUNT + 8, OPEN_SLOT_BT = 19, BT_SLOT_DISPLAY = 2, BT_SLOT_TCB = 12,
 // an Open Runtime and no file bridge is refused (parse).
 enum { FILES = NET + 1, OPEN_SLOT_FILES = 27, FILES_SLOT_RUNTIME = 2, FILES_SLOT_TCB = 12, FILES_RUNTIME_BADGE = 3,
        FILES_WINDOW = 0x09300000, FILES_STORAGE_WINDOW = 0x09310000, OPEN_FILES_WINDOW = 0x091b0000,
-       FILES_WINDOW_PAGES = 16 };
+       FILES_WINDOW_PAGES = 16, FILES_TURN = 0x09320000, STORAGE_TURN = 0x0d310000 };
 // Isolated Fingerprint service (30, services/fingerprint/), Fogona only:
 // owns FPC1520 TLMM GPIOs + uncached SHMBridge + badged QSEECOM SMC caps, persists
 // its TZ-encrypted template DB privately to Storage (/.fp.db) on a dedicated 64 KiB
@@ -2020,6 +2024,13 @@ static void open_runtime(void) {
       else
         map_shared(frame, t, 0x09130000 + i * PAGE, seL4_AllRights);
     }
+  // Whose turn it is with that window, and what is asked (services/storage/turn.rs):
+  // a page of Storage and the file bridge, and of nobody between them.
+  if (procs[STORAGE].task.pd) {
+    unsigned turn = create(ram, seL4_ARM_SmallPageObject);
+    map_shared(turn, &procs[STORAGE].task, STORAGE_TURN, seL4_AllRights);
+    if (files_run()) map_shared(turn, &procs[FILES].task, FILES_TURN, seL4_AllRights);
+  }
   grant(t, OPEN_SLOT_RUNTIME, procs[RUNTIME].ep, OPEN_RUNTIME_BADGE, false);
   grant(t, OPEN_SLOT_DISPLAY, procs[DISPLAY].ep, OPEN_RT, false);
   open_setup[0] = 9;

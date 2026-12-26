@@ -653,7 +653,9 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
     passcode page, UFSHCI/UFS DMA, Sentinel private/key memory, BT seal key, and
     Fingerprint MMIO/TA/SHM/SMC/DB window. No component but DISPLAY can ask TOUCH where
     the finger is or read its reports, so a passcode typed on Display's pad passes
-    TOUCH, DISPLAY and STORAGE only."""
+    TOUCH, DISPLAY and STORAGE only. And only FILES and STORAGE map the memory in which the
+    one asks for sectors and files and the other brings them (turn.rs): RUNTIME, which makes
+    the calls between them, has no way to it."""
     violations: List[Violation] = []
     notes: List[str] = []
     # Subjects that must NEVER have authority over these secrets
@@ -736,6 +738,27 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
                     )
                 )
 
+    # Extra check: what passes between the file bridge and Storage. The forbidden subjects are only looked
+    # at for a mapping of their own: whoever maps the bridge's heap could change the bridge itself (P4).
+    between = [("Storage<->file bridge window", "storage_files_window"), ("Storage<->file bridge requests (STORAGE_TURN)", "storage_files_turn")]
+    for name, tag in between:
+        objs = graph.objects_by_tag(tag)
+        if not objs:
+            violations.append(Violation(summary=f"Expected sensitive asset category '{name}' extracted 0 objects!"))
+        for obj in objs:
+            reach = closure.subjects_with(AUTH_READ, obj.obj_id) | closure.subjects_with(AUTH_WRITE, obj.obj_id)
+            others = (reach - forbidden_subjects) | set(graph.holders_of_object(obj.obj_id))
+            for subj in sorted(others - {"SUPERVISOR", "STORAGE", "FILES"}):
+                violations.append(
+                    Violation(
+                        summary=f"{subj} has authority to {name} ({obj.obj_id}); expected only STORAGE and FILES",
+                        subject=subj,
+                        obj_id=obj.obj_id,
+                        source=obj.source,
+                        witness=closure.witness(subj, AUTH_READ, obj.obj_id) or closure.witness(subj, AUTH_WRITE, obj.obj_id),
+                    )
+                )
+
     # Extra check: FG_PA_ROOT_KEY must be Read-Only everywhere (zero Write authority even for Storage/Sentinel!)
     for rk in graph.objects_by_tag("root_key"):
         for w in sorted(closure.subjects_with(AUTH_WRITE, rk.obj_id)):
@@ -793,7 +816,8 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
         passed=passed,
         summary=(
             f"Checked {checked} sensitive asset objects across {len(sensitive_categories)} categories: "
-            + ("OPEN_RT, OPEN_APP, and PROCMGR have zero direct or transitive Read/Write/Control authority."
+            + ("OPEN_RT, OPEN_APP, and PROCMGR have zero direct or transitive Read/Write/Control authority. "
+               "Only STORAGE and FILES map what passes between the two."
                if passed else f"{len(violations)} confidentiality violation(s).")
         ),
         checked_count=checked,

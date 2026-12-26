@@ -228,6 +228,10 @@ class TestLiveSourceMutationDetection(unittest.TestCase):
             ("11", "sup", "procs[lane == TOUCH ? DISPLAY : lane].ep, RUNTIME, false);", "procs[lane].ep, RUNTIME, false);", None, "replace"),
             ("12", "sup", "map_shared(ring, &procs[DISPLAY].task, 0x09807000, seL4_CanRead);",
              "{ map_shared(ring, &procs[DISPLAY].task, 0x09807000, seL4_CanRead); map_shared(ring, &procs[RUNTIME].task, 0x09807000, seL4_CanRead); }", None, "replace"),
+            ("13a", "sup", None, "map_shared(turn, &procs[STORAGE].task, STORAGE_TURN, seL4_AllRights);\n    map_shared(turn, &procs[RUNTIME].task, 0x09810000, seL4_AllRights);",
+             "map_shared(turn, &procs[STORAGE].task, STORAGE_TURN, seL4_AllRights);", "anchor"),
+            ("13b", "sup", None, "map_shared(frame, &procs[RUNTIME].task, 0x09810000 + i * PAGE, seL4_CanRead);\n      if (files_run())\n        map_shared(frame, &procs[FILES].task, FILES_STORAGE_WINDOW + i * PAGE, seL4_AllRights);",
+             "if (files_run())\n        map_shared(frame, &procs[FILES].task, FILES_STORAGE_WINDOW + i * PAGE, seL4_AllRights);", "anchor"),
         ]
         fg_2a_anchor = "if (d.pa == FG_PA_ROOT_KEY && procs[SENTINEL].task.pd) {"
         fg_2a_leak = (
@@ -413,6 +417,14 @@ class TestLiveSourceMutationDetection(unittest.TestCase):
         self.assertTrue(
             any("report ring" in v.summary and v.subject == "RUNTIME" for v in report.theorem("C").violations)
         )
+
+    def test_mutation_13_file_bridge_memory_shared_with_runtime_caught(self) -> None:
+        """Mapping what the file bridge asks of Storage (13a), or the window that the bytes of apps and
+        files pass through (13b), into RUNTIME, which calls the one for the other, must fail Theorem C."""
+        for key, what in (("13a", "file bridge requests"), ("13b", "file bridge window")):
+            report = self._report(key)
+            self.assertFalse(report.theorem("C").passed)
+            self.assertTrue(any(what in v.summary and v.subject == "RUNTIME" for v in report.theorem("C").violations), key)
 
 
 class TestCapDLExportAndCLI(unittest.TestCase):

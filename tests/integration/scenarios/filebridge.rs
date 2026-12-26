@@ -4,7 +4,10 @@
 //! go through and come back after a restart, a fault fails only the call in
 //! flight and restarts the bridge alone, and the Open Runtime holds no
 //! Storage capability.
-use crate::filebridge::{self as fb, bridge::proto, App, Who};
+use crate::filebridge::{self as fb, bridge::proto, App, Rng, Who};
+use crate::kernel::ipc;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn notes() -> Option<App> {
     // An app pushed or written since boot: the minimal profile.
@@ -221,21 +224,162 @@ fn the_bridge_relays_only_what_the_runtime_still_asks_of_storage() {
 /// A page-in's read of the app extent that neither side waits for
 /// (SECTORS_SEND, SECTORS_TAKE: runtime/open/pagein.rs): the sectors a
 /// waited-for read gets (this small test disk has no app extent: Storage
-/// answers OFFLINE, and the read taken later failed), one request at a
-/// time, never the slot.
+/// refuses, and the read taken later failed), one request at a time, never
+/// the slot.
 #[test]
 fn a_read_of_the_app_extent_is_sent_and_taken_later() {
     let (_rt, _b) = fb::phone(vec![notes()]);
-    assert_eq!(fb::data::app_call(crate::protocol::GET, 8, 4).op, crate::protocol::OFFLINE);
+    assert_eq!(fb::data::app_call(crate::protocol::GET, 8, 4).op, crate::protocol::DENIED);
     assert!(fb::data::app_send(8, 4));
     assert!(!fb::data::app_send(9, 1), "a second read before the first was taken");
     let mut got = Vec::new();
+    assert_eq!(fb::data::app_take(&mut got), None, "Storage is at it");
     assert_eq!(fb::data::app_take(&mut got), Some(false), "a failed read taken as read");
     assert_eq!(fb::data::app_take(&mut got), Some(false), "nothing asked");
     assert!(fb::data::app_send(9, 1), "the next read, once the last was taken");
-    assert_eq!(fb::data::app_take(&mut got), Some(false));
+    assert_eq!((fb::data::app_take(&mut got), fb::data::app_take(&mut got)), (None, Some(false)));
     assert!(!fb::data::app_send(proto::SLOT | 8, 1), "the boot slot");
     assert!(!fb::data::app_send(8, 129), "more than a window");
+}
+
+/// The bridge's way to Storage (data.rs, turn.rs) with a Runtime that lies in
+/// every way it can: whatever the bridge takes for done was done, once, as it
+/// asked; whatever it takes for failed was not, and is not done later either.
+#[test]
+fn a_runtime_that_lies_can_only_make_requests_fail() {
+    use crate::protocol::{EXECUTE, GET, OK};
+    use fb::bridge::data::{app_call, app_send, app_take, settle, storage_window};
+    type Asked = ([u32; 3], Vec<u8>);
+    let (mut done, mut failed) = (0, 0);
+    for seed in 0..60 {
+        let (_rt, _b) = fb::phone_with(32768, vec![]);
+        // What the extent's first sectors hold, and what the bridge asked for.
+        assert_eq!(app_call(GET, 0, 64).op, OK);
+        let mut disk: Vec<[u8; 512]> = storage_window()[..64 * 512].chunks(512).map(|s| s.try_into().unwrap()).collect();
+        let mut asked: Vec<Asked> = Vec::new();
+        let did: Rc<RefCell<Vec<Asked>>> = Rc::default();
+        ipc::serve(fb::bridge::sys::SLOT_RUNTIME, fb::liar(seed, did.clone()));
+        let mut rng = Rng::new(seed ^ 0x5eed);
+        for _ in 0..60 {
+            let (first, count) = (rng.below(48), 1 + rng.below(16));
+            let at = first..first + count;
+            let now = [first as u32, count as u32];
+            let ok = match rng.below(3) {
+                0 => {
+                    let mut data = vec![0; count * 512];
+                    data.fill_with(|| rng.below(256) as u8);
+                    settle();
+                    storage_window()[..data.len()].copy_from_slice(&data);
+                    let ok = app_call(EXECUTE, now[0], now[1]).op == OK;
+                    if ok {
+                        disk[at].iter_mut().zip(data.chunks(512)).for_each(|(s, d)| s.copy_from_slice(d));
+                    }
+                    asked.push(([EXECUTE, now[0], now[1]], data));
+                    ok
+                }
+                1 => {
+                    let ok = app_call(GET, now[0], now[1]).op == OK;
+                    assert!(!ok || storage_window()[..count * 512] == disk[at].concat(), "seed {seed}: not what the disk holds");
+                    asked.push(([GET, now[0], now[1]], vec![]));
+                    ok
+                }
+                _ => {
+                    assert!(app_send(now[0], now[1]));
+                    asked.push(([GET, now[0], now[1]], vec![]));
+                    // Sometimes something else needs the window first.
+                    if rng.below(2) == 0 {
+                        app_call(GET, 0, 0);
+                        asked.push(([GET, 0, 0], vec![]));
+                    }
+                    let mut got = Vec::new();
+                    let ok = loop {
+                        if let Some(ok) = app_take(&mut got) {
+                            break ok;
+                        }
+                    };
+                    assert!(!ok || got == disk[at].concat(), "seed {seed}: not what the disk holds");
+                    ok
+                }
+            };
+            *if ok { &mut done } else { &mut failed } += 1;
+        }
+        // Storage did nothing but what was asked, whole, in order, and each at most once.
+        let mut asked = asked.into_iter();
+        for (words, window) in did.take() {
+            assert!(asked.any(|(w, data)| w == words && window.starts_with(&data)), "seed {seed}: nobody asked for {words:?}");
+        }
+        // And the disk holds what was said to be written, and nothing else.
+        ipc::serve(fb::bridge::sys::SLOT_RUNTIME, fb::runtime());
+        assert_eq!(app_call(GET, 0, 64).op, OK);
+        assert!(storage_window()[..64 * 512] == disk.concat(), "seed {seed}");
+    }
+    assert!(done > 500 && failed > 500, "{done} done, {failed} failed");
+}
+
+/// The same with files: an app's reads are right or fail, and what the volume
+/// holds is what the apps wrote, as soon as Runtime lets it through again.
+#[test]
+fn a_runtime_that_lies_mixes_up_no_files() {
+    let mut kept = 0;
+    for seed in 0..40 {
+        let (mut rt, b) = fb::phone(vec![notes(), weather()]);
+        let who = [rt.who(0, "/data/notes"), rt.who(1, "/data/weather")];
+        let files = ["/data/notes", "/data/weather"];
+        ipc::serve(fb::bridge::sys::SLOT_RUNTIME, fb::liar(seed, Rc::default()));
+        let mut rng = Rng::new(seed ^ 0xf11e);
+        // What each file may hold: an append that failed may stand there or not.
+        let mut holds = [vec![0u8; 0], vec![0u8; 0]];
+        let mut made = [false; 2];
+        for round in 0..80u32 {
+            let i = rng.below(2);
+            if !made[i] {
+                made[i] = rt.fs.create_as(&who[i], files[i], true, true, round);
+                continue;
+            }
+            let line = format!("{} {round}\n", files[i]).into_bytes();
+            match rng.below(3) {
+                0 => {
+                    let end = holds[i].len() as u64;
+                    if rt.fs.write_as(&who[i], files[i], end, false, &line, round).is_ok() {
+                        holds[i].extend(&line);
+                    }
+                }
+                1 => {
+                    if let Some(got) = rt.fs.read_at_as(&who[i], files[i], 0, 4096) {
+                        assert_eq!(String::from_utf8_lossy(&got), String::from_utf8_lossy(&holds[i]), "seed {seed}");
+                    }
+                }
+                _ => fb::data::flush(&mut rt.fs),
+            }
+        }
+        ipc::serve(fb::bridge::sys::SLOT_RUNTIME, fb::runtime());
+        fb::restart(&b, &mut rt);
+        for i in 0..2 {
+            let got = rt.fs.read_at_as(&who[i], files[i], 0, 4096);
+            assert_eq!(got.is_some(), made[i] || got.is_some(), "seed {seed}");
+            if made[i] {
+                assert_eq!(String::from_utf8_lossy(&got.unwrap()), String::from_utf8_lossy(&holds[i]), "seed {seed}");
+                kept += holds[i].len();
+            }
+        }
+    }
+    assert!(kept > 10_000, "{kept}");
+}
+
+/// "No disk, nothing was ever kept" would open a locked phone without its
+/// passcode's file being missed. It is Storage's to say, not Runtime's.
+#[test]
+fn only_storage_can_say_that_there_is_no_disk() {
+    use crate::protocol::{Message, OFFLINE};
+    use fb::bridge::data::{load_counted, writeback::ENXIO};
+    let (_rt, _b) = fb::phone(vec![]);
+    let mut fs = fb::bridge::fs::Fs::new(&[]);
+    ipc::serve(fb::bridge::sys::SLOT_RUNTIME, |_| Message::error(OFFLINE));
+    assert_eq!(load_counted(&mut fs), (0, -5));
+    ipc::serve(fb::bridge::sys::SLOT_RUNTIME, fb::runtime());
+    assert_eq!(load_counted(&mut fs).1, 0);
+    crate::storage::stop();
+    assert_eq!(load_counted(&mut fs), (0, ENXIO));
 }
 
 #[test]
@@ -263,6 +407,18 @@ fn the_open_runtime_holds_no_storage_capability() {
     ));
     assert!(supervisor.contains("grant(&procs[FILES].task, FILES_SLOT_RUNTIME, procs[RUNTIME].ep, FILES_RUNTIME_BADGE, false);"));
     assert!(supervisor.contains("if (found[OPEN_RT] && !found[FILES])"));
+    // What the bridge asks lies in a page that Runtime, which calls Storage for
+    // it, does not have, and Storage looks nowhere else (turn.rs; as `rung` in
+    // tests/integration/storage does).
+    assert_eq!(supervisor.matches("STORAGE_TURN,").count(), 1);
+    assert!(supervisor.contains(
+        "    map_shared(turn, &procs[STORAGE].task, STORAGE_TURN, seL4_AllRights);\n    if (files_run()) map_shared(turn, &procs[FILES].task, FILES_TURN, seL4_AllRights);\n  }"
+    ));
+    let storage = include_str!("../../../services/storage/storage.rs");
+    assert!(storage.contains("let asked = badge == RUNTIME_WORKER && unsafe { &*TURN }.serve(|words| {"));
+    for (what, times) in [("data().asked(", 1), ("data().apps(", 0), ("(APP_WINDOW,", 1), ("Caller::Runtime", 0)] {
+        assert_eq!(storage.matches(what).count(), times, "{what}");
+    }
     let broker = include_str!("../../../runtime/router.rs");
     assert!(broker.contains("if who == FILES_BRIDGE || (who == OPEN_APPS && self.inventory & (1 << FILES_COMPONENT) == 0) =>"));
     // Every path under /data is the bridge's (vfs.rs `bridged`), and the
@@ -706,10 +862,14 @@ fn a_large_download_goes_to_the_volume_a_piece_a_pass_while_other_calls_are_serv
     let theirs = open(&other, "/data/weather.db", proto::OPEN_READ);
     let block = |k: usize| -> Vec<u8> { (0..MIB).map(|i| (i as u32).wrapping_mul(2654435761).wrapping_add(k as u32 * 40503) as u8 ^ (i >> 11) as u8).collect() };
     let alive = |_: u32| true;
+    // One round of the runtime's loop.
+    let pass = || {
+        fb::data::files_tick(alive);
+        fb::data::flush(&mut fb::Files::new(&[]));
+    };
     let run = |id: u32| -> (fb::data::Job, usize) {
         for passes in 1..10_000 {
-            fb::data::files_tick(alive);
-            fb::data::flush(&mut fb::Files::new(&[]));
+            pass();
             if let Some(done) = fb::data::finished(id) {
                 return (done.expect("the job is done"), passes);
             }
@@ -746,7 +906,7 @@ fn a_large_download_goes_to_the_volume_a_piece_a_pass_while_other_calls_are_serv
     let (fb::data::Job::Write { done, .. }, _) = run(over) else { panic!() };
     assert!(done > 0 && done < MIB && done % 4096 == 0, "{done}");
     let over = fb::data::submit(1, fb::data::Job::Write { h, at: 0, append: true, data: block(0), done: 0, end: 0, now: 3 });
-    assert!((0..100).find_map(|_| { fb::data::files_tick(alive); fb::data::finished(over) }).is_some_and(|r| matches!(r, Err(-122))));
+    assert!((0..100).find_map(|_| { pass(); fb::data::finished(over) }).is_some_and(|r| matches!(r, Err(-122))));
     // It is all there after a power cut that follows an fsync, read back
     // by another megabyte-sized read.
     fb::data::hclose(h);

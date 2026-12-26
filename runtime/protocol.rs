@@ -249,10 +249,13 @@ pub const FILE_DELETE: u32 = 25;
 /// publishes them all in one commit (services/storage/files.rs).
 pub const FILE_STAGED: u32 = 0x100;
 pub const STORAGE_FILE: u32 = 0x200;
-/// APPSTORE: the installed apps' disk extent and /data's requests, for the
-/// file bridge (or, with none, the Open Runtime) only (runtime/open/appstore.rs). GET reads `arg` sectors (at most 128) from sector
-/// `value` into the shared window; EXECUTE writes them from it; EXECUTE with
-/// `arg` 0 flushes. GET with `arg` 0 answers the extent's size in sectors.
+/// APPSTORE: the installed apps' disk extent (runtime/open/appstore.rs) and
+/// /data's requests, for the file bridge (or, with none, the Open Runtime)
+/// only. GET reads `arg` sectors (at most 128) from sector `value` into the
+/// shared window; EXECUTE writes them from it; EXECUTE with `arg` 0 flushes.
+/// GET with `arg` 0 answers the extent's size in sectors. The bridge says
+/// this to Storage in a page the two share (services/storage/turn.rs). Its
+/// message to Runtime, which wakes Storage, carries none of it.
 pub const APPSTORE: u32 = 33;
 pub const STORAGE_APPS: u32 = 0x210;
 /// Display alone asks Storage, for the prompts in which the person approves a

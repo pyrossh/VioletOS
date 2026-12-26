@@ -4,7 +4,7 @@ VioletOS combines **three complementary, source-driven formal verification layer
 
 1. **System-wide seL4 Capability-Graph & Authority-Confinement Verification (`tools/cap_verify/`)** — parses the real C supervisor wiring (`targets/moto-g-play-2024/fogona_supervisor.h`, `system/supervisor/supervisor.c`, `system/supervisor/timekeeper_thread.h`, and platform headers), computes the exact least fixpoint of seL4 Take-Grant authority propagation, proves hardware-isolation and secret-confidentiality theorems, and exports a standard AArch64 CapDL specification (`tools/cap_verify/fogona.cdl`).
 2. **Component-level Rust Enforcement-Boundary Verification (`tests/formal/`, detailed in `docs/rust-formal-proofs.md`)** — imports the real shipped `system/compositor/scene.rs`, `system/procmgr/frames.rs`, and `runtime/open/vma.rs` directly via `#[path]` and verifies trusted UI band/cover/touch-routing invariants, physical frame single-ownership/accounting, and W^X + 64 KiB window invariants via exhaustive finite-domain proofs, unbounded-depth BFS state-space model checking, and `#[cfg(kani)]` symbolic harnesses.
-3. **Protocol and Whole-Phone Verification in TLA+ (`tests/tla/`, detailed in [`tests/tla/README.md`](../tests/tla/README.md))** — models the protocols between those services (updates, the passcode and its key, service packages, permission questions, app memory, system calls), checks them in every order of requests, crashes and power cuts, and plays the shipped code through the same states. A last model joins them on Layer 1's wiring and says what is lost if a given part is in evil hands.
+3. **Protocol and Whole-Phone Verification in TLA+ (`tests/tla/`, detailed in [`tests/tla/README.md`](../tests/tla/README.md))** — models the protocols between those services (updates, the passcode and its key, service packages, permission questions, app memory, system calls, the apps' way to the flash), checks them in every order of requests, crashes and power cuts, and plays the shipped code through the same states. A last model joins them on Layer 1's wiring and says what is lost if a given part is in evil hands.
 
 Together, Layer 1 proves that the **seL4 capability topology** makes untrusted code (`OpenRuntime` and dynamically spawned `OPEN_APP` processes) incapable of bypassing the trusted enforcement services (`Display`, `Storage`, `Sentinel`, `Touch`, `ProcMgr`, `Fingerprint`), Layer 2 proves that the **core enforcement algorithms inside those trusted services** uphold their security invariants across all reachable states, and Layer 3 checks that **what several of them do together, over time**, keeps the passcode, the data and the system safe.
 
@@ -20,7 +20,7 @@ Instead of verifying a hand-written model that can drift from the C supervisor, 
 - Symbolically executes `wire()` and its Fogona wiring callees (`fogona_wire_devices`, `fogona_map_devices`, `fogona_open_memory`, `fogona_display_map`, `procmgr_setup`, `open_runtime`, `workers`, `timekeeper_*`), deriving framebuffer (`FG_PA_FB`, `FG_PA_FB1`), `/apps` initfs, and GPU DRAM/pool ranges directly from parsed C loop bounds and mapping calls, while recording exact `file:line` provenance and SHA-256 hashes of all parsed C sources.
 - Models dynamic `OPEN_APP` processes explicitly (pages retyped solely from `PROCMGR`'s `fg_pool[]`, kernel objects from `PM_SLOT_KERNEL`, badged `Write|GrantReply` on `fault_ep`).
 
-On `fogona-full`, this extracts **28 components**, **436 kernel/physical objects**, and **646 capability edges**.
+On `fogona-full`, this extracts **28 components**, **437 kernel/physical objects**, and **648 capability edges**.
 
 ### Exact Authority Fixpoint & Theorems
 
@@ -30,14 +30,14 @@ On `fogona-full`, this extracts **28 components**, **436 kernel/physical objects
 | :--- | :--- | :--- |
 | **A** | **Exclusive hardware MMIO ownership:** Every MMIO page in `fg_low_devices[]` (55), `fg_gpu_low_devices[]` (7), and Radio/Supervisor MMIO has at most one non-supervisor owner (with audited RO-only sharing of MDSS `INTF_1` `0x05e6b000`) and zero cross-owner PA overlaps. | **PASS** (96 MMIO regions) |
 | **B** | **Scanout integrity (`FG_PA_FB` & `FG_PA_FB1`):** Only `DISPLAY` and `SUPERVISOR` have `Write` authority to both double-buffered scanout framebuffers (`0x5c000000..0x5c47ffff` and `0x5c600000..0x5ca7ffff`); `OPEN_RT` and `OPEN_APP` have zero direct or transitive `Read`/`Write` authority; `DISPLAY` maps both 8 MiB `open_surface` buffers read-only. This is about programs: the graphics chip draws into the framebuffers too, on the `GPU` service's word alone (Hardware DMA, below). | **PASS** (3 FB objects, 2 surfaces) |
-| **C** | **Passcode, root-key & biometric confidentiality:** `OPEN_RT`, `OPEN_APP`, and `PROCMGR` have zero direct or transitive `Read`/`Write`/`Control` authority to `FG_PA_ROOT_KEY` (`0xc5013000`, strictly RO in `STORAGE` + `SENTINEL`), Touch SPI (`FG_PA_QUP_SPI0`) & GPIO80 (`FG_PA_TLMM_GPIO80`), Touch mailbox (`FG_PA_TOUCH_MBOX`), Touch's endpoint and report ring, Display↔Storage passcode page (`0x0d320000`/`0x09810000`), UFSHCI (`0x04804000`) & UFS DMA, Sentinel private heap/image, BT sealing key (`STORAGE_BT_KEY`), SMC capabilities (`seL4_CapSMC`), and Fingerprint GPIOs / `FG_PA_FP_TA` / `FG_PA_FP_SHM` / template DB window. Each has no other owners than the few it is for. | **PASS** (26 sensitive objects across 16 categories) |
+| **C** | **Passcode, root-key & biometric confidentiality:** `OPEN_RT`, `OPEN_APP`, and `PROCMGR` have zero direct or transitive `Read`/`Write`/`Control` authority to `FG_PA_ROOT_KEY` (`0xc5013000`, strictly RO in `STORAGE` + `SENTINEL`), Touch SPI (`FG_PA_QUP_SPI0`) & GPIO80 (`FG_PA_TLMM_GPIO80`), Touch mailbox (`FG_PA_TOUCH_MBOX`), Touch's endpoint and report ring, Display↔Storage passcode page (`0x0d320000`/`0x09810000`), UFSHCI (`0x04804000`) & UFS DMA, Sentinel private heap/image, BT sealing key (`STORAGE_BT_KEY`), SMC capabilities (`seL4_CapSMC`), and Fingerprint GPIOs / `FG_PA_FP_TA` / `FG_PA_FP_SHM` / template DB window. Each has no other owners than the few it is for. What passes between `FILES` and `STORAGE` (the window and its page, `0x0d300000` and `0x0d310000`) is mapped by these two only, and `RUNTIME`, which makes the calls between them, has no way to it. | **PASS** (26 sensitive objects across 16 categories, and those two) |
 | **D1** | **No `Grant` on trusted-service IPC endpoints:** Zero `grant()`-minted service endpoints held by `OPEN_RT` (`RUNTIME`, `DISPLAY`, `SENTINEL`, `PROCMGR`, `NET`, `BT`, `FILES`, `GPU`, `life`) carry `seL4_CapRights_Grant`. | **PASS** |
 | **D** | **No capability smuggling across untrusted boundary (strict, all endpoints):** Zero IPC endpoints shared between `OPEN_RT`/`OPEN_APP` and any trusted service carry `seL4_CapRights_Grant` in either direction. | **PASS** (57 cross-boundary edges; fixed in `supervisor.c`) |
 | **E** | **Physical region disjointness:** All 219 extracted physical regions (MMIO, DRAM, FB/FB1, pstore log, WLAN/ADSP, Camera, GPU DRAM, FP TA/SHM, `/apps`, surfaces, and 6 `fg_pool[]` pieces totaling 2.0 GiB) are pairwise disjoint. | **PASS** |
 
 ### CapDL Bridge (`tools/cap_verify/fogona.cdl`)
 
-`tools/cap_verify/capdl.py` emits a valid AArch64 CapDL (`.cdl`) specification directly from the extracted graph, with 100% referential integrity (all 436 objects declared, all referenced targets valid, zero unresolved `0x0` VAs, and source SHA-256 provenance recorded in the header).
+`tools/cap_verify/capdl.py` emits a valid AArch64 CapDL (`.cdl`) specification directly from the extracted graph, with 100% referential integrity (all 437 objects declared, all referenced targets valid, zero unresolved `0x0` VAs, and source SHA-256 provenance recorded in the header).
 
 ---
 
@@ -52,7 +52,7 @@ See [`docs/rust-formal-proofs.md`](rust-formal-proofs.md) for the complete theor
 
 ## Layer 3: Protocols in Every Order (`tests/tla/`)
 
-Layers 1 and 2 look at the wiring and at single pieces of code. What goes wrong between them is an order of events: a second manifest between the check and the switch, a power cut between two writes, a passcode still being checked as the screen turns off. Seven TLA+ models cover that. For each, `tests/tla/test_tla.py` has the checker (TLC) go through every state, and shows that a promise breaks once its protection is taken out. It then plays the shipped code through the states of the first six. [`tests/tla/README.md`](../tests/tla/README.md) lists the models, the code each is compared with, and what they leave out.
+Layers 1 and 2 look at the wiring and at single pieces of code. What goes wrong between them is an order of events: a second manifest between the check and the switch, a power cut between two writes, a passcode still being checked as the screen turns off. Eight TLA+ models cover that. For each, `tests/tla/test_tla.py` has the checker (TLC) go through every state, and shows that a promise breaks once its protection is taken out. It then plays the shipped code through the states of the first seven. [`tests/tla/README.md`](../tests/tla/README.md) lists the models, the code each is compared with, and what they leave out.
 
 - **`Boot`:** which system starts, whoever sends one: only a trusted one, whole, never older than one that has proven itself, and there is always one to go back to.
 - **`Vault`:** the data's key is there only after the passcode, and every wrong try is on the disk before the next.
@@ -60,13 +60,14 @@ Layers 1 and 2 look at the wiring and at single pieces of code. What goes wrong 
 - **`Consent`:** an app has a permission only if the person said yes to that very question, once it could be read, and never over the lock.
 - **`Memory`:** an app sees its own pages and those it shares, even with the Open Runtime taken over.
 - **`Calls`:** a system call is the program's that sent it, it gets its answer, and a failing Open Runtime harms no other program.
-- **`Phone`:** all of it together. It takes who can reach whom from Layer 1 (`tests/tla/wiring.py`) and builds on the promises of the six models above. For each of the 26 parts that could be taken over it says what that would cost. Only four (`DISPLAY`, `STORAGE`, `TOUCH`, `GPU`) can cost the passcode, the lock, the data of a phone that was off, or which system starts; all the others at once cannot.
+- **`Window`:** Storage does what the file bridge asks as it was asked, once or not at all, and the bridge knows which, whatever Runtime does, which carries the calls between them. The two run on different cores, so the model also says which writes of the one the other is sure to see.
+- **`Phone`:** all of it together. It takes who can reach whom from Layer 1 (`tests/tla/wiring.py`) and builds on the promises of the seven models above. For each of the 26 parts that could be taken over it says what that would cost. Only four (`DISPLAY`, `STORAGE`, `TOUCH`, `GPU`) can cost the passcode, the lock, the data of a phone that was off, or which system starts; all the others at once cannot.
 
 ---
 
 ## Real Security & Invariant Bugs Found and Fixed
 
-Formal verification uncovered **ten concrete, reproducible bugs**, all now fixed and guarded by regression proofs or tests. Findings 4 to 10 came from the TLA+ models, or from writing them down. Their fixes are tested on the host and the images boot in QEMU; none was tried on a phone yet.
+Formal verification uncovered **eleven concrete, reproducible bugs**, all now fixed and guarded by regression proofs or tests. Findings 4 to 11 came from the TLA+ models, or from writing them down. Their fixes are tested on the host and the images boot in QEMU; none was tried on a phone yet.
 
 ### Finding 1 (Capability Layer — Fixed): Over-Broad `Grant` Right on `fault_ep`
 - **Location:** `system/supervisor/supervisor.c` (`procmgr_setup`).
@@ -119,6 +120,11 @@ Formal verification uncovered **ten concrete, reproducible bugs**, all now fixed
 - **Original Issue:** One of Runtime's workers could ask Touch where the finger is at any time, on the passcode pad too.
 - **Fix Applied:** Touch answers Display alone, and Display tells the worker only while a built-in screen is on the glass. Theorem C and `Phone` both notice if that changes back.
 
+### Finding 11 (Whole Phone — Fixed): Runtime Could Put One App's Program in Another's Place
+- **Location:** `runtime/open/data.rs`, `services/storage/storage.rs`, `runtime/open/appstore.rs`; found the same way.
+- **Original Issue:** The file bridge asks Storage for the installed apps' sectors through Runtime. The programs' directory is sealed, but Runtime said which sectors to read, and a directory without a seal was taken if it was newer, for the sake of systems from before the seal. So in evil hands Runtime could have the directory read out of an app's own bytes, and another program then stood in place of an installed app's, with its files and permissions (`an_apps_own_bytes_are_not_taken_for_the_directory` tries it; on the code before, the swap succeeds). Requests, answers and sectors also went through the same 64 KiB, with nothing that tied an answer to its request.
+- **Fix Applied:** What is asked, what came of it and whose turn it is lie in a page of their own that only `FILES` and `STORAGE` have (`services/storage/turn.rs`). Runtime's call only wakes Storage. A directory without a seal is never taken. `Window` goes through every order of it, `a_runtime_that_lies_can_only_make_requests_fail` tries it with the shipped code at both ends, and Theorem C notices if anybody else gets the page.
+
 ---
 
 ## Trust Boundary & Remaining Assumptions
@@ -128,7 +134,7 @@ Formal verification uncovered **ten concrete, reproducible bugs**, all now fixed
 | **8-core SMP seL4 17.0.0 kernel (`fogona`)** | [seL4 proofs](../tools/cap_verify/README.md#sel4-proof-coverage) check kernel properties for specific configurations. | The patched Fogona SMP build falls outside that coverage and must enforce the modeled capability rules. |
 | **Supervisor root task (`supervisor.c`, `fogona_supervisor.h`)** | Static capability topology extracted & proved by `tools/cap_verify/` | Trusted to execute `wire()` faithfully and not leak root caps at runtime. |
 | **Hardware DMA / SMMU** | Outside the CPU-MMU capability graph; read, not proved | Chips that copy memory by themselves are held by their IOMMU entries. The loader sets those of the screen engine, the camera, Wi-Fi, sound and mobile data's first stream, and checks that a stream without an entry is refused; storage (UFS) and USB rest on what the bootloader left. The graphics chip has an IOMMU of its own, which the `GPU` service holds: with it goes all memory. **Open:** in a build with mobile data, that chip's other two streams (`0x141`, `0x142`) go past the IOMMU (`fogona_ipa_smmu_map`), so `RADIO` has to be trusted like `GPU` there. |
-| **Installed apps' programs** | Tried on the host with the shipped code; open | Their directory is sealed, but Storage reads whichever sectors `RUNTIME` names, and takes a directory without a seal if it is newer (systems from before the seal write none). So `RUNTIME` and its storage worker are trusted with what the installed apps have, as `FILES` is, which brings the programs ([known to be open](../tests/tla/README.md#known-to-be-open)). |
+| **Installed apps' programs** | Directory sealed; their way from `STORAGE` to `FILES` verified in Layers 1 and 3 | `FILES` brings the programs to the Open Runtime, so it is trusted with what the installed apps have. A program is checked against the directory when it is loaded, and a bundle 64 KiB at a time whenever it is read, except one packed with `vbundle.py --whole-hash`: that one is checked once, before it is mounted. |
 | **Multi-hop data declassifiers** | Verified zero direct/transitive authority bypass | `STORAGE` (via `FILES`) and `SENTINEL` (via `SENTINEL_REPLY`) are trusted not to leak raw `FG_PA_ROOT_KEY` bytes in IPC replies; `DISPLAY` is trusted to route touches per `scene.rs` (proved in Layer 2). |
 | **Dynamic app memory & W^X** | `PROCMGR` static caps verified in Layer 1; `frames.rs` & `vma.rs` proved in Layer 2 | `procmgr.rs` glue checked by `tools/test_open_contain.py` and `runtime/open/tests/test_page_rights.py`. |
 

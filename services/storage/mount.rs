@@ -62,6 +62,7 @@ use super::{legacy, vfs};
 use crate::block::extent::{self, Place};
 use crate::block::Disk;
 use crate::blockdev::BlockDev;
+use crate::protocol::{Message, DENIED, EXECUTE, OFFLINE};
 
 #[path = "credential/mod.rs"]
 pub mod credential;
@@ -262,7 +263,8 @@ pub enum AppsError {
 /// Who sent a request to the filesystem server (storage.rs, by badge).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Caller {
-    /// The Open Runtime, through Runtime's worker and the 64 KiB window.
+    /// The file bridge (services/files), through the 64 KiB window: its own
+    /// requests and those it relays for the Open Runtime.
     Runtime,
     /// Display, the trusted UI (system/compositor/server.rs), through its own page.
     Display,
@@ -685,48 +687,66 @@ impl Mount {
     /// answer goes into `win`.
     fn apps_tag(&mut self, op: u32, data: &[u8], win: &mut [u8]) {
         let fail = |win: &mut [u8], e: i32| proto::reply(win, e, 0, 0, 0, false);
-        // The digest alone (a seal, an untagged copy) or with its tag.
-        if !self.vfs.ready() || (data.len() != proto::APPS_DATA && data.len() != proto::APPS_DATA + 32) {
-            return fail(win, if self.vfs.ready() { proto::EINVAL } else { proto::ENODEV });
+        if !self.vfs.ready() {
+            return fail(win, proto::ENODEV);
+        }
+        // The digest, and to be checked, the tag.
+        if data.len() != if op == proto::APPS_SEAL { proto::APPS_DATA } else { proto::APPS_DATA + 32 } {
+            return fail(win, proto::EINVAL);
         }
         let generation = proto::le32(data, 0);
         let digest = &data[4..36];
         let fs = self.vfs.fs();
         let Some(a) = fs.anchor() else { return fail(win, proto::ENODEV) };
         if op == proto::APPS_SEAL {
-            if (a.apps_on && generation <= a.apps_gen) || data.len() != proto::APPS_DATA {
+            if a.apps_on && generation <= a.apps_gen {
                 return fail(win, proto::EINVAL);
             }
             let Some(tag) = apps_mac(fs, generation, digest) else { return fail(win, proto::ENODEV) };
             win[proto::REPLY..proto::REPLY + 32].copy_from_slice(&tag);
             return proto::reply(win, 0, 0, 0, 32, false);
         }
-        let verdict = match data.get(36..68) {
-            None if !a.apps_on => proto::APPS_FIRST,
-            None if generation > a.apps_gen => proto::APPS_NEWER,
-            None => proto::APPS_STALE,
-            Some(tag) => match apps_mac(fs, generation, digest) {
-                Some(want) if crypt::same(&want, tag) => {
-                    if a.apps_on && generation < a.apps_gen {
-                        proto::APPS_STALE
-                    } else if !a.apps_on || generation > a.apps_gen {
-                        // Its write was cut before it was checked, or this is
-                        // the check that follows it: the record moves up.
-                        if fs.seal_apps(generation).is_err() {
-                            return fail(win, proto::EIO);
-                        }
-                        proto::APPS_OK
-                    } else {
-                        proto::APPS_OK
+        let verdict = match apps_mac(fs, generation, digest) {
+            Some(want) if crypt::same(&want, &data[36..68]) => {
+                if a.apps_on && generation < a.apps_gen {
+                    proto::APPS_STALE
+                } else {
+                    // Its write was cut before it was checked, or this is
+                    // the check that follows it: the record moves up.
+                    if (!a.apps_on || generation > a.apps_gen) && fs.seal_apps(generation).is_err() {
+                        return fail(win, proto::EIO);
                     }
+                    proto::APPS_OK
                 }
-                _ => proto::APPS_BAD,
-            },
+            }
+            _ => proto::APPS_BAD,
         };
         let now = fs.anchor().unwrap_or(a);
         proto::put32(win, proto::REPLY, now.apps_gen);
         proto::put32(win, proto::REPLY + 4, now.apps_on as u32);
         proto::reply(win, 0, 0, verdict, 8, false);
+    }
+
+    /// What the file bridge asks (turn.rs), an operation of Runtime's APPSTORE:
+    /// with VFS in its value the request of `arg` bytes in `win` to the
+    /// filesystem server, else `arg` sectors of the installed apps' extent.
+    /// Of the key block's requests only the boot's open with no passcode is
+    /// served (`may`, judged on the one decode `serve` makes): the bridge
+    /// relays what the Open Runtime sends it.
+    pub fn asked(&mut self, d: &mut Disk, win: &mut [u8], [op, value, arg]: [u32; 3], now: u64) -> Message {
+        let (write, n) = (op == EXECUTE, arg as usize);
+        let done = if value & proto::VFS == 0 {
+            self.apps(d, write, value as usize, n, win)
+        } else if write && value == proto::VFS && self.serve(d, win, n, now, Caller::Runtime) {
+            Ok(0)
+        } else {
+            Err(AppsError::Denied)
+        };
+        match done {
+            Ok(n) => Message::result(n),
+            Err(AppsError::Denied) => Message::error(DENIED),
+            Err(AppsError::Offline) => Message::error(OFFLINE),
+        }
     }
 
     /// Read or write `count` sectors of the installed apps' extent at

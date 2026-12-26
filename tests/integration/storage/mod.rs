@@ -23,8 +23,11 @@ pub mod legacy;
 pub mod vfs;
 #[path = "../../../services/storage/mount.rs"]
 pub mod mount;
+#[path = "../../../services/storage/turn.rs"]
+pub mod turn;
 
 use crate::kernel::clock;
+use crate::protocol::Message;
 use crate::testdisk::TestDisk;
 use std::cell::RefCell;
 
@@ -51,6 +54,8 @@ thread_local!(static STORAGE: RefCell<Option<Storage>> = const { RefCell::new(No
 /// Storage starts on `disk` (storage.rs `storage_task`): the volume placed,
 /// waiting for the runtime's UNLOCK. `root`: where the root key comes from.
 pub fn start(disk: TestDisk, root: mount::Root) {
+    // What Storage shares with the file bridge comes zeroed.
+    unsafe { shared().write_bytes(0, vfsproto::WINDOW + 4096) };
     let mut d = crate::block::Disk::new(disk.clone());
     let mut m = Box::new(mount::Mount::new());
     m.set_root(root);
@@ -59,6 +64,10 @@ pub fn start(disk: TestDisk, root: mount::Root) {
         crate::log!("storage: {}", why);
     }
     STORAGE.with(|s| *s.borrow_mut() = Some(Storage { disk, mount: m, d, win: vec![0; vfsproto::WINDOW], len: 0 }));
+}
+/// No disk is found (storage.rs answers OFFLINE).
+pub fn stop() {
+    STORAGE.with(|s| *s.borrow_mut() = None);
 }
 /// The disk as the power went off (`None`: no Storage this boot).
 pub fn disk() -> Option<TestDisk> {
@@ -132,6 +141,40 @@ pub fn apps(write: bool, first: usize, count: usize, buf: &mut [u8]) -> Result<u
         }
         r
     })
+}
+
+/// The memory Storage shares with the file bridge (supervisor.c): the window
+/// and, after it, the page that says whose turn it is (turn.rs).
+pub fn shared() -> *mut u8 {
+    thread_local!(static SHARED: std::cell::UnsafeCell<Box<[u64]>> = std::cell::UnsafeCell::new(vec![0; (vfsproto::WINDOW + 4096) / 8].into()));
+    SHARED.with(|s| unsafe { (*s.get()).as_mut_ptr() as *mut u8 })
+}
+type SlotHandler = Box<dyn FnMut(bool, u32, u32, &mut [u8]) -> Message>;
+thread_local!(static SLOT_HANDLER: RefCell<Option<SlotHandler>> = const { RefCell::new(None) });
+/// What stands for storage.rs `ota::serve` (requests with SLOT); None: nothing.
+pub fn set_slot_handler(handler: Option<SlotHandler>) {
+    SLOT_HANDLER.with(|h| *h.borrow_mut() = handler);
+}
+/// storage.rs's loop, when Runtime's worker calls: Storage does what the file
+/// bridge asks, if it asks for something. `did` hears what.
+pub fn rung(did: &mut dyn FnMut(turn::Words, &[u8])) -> Message {
+    use crate::protocol::{DENIED, EXECUTE, OFFLINE};
+    const SLOT: u32 = crate::filebridge::bridge::proto::SLOT;
+    let win = unsafe { core::slice::from_raw_parts_mut(shared(), vfsproto::WINDOW) };
+    let turn = unsafe { &*(shared().add(vfsproto::WINDOW) as *const turn::Turn) };
+    let asked = turn.serve(|words| {
+        did(words, win);
+        let [op, value, arg] = words;
+        let slot = (value & SLOT != 0).then(|| SLOT_HANDLER.with(|h| h.borrow_mut().as_mut().map(|f| f(op == EXECUTE, value & !SLOT, arg, win)))).flatten();
+        let r = slot.unwrap_or_else(|| {
+            STORAGE.with(|s| match s.borrow_mut().as_mut() {
+                Some(st) => st.mount.asked(&mut st.d, win, words, clock::now_ns() / 1_000_000_000),
+                None => Message::error(OFFLINE),
+            })
+        });
+        [r.op, r.value, r.arg]
+    });
+    if asked { Message::result(0) } else { Message::error(DENIED) }
 }
 
 /// Display's requests to the key block (storage.rs, Display's badge): the

@@ -27,7 +27,7 @@
     "id": 6,
     "name": "storage",
     "required": false,
-    "version": 3
+    "version": 4
   },
   {
     "id": 7,
@@ -87,6 +87,6 @@
     "id": 29,
     "name": "files",
     "required": false,
-    "version": 1
+    "version": 2
   }
 ]

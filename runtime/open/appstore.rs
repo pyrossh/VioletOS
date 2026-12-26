@@ -24,9 +24,9 @@
 //! older state), one whose tag does not verify, and every program whose
 //! SHA-256 is not the table's are refused before anything is put in /apps;
 //! nothing is run that was not installed by this system under this
-//! generation. A directory an earlier build wrote (no tag) is taken once if
-//! it is newer than the record, or if the record has no generation yet (the
-//! first boot of this build), and sealed at once. The hash table and a new
+//! generation. A directory without a tag is refused like one with a wrong tag:
+//! nobody can say who wrote it. (The builds before November 28, 2026 wrote
+//! none; their apps have to be installed again.) The hash table and a new
 //! program never go over a program the current directory names, so a cut
 //! before the new directory is durable leaves the apps as they were. Not
 //! covered: putting back an older /data record from a saved image of the
@@ -92,8 +92,6 @@ pub const INSTALLER: &str = "/apps/agent";
 pub const CHECK_OK: u64 = 0;
 pub const CHECK_STALE: u64 = 1;
 pub const CHECK_BAD: u64 = 2;
-pub const CHECK_NEWER: u64 = 3;
-pub const CHECK_FIRST: u64 = 4;
 
 /// The app extent and Storage's tag, as this file reaches them.
 pub trait Medium {
@@ -106,7 +104,7 @@ pub trait Medium {
     fn seal(&mut self, generation: u32, digest: &[u8; 32]) -> Option<[u8; 32]>;
     /// APPS_CHECK: Storage's verdict (CHECK_*), and the record's generation
     /// and whether it has one. None: Storage could not answer.
-    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: Option<&[u8; 32]>) -> Option<(u64, u32, bool)>;
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)>;
 }
 
 #[derive(Clone, Default)]
@@ -287,9 +285,10 @@ pub fn valid_name(name: &str) -> bool {
 struct Dir {
     generation: u32,
     entries: Vec<Entry>,
-    /// The hash table (first sector, bytes) and the tag, if it has them.
+    /// The hash table (first sector, bytes), if it has one. One without was
+    /// written without a tag too, and has zeros in its place.
     table: Option<(u32, u32)>,
-    tag: Option<[u8; 32]>,
+    tag: [u8; 32],
     raw: Vec<u8>,
 }
 
@@ -305,9 +304,8 @@ fn decode(raw: &[u8]) -> Option<Dir> {
         }
         entries.push(Entry { name, title: text(&e[24..48]), first: word(e, 48), len: word(e, 52), crc: word(e, 56), time: word(e, 60), ..Entry::default() });
     }
-    let sealed = word(raw, 16) == SEALED;
-    let table = sealed.then(|| (word(raw, 20), word(raw, 24)));
-    let tag = sealed.then(|| raw[TAG_AT..TAG_AT + 32].try_into().unwrap());
+    let table = (word(raw, 16) == SEALED).then(|| (word(raw, 20), word(raw, 24)));
+    let tag = raw[TAG_AT..TAG_AT + 32].try_into().unwrap();
     Some(Dir { generation: word(raw, 8), entries, table, tag, raw: raw[..2048].to_vec() })
 }
 
@@ -379,12 +377,12 @@ fn protection_data(entries: &[Entry]) -> Vec<u8> {
     out
 }
 
-fn restore_protection(m: &mut dyn Medium, entries: &mut [Entry], tagged: bool, size: u32) -> bool {
+fn restore_protection(m: &mut dyn Medium, entries: &mut [Entry], size: u32) -> bool {
     let Some(meta) = entries.iter().find(|e| e.name == PROTECTION_ENTRY) else { return true; };
     let start = 8 + PROTECTION_MARKER.len() + PROTECTION_MAGIC.len();
     let sectors = meta.len.div_ceil(512);
     let mut data = Vec::new();
-    if !tagged || meta.first < FIRST_DATA || meta.first.saturating_add(sectors) > size
+    if meta.first < FIRST_DATA || meta.first.saturating_add(sectors) > size
         || (meta.len as usize) < start || (meta.len as usize) > start + ENTRIES * PROTECTION_RECORD
         || !m.read(meta.first, sectors, &mut data) || data.len() < meta.len as usize { return false; }
     data.truncate(meta.len as usize);
@@ -413,9 +411,11 @@ impl Store {
             return store;
         }
         store.sectors = size;
-        // (generation, copy, directory, tagged) of the copy to use.
-        let mut best: Option<(u32, u32, Dir, bool)> = None;
-        let mut refused: Option<(u32, u64)> = None;
+        // (generation, copy, directory) of the copy to use.
+        let mut best: Option<(u32, u32, Dir)> = None;
+        // (generation, what is wrong with it) of one that is not used.
+        let mut refused: Option<(u32, &str)> = None;
+        const CHANGED: &str = "changed outside VioletOS";
         let mut record = None;
         for copy in 0..2 {
             let mut raw = Vec::new();
@@ -434,13 +434,13 @@ impl Store {
                     let sectors = bytes.div_ceil(512);
                     if bytes as usize != dir.entries.len() * 32 || first < FIRST_DATA || first.saturating_add(sectors) > size || !m.read(first, sectors, &mut t) || t.len() < bytes as usize {
                         store.write_blocked = true;
-                        refused = Some((dir.generation, CHECK_BAD));
+                        refused = Some((dir.generation, CHANGED));
                         continue;
                     }
                     t.truncate(bytes as usize);
                     if !decode_hashes(&mut dir.entries, &t) {
                         store.write_blocked = true;
-                        refused = Some((dir.generation, CHECK_BAD));
+                        refused = Some((dir.generation, CHANGED));
                         continue;
                     }
                     t
@@ -448,30 +448,32 @@ impl Store {
                 None => Vec::new(),
             };
             let d = digest(&dir.raw, &table);
-            let Some((verdict, gen, on)) = m.check(dir.generation, &d, dir.tag.as_ref()) else {
+            let Some((verdict, gen, on)) = m.check(dir.generation, &d, &dir.tag) else {
                 log!("installed apps: Storage could not check the directory; none loaded");
                 store.write_blocked = true;
                 return store;
             };
             record = Some((gen, on));
             match verdict {
-                CHECK_OK | CHECK_NEWER | CHECK_FIRST => {
+                CHECK_OK => {
                     if best.as_ref().map_or(true, |b| dir.generation.wrapping_sub(b.0) as i32 > 0) {
-                        best = Some((dir.generation, copy, dir, verdict == CHECK_OK));
+                        best = Some((dir.generation, copy, dir));
                     }
                 }
-                v => refused = Some((dir.generation, v)),
+                _ if dir.table.is_none() => refused = Some((dir.generation, "written without a seal")),
+                CHECK_STALE => refused = Some((dir.generation, "put back from an older state")),
+                _ => refused = Some((dir.generation, CHANGED)),
             }
         }
-        let Some((generation, copy, mut dir, tagged)) = best else {
+        let Some((generation, copy, mut dir)) = best else {
             match (refused, record) {
-                (Some((g, v)), Some((want, true))) => {
-                    log!("installed apps: the directory was {} (generation {}, the record has {}); no app is loaded", if v == CHECK_STALE { "put back from an older state" } else { "changed outside VioletOS" }, g, want);
+                (Some((g, why)), Some((want, true))) => {
+                    log!("installed apps: the directory was {} (generation {}, the record has {}); no app is loaded", why, g, want);
                     // The next install is above the record, over copy 0.
                     store.generation = want;
                     store.copy = 1;
                 }
-                (Some((g, _)), _) => log!("installed apps: the directory (generation {}) does not verify; no app is loaded", g),
+                (Some((g, why)), _) => log!("installed apps: the directory was {} (generation {}); no app is loaded", why, g),
                 _ => log!("installed apps: none yet ({} KiB free)", (store.sectors - FIRST_DATA) / 2),
             }
             return store;
@@ -481,7 +483,7 @@ impl Store {
         if let Some((first, bytes)) = dir.table {
             store.table = (first, bytes.div_ceil(512));
         }
-        if !restore_protection(m, &mut dir.entries, tagged, size) {
+        if !restore_protection(m, &mut dir.entries, size) {
             log!("installed apps: protected release directory unavailable or incompatible; no apps loaded, writes refused");
             store.write_blocked = true;
             store.entries = dir.entries;
@@ -553,8 +555,8 @@ impl Store {
                 // A chunked bundle checks only its metadata hash at boot (chunks are checked
                 // on first read); non-chunked large bundles verify in the background, and
                 // smaller ones verify synchronously before mounting.
-                let chunked = tagged && hdr.chunked();
-                if !chunked && tagged && e.len > EAGER_BUNDLE {
+                let chunked = hdr.chunked();
+                if !chunked && e.len > EAGER_BUNDLE {
                     kept.push(e.clone());
                     e.bundle = true;
                     log!("installed apps: bundle {} ({} KiB) is checked in the background before it is mounted", e.name, e.len / 1024);
@@ -563,21 +565,13 @@ impl Store {
                     continue;
                 }
                 if !chunked {
-                    let Some((got_hash, got_crc)) = hash_extent(m, e.first, e.len) else {
+                    let Some(hash) = hash_extent(m, e.first, e.len) else {
                         log!("installed apps: cannot verify bundle {}", e.name);
                         continue;
                     };
-                    if tagged {
-                        if got_hash != e.hash {
-                            log_refused(&e.name);
-                            continue;
-                        }
-                    } else {
-                        if got_crc != e.crc {
-                            log_damaged(&e.name);
-                            continue;
-                        }
-                        e.hash = got_hash;
+                    if hash != e.hash {
+                        log_refused(&e.name);
+                        continue;
                     }
                 }
                 let Some(meta_end) = hdr.metadata_end() else { continue };
@@ -614,17 +608,9 @@ impl Store {
             }
             data.truncate(e.len as usize);
             let mut e = e;
-            if tagged {
-                if super::sha256(&data) != e.hash {
-                    log_refused(&e.name);
-                    continue;
-                }
-            } else {
-                if crc32(&data) != e.crc {
-                    log_damaged(&e.name);
-                    continue;
-                }
-                e.hash = super::sha256(&data);
+            if super::sha256(&data) != e.hash {
+                log_refused(&e.name);
+                continue;
             }
             kept.push(e.clone());
             let decoded = if is_compressed(&data) { expand(&data) } else { Ok(data) };
@@ -653,9 +639,9 @@ impl Store {
                 store.entries.push(e);
             }
         }
-        if (!tagged || reclaimed) && !store.write_blocked {
-            // Either an earlier untagged build or an entry superseded by an
-            // OTA system image: re-seal now with only `kept` entries.
+        if reclaimed && !store.write_blocked {
+            // An entry superseded by an OTA system image: re-seal now with
+            // only `kept` entries.
             let mut loaded = store.entries.clone();
             if store.commit(m, kept) {
                 loaded.retain(|e| e.name != PROTECTION_ENTRY);
@@ -667,7 +653,7 @@ impl Store {
             store.entries = loaded;
         }
         store.titles(fs, None);
-        if tagged && !reclaimed {
+        if !reclaimed {
             log!("installed apps: directory generation {} checked", generation);
         }
         log!("installed apps: {} loaded in {} ms", store.entries.len(), (super::sys::now_ns() - start) / 1_000_000);
@@ -743,7 +729,7 @@ impl Store {
         if !m.write(first, &table) || !m.flush() || !m.write(target * DIR_SECTORS, &raw) || !m.flush() {
             return false;
         }
-        let _ = m.check(generation, &d, Some(&tag));
+        let _ = m.check(generation, &d, &tag);
         self.generation = generation;
         self.copy = target;
         self.table = (first, sectors);
@@ -1107,7 +1093,7 @@ impl Store {
             .filter(|file| file.flags == super::bundle::FLAG_EXEC && file.offset % 512 == 0 && file.len != 0)
             .ok_or("protected release requires a native executable")?;
         if !m.flush() { return Err("write failed"); }
-        if hash_extent(m, u.first, total_len).map(|(digest, _)| digest) != Some(provenance.artifact) {
+        if hash_extent(m, u.first, total_len) != Some(provenance.artifact) {
             return Err("protected release readback mismatch");
         }
         let start = u.first.checked_add(executable.offset / 512).ok_or("invalid executable")?;
@@ -1123,7 +1109,7 @@ impl Store {
             let plan = super::procmgr::elf::plan_head(&head, u64::from(executable.len))?;
             if plan.interp { return Err("protected release requires a static executable"); }
         }
-        let (digest, _) = hash_extent(m, start, executable.len).ok_or("cannot measure executable")?;
+        let digest = hash_extent(m, start, executable.len).ok_or("cannot measure executable")?;
         let predecessor = match self.entries.iter().find(|e| e.name == name) {
             Some(entry) => Some(entry.protected.clone().ok_or("existing install lacks protected provenance")?),
             None => None,
@@ -1505,11 +1491,6 @@ fn log_refused(name: &str) {
 }
 
 #[inline(never)]
-fn log_damaged(name: &str) {
-    log!("installed apps: {} is damaged and was skipped", name);
-}
-
-#[inline(never)]
 fn log_bundle_err(name: &str, why: &str) {
     log!("installed apps: bundle {}: {}", name, why);
 }
@@ -1601,9 +1582,8 @@ pub fn parse_hex32(digest: &str) -> Option<[u8; 32]> {
 }
 
 /// Hash `len` bytes starting at `first` sector in 64 KiB streaming chunks.
-fn hash_extent(m: &mut dyn Medium, first: u32, len: u32) -> Option<([u8; 32], u32)> {
+fn hash_extent(m: &mut dyn Medium, first: u32, len: u32) -> Option<[u8; 32]> {
     let mut sha = super::bundle::Sha256::new();
-    let mut crc = !0u32;
     let mut done: u32 = 0;
     let mut buf = Vec::new();
     while done < len {
@@ -1614,12 +1594,10 @@ fn hash_extent(m: &mut dyn Medium, first: u32, len: u32) -> Option<([u8; 32], u3
             return None;
         }
         let take = (rem as usize).min(buf.len());
-        let slice = &buf[..take];
-        sha.update(slice);
-        crc = crc32_update(crc, slice);
+        sha.update(&buf[..take]);
         done += take as u32;
     }
-    Some((sha.finish(), !crc))
+    Some(sha.finish())
 }
 
 /// Demand-read up to `len` bytes from a mounted VBDL1 bundle file at `offset`.
@@ -1771,17 +1749,17 @@ mod tests {
         assert_eq!(d.entries[0].name, "scorekeeper");
         assert_eq!(d.entries[0].title, "Scorekeeper");
         assert_eq!(d.entries[0].len, 1000);
-        assert_eq!((d.table, d.tag), (Some((20, 32)), Some([7; 32])));
+        assert_eq!((d.table, d.tag), (Some((20, 32)), [7; 32]));
         let mut bad = raw.clone();
         bad[100] ^= 1;
         assert!(decode(&bad).is_none());
-        // An earlier build's directory: no table, no tag, still read.
+        // One without a seal: still read, so that Storage refuses it, and the log says so.
         raw[16..32].fill(0);
         raw[TAG_AT..].fill(0);
         let crc = crc32(&raw[16..2048]);
         raw[12..16].copy_from_slice(&crc.to_le_bytes());
         let d = decode(&raw).unwrap();
-        assert_eq!((d.table, d.tag, d.entries.len()), (None, None, 1));
+        assert_eq!((d.table, d.tag, d.entries.len()), (None, [0; 32], 1));
     }
     #[test]
     fn only_compiled_programs_are_apps() {

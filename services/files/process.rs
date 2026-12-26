@@ -3,10 +3,12 @@
 //!
 //! One thread, one endpoint, which only the Open Runtime holds. The
 //! supervisor maps this process Storage's 64 KiB window (the one the Open
-//! Runtime had), a 64 KiB window shared with the Open Runtime, and a
-//! Runtime endpoint under its own badge, which Runtime serves APPSTORE
-//! requests (Storage's lane) on and nothing else; the process manager maps
-//! its heap (pages.rs FILES_HEAP_PAGES) at the Open Runtime's first request.
+//! Runtime had) and the page beside it that says what is asked and whose
+//! turn it is (services/storage/turn.rs), a 64 KiB window shared with the
+//! Open Runtime, and a Runtime endpoint under its own badge, on which Runtime
+//! serves Storage's lane (APPSTORE: it wakes Storage, no more) and nothing
+//! else; the process manager maps its heap (pages.rs FILES_HEAP_PAGES) at the
+//! Open Runtime's first request.
 //! Its own thread, to step below Storage's lane while it waits for it. No
 //! other capability. server.rs answers.
 #[path = "../../runtime/open/heap.rs"]
@@ -47,8 +49,10 @@ pub mod syscall {
 pub mod sys {
     /// supervisor.c FILES_SLOT_RUNTIME.
     pub const SLOT_RUNTIME: u32 = 2;
-    /// supervisor.c FILES_STORAGE_WINDOW.
-    pub const STORAGE_WINDOW: usize = 0x0931_0000;
+    /// supervisor.c FILES_STORAGE_WINDOW, and right after it FILES_TURN.
+    pub fn storage_window() -> *mut u8 {
+        0x0931_0000 as *mut u8
+    }
     extern "C" {
         /// transport.c: this thread's priority (its TCB is slot 12, supervisor.c FILES_SLOT_TCB).
         fn set_own_priority(priority: u32) -> i32;

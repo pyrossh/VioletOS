@@ -18,6 +18,7 @@ The third is what ties a model to the phone: code that starts to do something el
 | [Consent](Consent.tla) | Does an app get the microphone only if the person said so? | [Display](../../system/compositor/server.rs), [sysui.rs](../../runtime/open/sysui.rs) |
 | [Memory](Memory.tla) | Can an app see another's memory, or what was there before it? | [the process manager](../../system/procmgr), [pool.rs](../../runtime/open/pool.rs) |
 | [Calls](Calls.tla) | Whose system call is it, and does each get its answer, also when the Open Runtime fails? | [mod.rs](../../runtime/open/mod.rs), [contain.rs](../../runtime/open/contain.rs), [the process manager](../../system/procmgr) |
+| [Window](Window.tla) | What can Runtime do to what the file bridge asks of Storage, which it passes on, and does each of the two see what the other wrote, on another core? | [turn.rs](../../services/storage/turn.rs) |
 | [Phone](Phone.tla) | And all of it together: what is lost if a part of the system is in evil hands? | The wiring comes from the supervisor's source ([wiring.py](wiring.py)) |
 
 Each file starts with the code it follows and what it leaves out.
@@ -31,17 +32,17 @@ This is not a list of holes. It says what one would be worth, and so where a bug
 | In evil hands | What that costs |
 |:--|:--|
 | `DISPLAY` `GPU` `STORAGE` `TOUCH` | everything |
-| `FILES` `OPEN_RT` `PROCMGR` `RUNTIME` `WORKER_STORAGE` | files, screens, typing, microphone, camera, location, network |
+| `FILES` `OPEN_RT` `PROCMGR` | files, screens, typing, microphone, camera, location, network |
 | `RADIO` | typing, microphone, location, network |
 | `SENTINEL` | screens, microphone, camera, location |
-| `WORKER_RADIO` | location, network |
+| `RUNTIME` `WORKER_RADIO` | location, network |
 | `AUDIO` | microphone |
 | `BT` | typing |
 | `CAMERA` | camera |
 | `NET` | network |
-| `FINGERPRINT` `LAUNCHER` `PACKAGES` `POWER` `WATCH` `WIFI` `WORKER_DISPLAY` `WORKER_PACKAGES` `WORKER_POWER` `WORKER_TOUCH` | nothing |
+| `FINGERPRINT` `LAUNCHER` `PACKAGES` `POWER` `WATCH` `WIFI` `WORKER_DISPLAY` `WORKER_PACKAGES` `WORKER_POWER` `WORKER_STORAGE` `WORKER_TOUCH` | nothing |
 
-The names are the supervisor's. `OPEN_RT` is the Open Runtime, which serves the apps' system calls; `PROCMGR` starts and ends them; `SENTINEL` says what an app may do. `FILES` brings the apps' files and programs from `STORAGE`. `RUNTIME` passes requests on, through one `WORKER` for each service it asks. Whoever can swap an installed app's program on its way from the flash has what that app has, so `FILES`, `RUNTIME` and `WORKER_STORAGE` stand in the second row.
+The names are the supervisor's. `OPEN_RT` is the Open Runtime, which serves the apps' system calls; `PROCMGR` starts and ends them; `SENTINEL` says what an app may do. `FILES` brings the apps' files and programs from `STORAGE`. `RUNTIME` passes requests on, through one `WORKER` for each service it asks. Whoever can swap an installed app's program on its way from the flash has what that app has, so `FILES` stands in the second row. `RUNTIME` and `WORKER_STORAGE` stood there too until December 2026: what the bridge asked of Storage went through them, and they could have a new directory of the programs read out of an evil app's bytes. Now they only wake Storage (Window).
 
 "Everything" adds the passcode, the lock, the data of a phone that was off, and which system starts. Only four parts can cost those. With **all the others taken at once**, and every app, nobody gets the passcode, or past the lock, or at the data of a phone that was off, or a system of their own onto the phone: a run of its own checks that. "Network" is what goes over it unencrypted, and the Wi-Fi password.
 
@@ -49,11 +50,10 @@ The table is the checker's own answer. `test_tla.py` compares it, and prints the
 
 ### Known to be open
 
-- **An installed app's program, if Runtime is taken over.** The programs' directory is sealed, but Storage reads whichever sectors Runtime names, and a directory without a seal is taken if it is newer than the last one, because systems from before the seal write none. So Runtime can have the directory read from the bytes of an evil app, and other programs then stand in the installed apps' places (tried on the host, with the shipped code). Storage could prevent that: take such a directory only if it finds it in its place on the flash itself, and let nothing without a seal be written there. (An app packed with `vbundle.py --whole-hash` would stay open: its pages are checked at the start, not when they are read.)
 - **Mobile data on the Moto G Play.** In a build with it, `RADIO` belongs in the first row. Radio drives the chip that moves the data, and two of that chip's three streams go past the IOMMU (`fogona_ipa_smmu_map` in the [loader](../../targets/moto-g-play-2024/loader/loader.c)). A chip of this kind can usually copy any memory it reaches; nobody has tried it here.
 - **Opening the lock with a finger.** Settings has a switch for it on the Moto G Play, but no finger opens the phone today: the fingerprint service reports what it does under other numbers than Display reads (`OP_IDENTIFY` is 2, `FP_CMD_IDENTIFY` 4). Before that is mended, the service has to stop learning new fingers on a locked phone: it does so on the Open Runtime's word alone, so whoever had the Open Runtime could add a thief's finger.
 
-The table counts the first. For the other two, the test expects the checker to find what they would cost.
+The table counts neither: the test expects the checker to find what they would cost.
 
 ## What this does not show
 
@@ -80,7 +80,7 @@ python3 tests/tla/wiring.py              # the wiring, as the last model gets it
 
 The first run takes one to two minutes. The answers are kept in `build/tests/tla`, and after that only what changed is asked again, so it is done in about 5 seconds. `--all` takes about 15 minutes the first time.
 
-On December 26, 2026, 22 runs kept their promises in 279,195 states, all 75 broken forms broke the promise they should, and the shipped code answered 757,477 requests in 61,552 states as the models say. With `--all` it was 46 runs in 9,819,985 states and 1,567,373 requests.
+On December 26, 2026, 24 runs kept their promises in 282,568 states, all 87 broken forms broke the promise they should, and the shipped code answered 758,589 requests in 62,150 states as the models say. With `--all` it was 49 runs in 10,169,913 states and 1,568,485 requests.
 
 ## Changing something
 

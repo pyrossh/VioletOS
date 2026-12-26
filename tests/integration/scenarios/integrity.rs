@@ -54,12 +54,10 @@ impl Medium for Io {
         let (status, _, data) = ask(proto::APPS_SEAL, &d);
         (status == 0).then(|| data[..32].try_into().unwrap())
     }
-    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: Option<&[u8; 32]>) -> Option<(u64, u32, bool)> {
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)> {
         let mut d = generation.to_le_bytes().to_vec();
         d.extend_from_slice(digest);
-        if let Some(t) = tag {
-            d.extend_from_slice(t);
-        }
+        d.extend_from_slice(tag);
         let (status, value, data) = ask(proto::APPS_CHECK, &d);
         (status == 0).then(|| (value, u32::from_le_bytes(data[..4].try_into().unwrap()), data[4] != 0))
     }
@@ -192,8 +190,9 @@ fn the_app_store_and_the_data_record_put_back_together_are_not_noticed() {
     assert_eq!(app(&w, "notes"), Some(program("notes 1.0")));
 }
 
-/// A directory as the builds before integrity wrote it (no table, no tag).
-fn untagged(generation: u32, entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
+/// A directory that Storage did not seal (no table, no tag), as the builds
+/// before November 28, 2026 wrote it, and as anybody can.
+fn unsealed(generation: u32, entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
     let mut raw = vec![0u8; 2048];
     raw[..8].copy_from_slice(b"VAPPS1\0\0");
     raw[8..12].copy_from_slice(&generation.to_le_bytes());
@@ -210,42 +209,106 @@ fn untagged(generation: u32, entries: &[(&str, u32, &[u8])]) -> Vec<u8> {
     raw
 }
 
+/// The copy of the directory that Storage sealed.
+fn sealed_copy() -> u32 {
+    let sealed = |copy: &u32| {
+        let mut raw = Vec::new();
+        Io.read(4 * copy, 1, &mut raw) && raw.starts_with(b"VAPPS1") && raw[16] == 2
+    };
+    (0..2).find(sealed).expect("one is sealed")
+}
+
 #[test]
-fn an_app_store_an_earlier_build_wrote_is_taken_once_and_sealed() {
+fn a_directory_without_a_seal_is_never_taken() {
     let mut w = phone();
-    // What gaps-wave1's appstore.rs left: its program at sector 8, its directory in copy 0.
-    let old = program("from an earlier build");
-    assert!(Io.write(8, &old) && Io.write(0, &untagged(3, &[("old", 8, &old)])) && Io.flush());
-    let disk = crate::storage::disk().unwrap();
-    let as_left = sectors(&disk, APPS, 8);
+    let (notes, other) = (program("notes"), program("nobody can say who wrote this"));
+    // Before anything was installed. Installing goes on from there.
+    assert!(Io.write(8000, &other) && Io.write(0, &unsealed(3, &[("notes", 8000, &other)])) && Io.flush());
     let mut store = Store::load(&mut w.rt.fs, &mut Io);
-    assert_eq!(w.logged("installed apps: directory sealed (generation 4)"), 1, "{}", w.log());
-    assert_eq!(app(&w, "old"), Some(old.clone()));
-    // A newer one it writes later (another branch's image on the phone) is
-    // taken too, and sealed: an install by the earlier build after this one.
-    install(&mut w, &mut store, "mine", &program("mine"));
-    let gen5 = sectors(&disk, APPS, 8);
+    assert_eq!(w.logged("installed apps: the directory was written without a seal (generation 3); no app is loaded"), 1, "{}", w.log());
+    assert_eq!(app(&w, "notes"), None);
+    install(&mut w, &mut store, "notes", &notes);
+    // However new it says it is, the sealed copy beside it counts.
     let (image, kept, _) = off(w);
-    let other = program("written by an earlier build since");
-    let copy1 = untagged(6, &[("old", 8, &old), ("later", 4000, &other)]);
     let mut w = on(&image, &kept, 9);
-    assert!(Io.write(4000, &other) && Io.write(4, &copy1) && Io.flush());
+    let newest = unsealed(1_000_000, &[("notes", 8000, &other)]);
+    assert!(Io.write(8000, &other) && Io.write(4 * (1 - sealed_copy()), &newest) && Io.flush());
     Store::load(&mut w.rt.fs, &mut Io);
-    assert_eq!(w.logged("installed apps: directory sealed (generation 7)"), 1, "{}", w.log());
-    assert_eq!(app(&w, "later"), Some(other));
-    let (image, kept, disk2) = off(w);
-    // An untagged directory put back from before the seal is not taken again.
-    put(&disk2, APPS, &as_left);
+    assert_eq!(w.logged("installed apps: directory generation 1 checked"), 1, "{}", w.log());
+    assert_eq!(app(&w, "notes"), Some(notes));
+    // With no sealed copy there is no app, and what is installed then counts again.
+    let (image, kept, _) = off(w);
     let mut w = on(&image, &kept, 10);
-    Store::load(&mut w.rt.fs, &mut Io);
-    assert!(w.logged("no app is loaded") == 1, "{}", w.log());
-    assert_eq!(app(&w, "old"), None);
-    drop(w);
-    // Nor the tagged one of generation 5.
-    put(&disk2, APPS, &gen5);
+    assert!(Io.write(0, &newest) && Io.write(4, &newest) && Io.flush());
+    let mut store = Store::load(&mut w.rt.fs, &mut Io);
+    assert_eq!(w.logged("written without a seal (generation 1000000, the record has 1); no app is loaded"), 1, "{}", w.log());
+    assert!(store.entries.is_empty() && app(&w, "notes").is_none());
+    install(&mut w, &mut store, "clock", &program("clock"));
+    let (image, kept, _) = off(w);
     let mut w = on(&image, &kept, 11);
-    Store::load(&mut w.rt.fs, &mut Io);
-    assert_eq!(w.logged("put back from an older state"), 1, "{}", w.log());
+    let store = Store::load(&mut w.rt.fs, &mut Io);
+    assert_eq!((store.entries.len(), app(&w, "clock")), (1, Some(program("clock"))), "{}", w.log());
+}
+
+/// `Io`, but the directory is read from the bytes of an app somebody made for this.
+struct Elsewhere(u32);
+impl Medium for Elsewhere {
+    fn sectors(&mut self) -> u32 {
+        Io.sectors()
+    }
+    fn read(&mut self, first: u32, count: u32, out: &mut Vec<u8>) -> bool {
+        Io.read(if first < 8 { self.0 + first } else { first }, count, out)
+    }
+    fn write(&mut self, first: u32, data: &[u8]) -> bool {
+        Io.write(first, data)
+    }
+    fn flush(&mut self) -> bool {
+        Io.flush()
+    }
+    fn seal(&mut self, generation: u32, digest: &[u8; 32]) -> Option<[u8; 32]> {
+        Io.seal(generation, digest)
+    }
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)> {
+        Io.check(generation, digest, tag)
+    }
+}
+
+/// How one app's program could take the place of another's until December 2026,
+/// with Runtime in evil hands: it named the sectors that Storage read.
+#[test]
+fn an_apps_own_bytes_are_not_taken_for_the_directory() {
+    let swapped = program("not your notes");
+    // The app brings, on a sector's edge, both copies of a directory, and the program that is "notes" there.
+    let bait = |at: u32| {
+        let mut bytes = program("bait");
+        bytes.resize(bytes.len().next_multiple_of(512), 0);
+        for generation in [1_000_000, 1_000_001] {
+            bytes.extend(unsealed(generation, &[("notes", at + 8, &swapped)]));
+        }
+        bytes.extend(&swapped);
+        bytes
+    };
+    let installed = |at: u32| {
+        let mut w = phone();
+        let mut store = Store::load(&mut w.rt.fs, &mut Io);
+        install(&mut w, &mut store, "notes", &program("notes"));
+        install(&mut w, &mut store, "bait", &bait(at));
+        let there = (8..APP_SECTORS as u32).find(|s| {
+            let mut raw = Vec::new();
+            Io.read(*s, 1, &mut raw) && raw.starts_with(b"VAPPS1")
+        });
+        (w, there.expect("its bytes are on the disk as they are"))
+    };
+    // Where they land is no secret: at the same place on every phone.
+    let at = installed(0).1;
+    let (w, there) = installed(at);
+    assert_eq!(there, at);
+    let (image, kept, _) = off(w);
+    let mut w = on(&image, &kept, 12);
+    let store = Store::load(&mut w.rt.fs, &mut Elsewhere(at));
+    assert!(app(&w, "notes") != Some(swapped), "the other program stands in its place");
+    assert_eq!(w.logged("written without a seal (generation 1000001, the record has 2); no app is loaded"), 1, "{}", w.log());
+    assert!(store.entries.is_empty());
 }
 
 #[test]
@@ -319,7 +382,7 @@ impl Medium for Cut {
     fn seal(&mut self, generation: u32, digest: &[u8; 32]) -> Option<[u8; 32]> {
         Io.seal(generation, digest)
     }
-    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: Option<&[u8; 32]>) -> Option<(u64, u32, bool)> {
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)> {
         if self.quiet {
             return None;
         }
@@ -824,7 +887,7 @@ impl Medium for Counted {
     fn seal(&mut self, generation: u32, digest: &[u8; 32]) -> Option<[u8; 32]> {
         Io.seal(generation, digest)
     }
-    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: Option<&[u8; 32]>) -> Option<(u64, u32, bool)> {
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)> {
         Io.check(generation, digest, tag)
     }
 }

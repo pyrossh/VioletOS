@@ -38,6 +38,7 @@ mod memory;
 mod packages;
 mod value;
 mod vault;
+mod window;
 
 use value::Value;
 
@@ -84,6 +85,7 @@ fn main() {
         "consent" => consent::play(&rows),
         "memory" => memory::play(&rows),
         "calls" => calls::play(&rows),
+        "window" => window::play(&rows),
         _ => panic!("no such model: {model}"),
     };
     println!("{model}: the shipped code does what the model says: {requests} requests in {} states", rows.len());

@@ -82,7 +82,7 @@ mod ota {
             Err(Error::Unavailable | Error::Io) => Message::error(OFFLINE),
         }
     }
-    /// The Open Runtime / File Bridge requests (badge 3), through the 64 KiB app window.
+    /// The file bridge's requests about the inactive slot, through the 64 KiB app window.
     pub fn serve(d: &mut Disk, u: &mut FogonaAbUpdater, write: bool, value: u32, count: u32) -> Message {
         let mut m = Raw(d);
         if !write && value == 0 && count == 0 {
@@ -243,7 +243,7 @@ mod ota {
             Err(Error::Unavailable | Error::Io) => Message::error(OFFLINE),
         }
     }
-    /// The Open Runtime's requests (badge 3), through the app window.
+    /// The file bridge's requests about the inactive slot, through the app window.
     pub fn serve(d: &mut Disk, u: &mut Updater, write: bool, value: u32, count: u32) -> Message {
         let mut m = Raw(d);
         if !write && value == 0 && count == 0 {
@@ -363,8 +363,15 @@ mod ota {
 #[cfg(slot_mark)]
 const MARK_SLOT: u32 = 0x4f54_414b;
 
-/// The 64 KiB window shared with the Open Runtime for the app extent.
+/// The 64 KiB window shared with the file bridge (services/files): /data's
+/// requests, and the sectors of the app extent and of a system update.
 const APP_WINDOW: *mut u8 = 0x0d30_0000 as *mut u8;
+/// The page beside it, the file bridge's too: what it asks, and whose turn it
+/// is with the window (supervisor.c STORAGE_TURN).
+const TURN: *const turn::Turn = 0x0d31_0000 as *const turn::Turn;
+/// The badge of Runtime's Storage worker, which wakes this service for the
+/// file bridge (supervisor.c RUNTIME).
+const RUNTIME_WORKER: u32 = 3;
 /// The page shared with Display for the passcode's requests (supervisor.c).
 const KEY_WINDOW: *mut u8 = 0x0d32_0000 as *mut u8;
 /// The 64 KiB window shared with Fingerprint alone for `.fp.db` & W-LUN 0xC4 RPMB courier (supervisor.c).
@@ -414,21 +421,11 @@ fn publish_bluetooth_key() {
 /// disk is lent to it for the length of one call.
 #[path = "mount.rs"]
 mod mount;
+#[path = "turn.rs"]
+mod turn;
 static mut MOUNT: mount::Mount = mount::Mount::new();
 fn data() -> &'static mut mount::Mount {
     unsafe { &mut *core::ptr::addr_of_mut!(MOUNT) }
-}
-
-/// Read or write `count` sectors of the installed apps' extent at `first`
-/// through the shared window, under the volume key (mount.rs `apps`). A
-/// count of 0 asks the size (read) or flushes (write).
-fn apps(d: &mut Disk, write: bool, first: usize, count: usize) -> Message {
-    let window = unsafe { core::slice::from_raw_parts_mut(APP_WINDOW, APP_WINDOW_SECTORS * 512) };
-    match data().apps(d, write, first, count, window) {
-        Ok(n) => Message::result(n),
-        Err(mount::AppsError::Denied) => Message::error(DENIED),
-        Err(mount::AppsError::Offline) => Message::error(OFFLINE),
-    }
 }
 
 /// Seconds since boot, from the generic timer (the passcode's back-off).
@@ -569,18 +566,6 @@ pub extern "C" fn storage_task() {
                 continue;
             }
         }
-        #[cfg(any(slot_ota, not(package_catalog)))]
-        if (STORAGE_APPS..STORAGE_APPS + 2).contains(&m.op) && m.value & ota::SLOT != 0 {
-            let response = if badge != 3 {
-                Message::error(DENIED)
-            } else if let Some(d) = disk.as_mut() {
-                ota::serve(d, &mut updater, m.op == STORAGE_APPS + 1, m.value & !ota::SLOT, m.arg)
-            } else {
-                Message::error(OFFLINE)
-            };
-            response.reply();
-            continue;
-        }
         // The handset: mark the boot slot the loader says LK started
         // successful (emmc.rs mark_running_slot). `value` is the loader's
         // "SL" word, passed on by the supervisor; anything else writes nothing.
@@ -714,44 +699,34 @@ pub extern "C" fn storage_task() {
             response.reply();
             continue;
         }
-        // /data, by path (vfsproto.rs): the Open Runtime's requests only,
-        // and of the key block's only the boot's open with no passcode.
-        if (STORAGE_APPS..STORAGE_APPS + 2).contains(&m.op) && m.value & vfsproto::VFS != 0 {
+        // The file bridge's requests. Runtime's message only says that there
+        // is one: what it asks is in the page beside the window, where Runtime
+        // has no part (turn.rs), so nothing in the message counts.
+        if (STORAGE_APPS..STORAGE_APPS + 2).contains(&m.op) {
             let window = unsafe { core::slice::from_raw_parts_mut(APP_WINDOW, vfsproto::WINDOW) };
-            let response = match disk.as_mut() {
-                _ if badge != 3 || m.op != STORAGE_APPS + 1 || m.value != vfsproto::VFS => Message::error(DENIED),
-                // Not the passcode's requests (mount.rs `may`, judged on the
-                // one decode it serves: this window is the Open Runtime's too).
-                Some(d) => {
-                    if data().serve(d, window, m.arg as usize, seconds(), mount::Caller::Runtime) { Message::result(0) } else { Message::error(DENIED) }
-                }
-                // OFFLINE says there never was a disk (nothing was kept); a
-                // disk that was there and is lost now is a failure (EIO).
-                None if had_disk => Message::error(INVALID),
-                None => Message::error(OFFLINE),
-            };
-            response.reply();
+            let asked = badge == RUNTIME_WORKER && unsafe { &*TURN }.serve(|words| {
+                let r = match disk.as_mut() {
+                    #[cfg(any(slot_ota, not(package_catalog)))]
+                    Some(d) if words[1] & ota::SLOT != 0 => ota::serve(d, &mut updater, words[0] == EXECUTE, words[1] & !ota::SLOT, words[2]),
+                    Some(d) => data().asked(d, window, words, seconds()),
+                    // OFFLINE says there never was a disk (nothing was kept); a
+                    // disk that was there and is lost now is a failure (EIO).
+                    None if had_disk && words[1] & vfsproto::VFS != 0 => Message::error(INVALID),
+                    None => Message::error(OFFLINE),
+                };
+                [r.op, r.value, r.arg]
+            });
+            (if asked { Message::result(0) } else { Message::error(DENIED) }).reply();
             continue;
         }
-        if m.op == STORAGE_DIAGNOSTIC && badge == 3 {
+        if m.op == STORAGE_DIAGNOSTIC && badge == RUNTIME_WORKER {
             let mut r = Message::result(0);
             r.put_text(if diagnostic.is_empty() { data().diag() } else { diagnostic });
             r.reply();
             continue;
         }
-        if (STORAGE_APPS..STORAGE_APPS + 2).contains(&m.op) {
-            let response = if badge != 3 {
-                Message::error(DENIED)
-            } else if let Some(d) = disk.as_mut() {
-                apps(d, m.op == STORAGE_APPS + 1, m.value as usize, m.arg as usize)
-            } else {
-                Message::error(OFFLINE)
-            };
-            response.reply();
-            continue;
-        }
         if (STORAGE_FILE..STORAGE_FILE + 8).contains(&m.op) {
-            let response = if badge != 3 {
+            let response = if badge != RUNTIME_WORKER {
                 Message::error(DENIED)
             } else if let Some(d) = disk.as_mut() {
                 files::dispatch(d, &mut stages, m.op - STORAGE_FILE, m).unwrap_or_else(Message::error)

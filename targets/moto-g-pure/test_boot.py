@@ -247,9 +247,12 @@ with TemporaryDirectory() as tmp:
             wait(lambda: f"Radio's Wi-Fi memory IPC: policy {variable('wifi_memory_policy'):#x}",
                  lambda: variable("wifi_memory_checks") > 0)
         if trial:
+            # A confirmed trial ends when the process manager has the whole
+            # pool mapped: hundreds of thousands of pages to take back, each
+            # with an interrupt to every core. That is most of a minute here.
             wait(lambda: "the USB trial did not finish: " + ", ".join(f"{name}={variable(name)}" for name in (
                     "generation", "usb_trial_bytes", "volume_bank", "boot_stages")),
-                 lambda: variable("generation") >= 2 and variable("boot_stages") == 15, 60)
+                 lambda: variable("generation") >= 2 and variable("boot_stages") == 15, 180)
             assert variable("usb_trial_generation") == 1, "candidate was never selected"
             assert variable("usb_trial_bytes") == 0
             if args.diagnostics_trial == "confirm":

@@ -64,19 +64,13 @@ impl super::super::appstore::Medium for AppWindow {
         let a = port.call(&Req { op: APPS_SEAL, ..Req::default() }, b"", &d);
         (a.status == 0).then(|| port.data().get(..32).and_then(|t| t.try_into().ok())).flatten()
     }
-    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: Option<&[u8; 32]>) -> Option<(u64, u32, bool)> {
+    fn check(&mut self, generation: u32, digest: &[u8; 32], tag: &[u8; 32]) -> Option<(u64, u32, bool)> {
         let mut d = [0u8; 68];
         d[..4].copy_from_slice(&generation.to_le_bytes());
         d[4..36].copy_from_slice(digest);
-        let n = match tag {
-            Some(t) => {
-                d[36..].copy_from_slice(t);
-                68
-            }
-            None => 36,
-        };
+        d[36..].copy_from_slice(tag);
         let mut port = Storage(0);
-        let a = port.call(&Req { op: APPS_CHECK, ..Req::default() }, b"", &d[..n]);
+        let a = port.call(&Req { op: APPS_CHECK, ..Req::default() }, b"", &d);
         let r = port.data();
         (a.status == 0 && r.len() >= 8).then(|| (a.value, u32::from_le_bytes(r[..4].try_into().unwrap()), r[4] != 0))
     }

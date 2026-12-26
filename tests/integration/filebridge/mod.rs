@@ -93,6 +93,60 @@ impl data::Link for Wire {
     }
 }
 
+/// Runtime between the bridge and Storage (runtime/router.rs, lanes.rs): it
+/// calls Storage for the bridge, which gets a ticket at once and hears BUSY
+/// under it until its worker is back: here, the first time it asks, so that
+/// what waits for Storage is seen to wait.
+pub fn runtime() -> impl FnMut(Message) -> Message {
+    use crate::protocol::{APPSTORE, BUSY, DENIED, EXECUTE, POLL};
+    let (mut ticket, mut back) = (0, Vec::new());
+    move |m| match (m.op, m.key) {
+        (EXECUTE, APPSTORE) => {
+            ticket += 1;
+            back.push((ticket, false, crate::storage::rung(&mut |_, _| {})));
+            Message::result(ticket)
+        }
+        (POLL, _) => match back.iter().position(|b| b.0 == m.value) {
+            Some(at) if std::mem::replace(&mut back[at].1, true) => back.remove(at).2,
+            Some(_) => Message::error(BUSY),
+            None => Message::error(DENIED),
+        },
+        _ => Message::error(DENIED),
+    }
+}
+
+/// A Runtime in evil hands: whatever it is asked, it calls Storage as often as
+/// it likes, now or for something later, and answers what it likes. `did` gets
+/// what Storage did: the words, and the window as it was then.
+pub fn liar(seed: u64, did: Rc<RefCell<Vec<([u32; 3], Vec<u8>)>>>) -> impl FnMut(Message) -> Message {
+    use crate::protocol::{BUSY, DENIED, OFFLINE};
+    let mut rng = Rng::new(seed);
+    move |_| {
+        for _ in 0..rng.below(3) {
+            crate::storage::rung(&mut |words, win| did.borrow_mut().push((words, win.to_vec())));
+        }
+        match rng.below(8) {
+            0..3 => Message::error(BUSY),
+            3 => Message::error(DENIED),
+            4 => Message::error(OFFLINE),
+            _ => Message::result(rng.below(1 << 30) as u32),
+        }
+    }
+}
+/// Numbers that look random and are the same on every run (splitmix64).
+pub struct Rng(u64);
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed)
+    }
+    pub fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % n as u64) as usize
+    }
+}
+
 /// A phone's Storage (a fresh test disk, the volume opened with the root
 /// key) and a file bridge with /data read in, for this thread's runtime side.
 pub fn phone(apps: Vec<Option<App>>) -> (Runtime, Rc<RefCell<Bridge>>) {
@@ -103,6 +157,7 @@ pub fn phone_with(sectors: usize, apps: Vec<Option<App>>) -> (Runtime, Rc<RefCel
     crate::storage::start(crate::testdisk::TestDisk::new(sectors), crate::storage::mount::Root::Given(crate::storage::root_key()));
     let entropy: Vec<u8> = (0..bridge::data::writeback::proto::ENTROPY).map(|i| (i as u8).wrapping_mul(37) ^ 0xa5).collect();
     let b = Rc::new(RefCell::new(Bridge { server: bridge::server::Server::new(1), window: vec![0; bridge::proto::WINDOW], fault_next: false, seen: Vec::new() }));
+    crate::kernel::ipc::serve(bridge::sys::SLOT_RUNTIME, runtime());
     data::host::set(Box::new(Wire(b.clone())));
     // The Open Runtime's volume key request at boot (volume.rs `unlock`),
     // relayed by the bridge to Storage.
