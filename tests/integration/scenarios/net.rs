@@ -3,7 +3,7 @@
 //! names.rs, loopback.rs, sockaddr.rs and the policy. Radio's own side
 //! (lwIP: a connect that never answers ends in ETIMEDOUT, a slot reused
 //! mid-stream) is `make test-net-lwip`; a real TCP stream through the relay
-//! is `make test-open` (pynet, gonet).
+//! is `make test-open` (rnet, gonet).
 use crate::kernel::clock;
 use crate::open::loopback::{self, Budget, Listener, SERVE_APPS, SERVE_LAN};
 use crate::open::names::{self, Lookup};

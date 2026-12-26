@@ -19,7 +19,7 @@ Every model here is trained on synthetic data from one scenario generator; the p
 | `make test-shield` | End to end with `companion_sim.py`, which runs the same model in PyTorch, in a local test process. No Xcode needed. |
 | `make moto-shield` | The handset image with the demo apps. Flash it with `services/usb-diagnostics/host/moto-flash build/sel4/moto/boot.img`. |
 
-You need the QEMU prerequisites in the main README, Rust 1.91.1 (the version the repo pins; `rustup toolchain install 1.91.1 -t armv7a-none-eabi -t armv7-unknown-linux-musleabihf`), the guest CPython (`python3 tools/build_python.py musl && python3 tools/build_python.py python`), and `make shield-setup` for the Python environment. On macOS, keep `TMPDIR` short (for example `/tmp/vq`): QEMU's control socket path must fit in 104 bytes.
+You need the QEMU prerequisites in the main README, Rust 1.91.1 (the version the repo pins; `rustup toolchain install 1.91.1 -t armv7a-none-eabi -t armv7-unknown-linux-musleabihf`), the musl sysroot (`python3 tools/build_musl.py`), and `make shield-setup` for the host's Python environment. On macOS, keep `TMPDIR` short (for example `/tmp/vq`): QEMU's control socket path must fit in 104 bytes.
 
 ## What the phone enforces by itself
 
@@ -129,7 +129,7 @@ The following sections record the original iPhone demo, including its enforcemen
 
 ### What happened in the demo
 
-The demo apps are Rust open apps in [apps/shield-demo](../apps/shield-demo), so they run on the handset too, which has no Python. The ordinary apps are the built-in ones, Home and Weather, fetching live weather from wttr.in.
+The demo apps are Rust open apps in [apps/shield-demo](../apps/shield-demo), so they run on the handset too. The ordinary apps are the built-in ones, Home and Weather, fetching live weather from wttr.in.
 
 | App | What it does | What Violet Shield does |
 | --- | --- | --- |

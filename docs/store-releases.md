@@ -5,10 +5,11 @@ app's repository. A selectable release needs a compatible asset with its publish
 GitHub SHA-256 digest. The Store resolves the release's actual Git tag to a full
 commit, including annotated tags, and checks the ref again before installing. It
 checks asset length and SHA-256 before committing installation. The existing Get
-and Update routes continue to support older releases without published digests
-and Python source fallback.
+and Update routes continue to support older releases without published digests.
+An app is a compiled Rust program: a repository with only Python source has no
+release the Store can install.
 
-Last Store install records the repository, release tag (or source fallback), source
+Last Store install records the repository, release tag, source
 commit when available, artifact length and digest. The Store marks the receipt pending
 before it commits an installation, then stores and reopens the new receipt. If the
 receipt cannot be committed, the Store reports that source details are unavailable.

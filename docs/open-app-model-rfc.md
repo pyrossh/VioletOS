@@ -1,7 +1,9 @@
 # RFC: Open, Polyglot App Model on Pure seL4
 
-**Status:** Implemented for compiled programs and Python, with TCP, on QEMU and the Moto G Pure; persistent files remain. See [Implementation status](#implementation-status) and the [Open Runtime README](../runtime/open/README.md).
+**Status:** Implemented for compiled programs, with TCP, on QEMU and the Moto G Pure; persistent files remain. See [Implementation status](#implementation-status) and the [Open Runtime README](../runtime/open/README.md).
 **Context:** Prompted by PR #13 (*Music*), where streaming an album required hardcoding `MUSIC_HOST` and `/tracks/NN.mp3` in `Radio`, embedding `minimp3` and playback state in `Audio`, adding a bespoke `MUSIC` key to `Runtime`, and squeezing cover art into 32×32 pixels to stay under the 128 KiB app limit.
+
+**Changed since:** VioletOS apps are written in Rust. Python was built and shipped as this RFC describes, and removed in December 2026 with its interpreter, package and SDK module; the passages about it below are kept as the proposal was made. C and Go programs still run, and are used to test the Linux ABI.
 
 ## Goal
 
@@ -51,7 +53,6 @@ Run high-performance, fully capable apps in **essentially any language**—inclu
 | `runtime/open/mod.rs` | Open Runtime main event loop (never blocks on I/O; stashes reply caps) |
 | `system/procmgr/procmgr.rs` | Full-DRAM `PagePool`, demand-paged `VmaTable`, ELF32 + `#!` shebang loader, threads |
 | `services/open_contracts.rs` | Generalized raw interfaces for Display, Audio, Radio, and Storage |
-| `apps/examples/music_py/main.py` | PR #13 Music app sketched as a zero-build Python script |
 | `apps/examples/music_go/main.go` | PR #13 Music app sketched as a standard Go binary |
 
 ## Why ARM EABI Syscalls (Without Linux)
@@ -79,13 +80,13 @@ Almost every language toolchain already targets Linux ARM EABI (`armv7-linux-mus
 
 ## Implementation status
 
-The Open Runtime is component 24. Unmodified Rust `std`, C (musl), Go and CPython 3.12 programs run in QEMU and on the Moto G Pure; `make test-open` checks each one. Details are in the [Open Runtime README](../runtime/open/README.md).
+The Open Runtime is component 24. Unmodified Rust `std`, C (musl) and Go programs run in QEMU and on the Moto G Pure; `make test-open` checks each one. Details are in the [Open Runtime README](../runtime/open/README.md).
 
 | Milestone | State |
 | --- | --- |
 | 1. Hardware and services | The supervisor gives the Open Runtime a 384 MiB (QEMU) or 256 MiB (handset) page pool beyond the kernel's 50 MiB. Floating point and NEON work in apps. Audio plays raw PCM from apps. Radio serves apps' TCP connections (DNS answered by the Open Runtime). **Not done:** a persistent folder file system (writes stay in memory); listening sockets and general UDP; the rest of the handset's DRAM (since November 29, 2026 the 64-bit handset's pool is 2 GiB and its kernel has 274 MiB: [moto_pool.h](../platform/sel4/board/moto_pool.h)). |
 | 2. Process manager, first C and Rust programs | Done: 64 KiB demand paging, a static ELF loader (ET_EXEC and static PIE), about 150 system calls, `/dev/violet/{screen,events,sys,audio}`. |
-| 3. Zero-build Python | Done: CPython 3.12.16 built statically against musl with zlib; `#!/bin/python3` scripts and bare `.py` files run from `/apps`. Drawing is raw `mmap` pixels for now. |
+| 3. Zero-build Python | Done, then removed (December 2026): apps are written in Rust. |
 | 4. Threads, epoll, sockets, Go | Threads, futexes, `epoll`, `poll`, eventfd, pipes and TCP sockets are done; Go runs (`GODEBUG=asyncpreemptoff=1`) including `net/http` and TLS. Signals are delivered now (handlers, faults, asynchronous preemption; `make test-abi` runs Go without the flag); the flag stays until that suite has passed on the emulator and the handset. |
 | 5. Polish | Not started: dynamic linking, background lifecycle beyond "keep running", multiple cores. |
 

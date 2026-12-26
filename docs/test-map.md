@@ -91,7 +91,7 @@ These are unit level only: slots.rs, names.rs, loopback.rs and sockaddr.rs run u
 | A server on the phone's loopback over IPv4, `::1`, `::ffff:127.0.0.1` and the dual-stack wildcard; a refused port; ENETUNREACH for a real IPv6 address | Host, unit level `net::an_app_serves_on_loopback_over_ipv4_and_ipv6` |
 | Only IPv4 answers for a name (AAAA has none); localhost has both | Host `net::only_ipv4_answers_for_a_name` |
 | UDP on loopback with the sender's port | Host `net::udp_on_loopback_goes_only_to_the_socket_bound_to_the_port` |
-| Python's http.server with urllib, asyncio, socketpair | **Dropped**: CPython end to end over loopback sockets. The pipes they ride on: Host `net::loopback_pipes_are_budgeted_per_app`; Python's TCP client is still `make test-open` (pynet) |
+| Python's http.server with urllib, asyncio, socketpair | **Dropped**: CPython end to end over loopback sockets. The pipes they ride on: Host `net::loopback_pipes_are_budgeted_per_app`; a TCP client in Rust is `make test-open` (rnet) |
 | A TCP listener and a bound UDP socket on the wildcard that this Mac reaches through the relay | **Dropped**: needs Radio's relay and servers on the Mac. Who may be reached: Host, unit level `net::another_app_reaches_a_loopback_server_only_if_its_manifest_serves_apps` (`serve: lan`, `serve: apps`: loopback.rs's rule, with the owner comparison written in the test, not sockets.rs's). That build_initfs.py packs `serve:` lines: `tools/test_manifests.py` |
 
 ## test_power.py and test_time.py (`make test-power`, `make test-time`)

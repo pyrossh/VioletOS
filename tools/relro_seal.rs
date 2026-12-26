@@ -7,7 +7,7 @@
 //! range read-only for a dynamically linked program; a static PIE has no
 //! loader, and musl's self-relocating start file (rcrt1.o) never does it. So
 //! every static PIE in the image is linked with this object
-//! (tools/build_initfs.py `pie_flags`, `c_toolchain`; tools/build_python.py):
+//! (tools/build_initfs.py `pie_flags`, `c_toolchain`; tools/build_musl.py):
 //! its .init_array entry runs after rcrt1 has applied every relocation and
 //! before main, and asks the Open Runtime for PROT_READ over the range (the
 //! W^X policy allows dropping write: runtime/open/vma.rs `refuses`). From
