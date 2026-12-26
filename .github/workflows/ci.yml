@@ -1,9 +1,9 @@
 name: Build and test
 
-# Keep CI under 5 minutes: the 32-bit seL4 build and host unit tests on Linux,
-# and on macOS the AArch64 system and one QEMU test on it, two boots (`make test-ci`). The other QEMU suites (make
-# test-emulator, test-open, test-agent, test-ladybird, test-shield, ...) run
-# locally. Don't add QEMU suites or jobs here (README, Continuous integration).
+# Keep CI under 5 minutes: the seL4 kernel and host unit tests on Linux, and on
+# macOS the whole system and one QEMU test on it, two boots (`make test-ci`).
+# The other QEMU suites (make test-system, test-emulator, test-open, test-agent,
+# test-ladybird, test-shield, ...) run locally. Don't add QEMU suites or jobs here (README, Continuous integration).
 
 on:
   pull_request:
@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y device-tree-compiler libxml2-utils ninja-build python3-venv
-          rustup toolchain install 1.91.1 --profile minimal --target armv7a-none-eabi --target aarch64-unknown-none
+          rustup toolchain install 1.91.1 --profile minimal --target aarch64-unknown-none
           rustup override set 1.91.1
       - name: Fingerprint Rust toolchain
         id: toolchain
@@ -54,9 +54,11 @@ jobs:
             build/sel4/downloads
           key: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('apps/Cargo.lock', 'apps/Cargo.toml', 'runtime/verify/Cargo.lock', 'tests/formal/Cargo.toml') }}
           restore-keys: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
-      # The 32-bit image (AArch64, the default, is built and booted by the mac job).
-      - name: Build the 32-bit QEMU image
-        run: make qemu32-image
+      # The kernel and its bring-up image: the unit tests compile the supervisor's C
+      # against its headers (services/check_aarch64.py). The mac job builds and boots
+      # the whole system.
+      - name: Build the seL4 kernel
+        run: make qemu64-image
       - name: Unit tests
         run: make test-unit
 
@@ -128,7 +130,7 @@ jobs:
         with:
           path: build/sel4/downloads
           key: sel4-downloads-${{ hashFiles('kernel/sel4/build.py') }}
-      - name: Cache the AArch64 kernel and guest component CAS
+      - name: Cache the kernel and guest component CAS
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cas
@@ -136,7 +138,7 @@ jobs:
           restore-keys: qemu-cas-${{ runner.os }}-${{ steps.envkey.outputs.id }}-
       - name: Companion Swift host tests
         run: python3 tools/run_unit_tests.py --swift-only
-      - name: QEMU tests on AArch64 (supervisor boot, open apps)
+      - name: QEMU tests (supervisor boot, open apps)
         run: |
           # A restored venv is current: checkout made its requirements look newer.
           if [[ -f build/sel4/venv/.deps ]]; then touch build/sel4/venv/.deps; fi

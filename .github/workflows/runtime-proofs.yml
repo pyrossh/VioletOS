@@ -43,7 +43,7 @@ jobs:
       - name: Install Rust
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal \
-            --target aarch64-unknown-none --target armv7a-none-eabi
+            --target aarch64-unknown-none
           rustup default "$RUST_VERSION"
       - name: Cache Runtime verification crate
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -57,7 +57,7 @@ jobs:
       - name: Regression scenarios
         working-directory: runtime/verify
         run: cargo test --locked
-      - name: Runtime package compiles for AArch64 and AArch32 guests
+      - name: Runtime package compiles for the phone
         # Same crate layout as image/packages/build.py, without linking.
         run: |
           mkdir -p build/ci
@@ -74,13 +74,7 @@ jobs:
           }
           RS
           rustc --edition=2021 --crate-type=staticlib --target=aarch64-unknown-none \
-            -Cpanic=abort -Copt-level=s -Dwarnings build/ci/runtime.rs -o build/ci/runtime-aarch64.a &
-          p64=$!
-          rustc --edition=2021 --crate-type=staticlib --target=armv7a-none-eabi \
-            -Cpanic=abort -Copt-level=s -Dwarnings build/ci/runtime.rs -o build/ci/runtime-armv7a.a &
-          p32=$!
-          wait "$p64"
-          wait "$p32"
+            -Cpanic=abort -Copt-level=s -Dwarnings build/ci/runtime.rs -o build/ci/runtime-aarch64.a
 
   proofs:
     name: Kani proofs (${{ matrix.shard }})
