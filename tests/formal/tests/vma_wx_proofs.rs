@@ -515,11 +515,11 @@ fn proof_vma_mprotect_cannot_strip_jit_to_mix_window() {
 fn witness_vma_documented_boundaries() {
     // 1. `page_up` near `u64::MAX` saturates to `u64::MAX` then masks off the low 16 bits,
     //    returning a value *less* than the input. Harmless inside VioletOS user address
-    //    spaces (<= USER_TOP64 = 0x8000_0000_0000), where `page_up(v) >= v` always holds.
+    //    spaces (<= USER_TOP = 0x8000_0000_0000), where `page_up(v) >= v` always holds.
     assert_eq!(vma::page_up(u64::MAX), 0xFFFF_FFFF_FFFF_0000);
     assert!(vma::page_up(u64::MAX) < u64::MAX);
-    // For every valid user VA boundary up to USER_TOP64, `page_up(v) >= v`.
-    for v in [0u64, 1, 0xFFF, 0x1000, 0xFFFF, 0x10000, vma::USER_TOP, vma::USER_TOP64 - 1, vma::USER_TOP64] {
+    // For every valid user VA boundary up to USER_TOP, `page_up(v) >= v`.
+    for v in [0u64, 1, 0xFFF, 0x1000, 0xFFFF, 0x10000, 0x8000_0000, vma::USER_TOP - 1, vma::USER_TOP] {
         assert!(vma::page_up(v) >= v);
         assert_eq!(vma::page_up(v) & 0xFFFF, 0);
     }

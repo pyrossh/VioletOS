@@ -585,7 +585,7 @@ fn kani_vma_refuses_wx_and_fresh_exec() {
         let s: u64 = kani::any();
         let e: u64 = kani::any();
         let p: u32 = kani::any();
-        kani::assume(s >= prev_end && s < e && e <= vma::USER_TOP64);
+        kani::assume(s >= prev_end && s < e && e <= vma::USER_TOP);
         vmas.push(Vma { start: s, end: e, prot: p });
         prev_end = e;
     }
@@ -594,7 +594,7 @@ fn kani_vma_refuses_wx_and_fresh_exec() {
     let end: u64 = kani::any();
     let prot: u32 = kani::any();
     let fresh: bool = kani::any();
-    kani::assume(start < end && end <= vma::USER_TOP64);
+    kani::assume(start < end && end <= vma::USER_TOP);
 
     if (prot & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC) {
         assert!(vma::refuses(&vmas, start, end, prot, fresh));

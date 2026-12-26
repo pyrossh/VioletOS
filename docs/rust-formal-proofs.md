@@ -105,7 +105,7 @@ Both bugs below were discovered automatically by our formal verification suite o
 
 ### Documented Boundary Notes (Not Bugs in Production)
 
-- **`vma::page_up` near `u64::MAX`** (`witness_vma_documented_boundaries`): `u64::MAX.saturating_add(0xFFFF) & !0xFFFF` yields `0xFFFF_FFFF_FFFF_0000 < u64::MAX`. Harmless for all VioletOS user addresses (`<= USER_TOP64 = 0x8000_0000_0000`).
+- **`vma::page_up` near `u64::MAX`** (`witness_vma_documented_boundaries`): `u64::MAX.saturating_add(0xFFFF) & !0xFFFF` yields `0xFFFF_FFFF_FFFF_0000 < u64::MAX`. Harmless for all VioletOS user addresses (`<= USER_TOP = 0x8000_0000_0000`).
 - **`vma::refuses(..., PROT_EXEC, false)` on empty/unmapped holes** (`witness_vma_documented_boundaries`): Returns `false` if no VMA overlaps `[start, end)`; safely guarded in `procmgr.rs::Space::protect`, which returns `ENOMEM` when `pieces.is_empty()` and only updates intersecting existing VMA pieces.
 
 ---
