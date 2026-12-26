@@ -10,10 +10,6 @@ use crate::protocol::{Message, BUSY, DENIED, INVALID, OK};
 
 /// Capability slot of the service's own endpoint (supervisor.c `grant`).
 const SLOT_SERVER: u32 = 1;
-/// Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
-const OPEN_RUNTIME_BADGE: u32 = 9;
-/// Display service's badge on this endpoint (supervisor.c DISPLAY).
-const DISPLAY_BADGE: u32 = 5;
 /// Bound GPU IRQ notification badge (supervisor.c GPU_IRQ_BADGE).
 const GPU_IRQ_BADGE: u32 = 1 << 24;
 /// 64 KiB shared window mapped at GPU_OPEN_WINDOW in supervisor.c.
@@ -35,12 +31,12 @@ pub fn run() -> ! {
             }
         }
         let caller = badge & !GPU_IRQ_BADGE;
-        let reply = if caller == OPEN_RUNTIME_BADGE {
-            dispatch_open(&mut gpu, &req)
-        } else if caller == DISPLAY_BADGE {
+        let reply = if !proto::may(caller, req.op, cfg!(gpu_commands)) {
+            Message::error(DENIED)
+        } else if caller == proto::DISPLAY_BADGE {
             dispatch_display(&mut gpu, &req)
         } else {
-            Message::error(DENIED)
+            dispatch_open(&mut gpu, &req)
         };
         reply.reply();
     }

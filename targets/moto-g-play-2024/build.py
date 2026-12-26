@@ -371,7 +371,7 @@ def usb_test_defines(environ):
     return ["-DFOGONA_USB_TEST_PROMPTS"]
 
 
-def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmware=None, speaker_acdb=None, speaker_profile=None, audio_bench=False, cores=8, fp_probe=False, fp_service=False, fp_radio_raw=None, gpu_firmware=None, gpu_zap_dir=None, ipa_firmware=None, firmware_source="ufs", allow_any_signed_modem=True, initfs_layout="auto"):
+def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmware=None, speaker_acdb=None, speaker_profile=None, audio_bench=False, cores=8, fp_probe=False, fp_service=False, fp_radio_raw=None, gpu_firmware=None, gpu_zap_dir=None, gpu_bench=False, ipa_firmware=None, firmware_source="ufs", allow_any_signed_modem=True, initfs_layout="auto"):
     usb_test = usb_test_defines(os.environ)
     usb_host = os.environ.get("VIOLET_FOGONA_USB_HOST") == "1"
     if usb_host:
@@ -460,6 +460,8 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-c", HERE / "fp_smc.c", "-o", fp_smc_obj,
         ])
         fp_objects.append(fp_smc_obj)
+    if gpu_bench and (gpu_firmware is None or os.environ.get("VIOLET_RELEASE") == "1"):
+        raise ValueError("--gpu-bench requires the GPU firmware, and is never a release")
     if gpu_firmware is not None:
         defines.append("-DFOGONA_GPU")
     meter_enabled = bool(os.environ.get("VIOLET_METER_DIR"))
@@ -507,7 +509,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         camera_backend=HERE / "camera.rs",
         fingerprint_backend=HERE / "fingerprint.rs" if fp_service else None,
         fingerprint_objects=fp_objects,
-        gpu_backend=HERE / "gpu.rs" if gpu_firmware is not None else None,
+        gpu_backend=HERE / "gpu.rs" if gpu_firmware is not None else None, gpu_bench=gpu_bench,
     )
 
     # 2. Build the Supervisor root task with built-in catalog and Fogona board wiring.
@@ -574,10 +576,10 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             # Fingerprint ID is integrated into Settings), and Hypernova + Meld + Moon Lander
             # (inside Arcade). Optional apps install from Apps/Store.
             os.environ["VIOLET_OPEN_SKIP"] = (
-                "ladybird,gputest,community,recorder,maps,notes,pixels,compass,chess,"
+                "ladybird,community,recorder,maps,notes,pixels,compass,chess,"
                 "calculator,health,themes,sounds,photosync,bitchat,music,myviolet"
             )
-        if gpu_firmware is not None:
+        if gpu_bench:
             gpu_apps = str(HERE / "gpu-apps")
             os.environ["VIOLET_OPEN_EXTRA_APPS"] = (
                 f"{saved_extra}:{gpu_apps}" if saved_extra else gpu_apps
@@ -602,7 +604,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         finally:
             if saved_skip is None:
                 os.environ.pop("VIOLET_OPEN_SKIP", None)
-            if gpu_firmware is not None:
+            if gpu_bench:
                 if saved_extra is None:
                     os.environ.pop("VIOLET_OPEN_EXTRA_APPS", None)
                 else:
@@ -613,7 +615,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
                 os.environ.pop("VIOLET_UPDATE_URL", None)
             elif saved_update_url == "":
                 os.environ["VIOLET_UPDATE_URL"] = ""
-        if gpu_firmware is not None:
+        if gpu_bench:
             built_gputest = out / "initfs-build/gputest"
             if built_gputest.exists():
                 shutil.copy2(built_gputest, out / "gputest")
@@ -950,6 +952,9 @@ def main():
     p.add_argument("--no-gpu", action="store_true", help="omit Adreno 610 firmware and GPU service bring-up")
     p.add_argument("--gpu-firmware", type=Path, help="directory containing Adreno 610 SQE firmware (a630_sqe.fw, and default for a610_zap.{mdt,b02})")
     p.add_argument("--gpu-zap-dir", type=Path, help="optional directory containing Motorola-signed a610_zap.{mdt,b02} (defaults to --gpu-firmware)")
+    p.add_argument("--gpu-bench", action="store_true",
+                   help="include the Adreno 3D demo, and let it and other built-in apps with the system capability "
+                        "give the GPU commands of their own, which reach the whole screen (for a bench phone)")
     p.add_argument("--firmware-source", choices=("ufs", "embed"), default="ufs",
                    help="load modem/adsp/wlanmdsp verified from UFS modem_{a,b} (default: ufs) or embed FGZ4 blobs")
     p.add_argument("--strict-fw-manifest", dest="allow_any_signed_modem", action="store_false", default=True,
@@ -961,8 +966,8 @@ def main():
     args = p.parse_args()
     if not 1 <= args.cores <= 8:
         p.error("--cores must be between 1 and 8")
-    if args.no_gpu and (args.gpu_firmware is not None or args.gpu_zap_dir is not None):
-        p.error("--no-gpu takes no --gpu-firmware or --gpu-zap-dir")
+    if args.no_gpu and (args.gpu_firmware is not None or args.gpu_zap_dir is not None or args.gpu_bench):
+        p.error("--no-gpu takes no --gpu-firmware, --gpu-zap-dir or --gpu-bench")
     if args.no_radio:
         if any(getattr(args, name) is not None for name in CACHED):
             p.error("--no-radio takes no firmware")
@@ -988,7 +993,7 @@ def main():
                 if args.gpu_zap_dir is None and zap_dir != cand:
                     args.gpu_zap_dir = zap_dir
                 break
-    build(args.out, timeout_sec=args.timeout_sec, skip_initfs=args.skip_initfs, wlan_firmware=args.wlan_firmware, audio_firmware=args.audio_firmware, speaker_acdb=args.speaker_acdb, speaker_profile=args.speaker_profile, audio_bench=args.audio_bench, cores=args.cores, fp_probe=args.fp_probe, fp_service=args.fp_service, fp_radio_raw=args.fp_radio_raw, gpu_firmware=args.gpu_firmware, gpu_zap_dir=args.gpu_zap_dir, ipa_firmware=args.ipa_firmware, firmware_source=args.firmware_source, allow_any_signed_modem=args.allow_any_signed_modem, initfs_layout=args.initfs_layout)
+    build(args.out, timeout_sec=args.timeout_sec, skip_initfs=args.skip_initfs, wlan_firmware=args.wlan_firmware, audio_firmware=args.audio_firmware, speaker_acdb=args.speaker_acdb, speaker_profile=args.speaker_profile, audio_bench=args.audio_bench, cores=args.cores, fp_probe=args.fp_probe, fp_service=args.fp_service, fp_radio_raw=args.fp_radio_raw, gpu_firmware=args.gpu_firmware, gpu_zap_dir=args.gpu_zap_dir, gpu_bench=args.gpu_bench, ipa_firmware=args.ipa_firmware, firmware_source=args.firmware_source, allow_any_signed_modem=args.allow_any_signed_modem, initfs_layout=args.initfs_layout)
 
 
 if __name__ == "__main__":

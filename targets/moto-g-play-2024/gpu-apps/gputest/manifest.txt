@@ -1,0 +1,3 @@
+# Its own commands to the GPU reach the whole screen (runtime/open/gpu.rs `offered`):
+# only in an image built with --gpu-bench.
+caps: system

@@ -16,6 +16,24 @@ pub const OP_BLIT_2D: u32 = 0x10;
 pub const OP_STAGE_SURFACE: u32 = 0x11;
 pub const OP_MOTION_COMPOSIT: u32 = 0x12;
 
+/// Open Runtime's badge on the GPU service's endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+pub const OPEN_RUNTIME_BADGE: u32 = 9;
+/// Display's badge on it (supervisor.c DISPLAY).
+pub const DISPLAY_BADGE: u32 = 5;
+
+/// May `caller` ask for `op`? `commands` is a bench image's (`build.py --gpu-bench`), the only
+/// one where the GPU runs commands that an app wrote. Nobody checks what such commands do, and
+/// they reach every picture the GPU can: the screen, the lock screen on it, other apps. Every
+/// other image's service writes all the GPU's commands itself, whoever asks.
+pub const fn may(caller: u32, op: u32, commands: bool) -> bool {
+    match (caller, op) {
+        (DISPLAY_BADGE, OP_GET_PARAM | OP_BLIT_2D) => true,
+        (OPEN_RUNTIME_BADGE, OP_GET_PARAM | OP_STAGE_SURFACE | OP_MOTION_COMPOSIT) => true,
+        (OPEN_RUNTIME_BADGE, OP_GEM_NEW | OP_GEM_CLOSE | OP_BO_WRITE | OP_BO_READ | OP_SUBMIT | OP_WAIT_FENCE | OP_BLIT_2D) => commands,
+        _ => false,
+    }
+}
+
 /// Compositor staging slots inside `services/gpu` private GPU DRAM (`0xf120_0000..0xf1ff_ffff`).
 pub const STAGE_SLOTS: usize = 3;
 pub const STAGE_HOME: u32 = 0;

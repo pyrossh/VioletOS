@@ -254,7 +254,7 @@ fn the_stub_answers_exactly_what_the_sentinel_decides() {
     }
     // The matrix reaches every answer.
     assert!(seen.iter().all(|n| *n > 0), "{:?}", seen);
-    for path in ["/dev/violet/screen", "/dev/violet/events", "/dev/violet/sys", "/dev/violet/audio", "/dev/violet/mic", "/dev/violet/camera", "/dev/violet/hci", "/dev/violet/agent", "/dev/violet/nfc", "/dev/violet/", "/dev/null", "/data/x"] {
+    for path in ["/dev/violet/screen", "/dev/violet/events", "/dev/violet/sys", "/dev/violet/audio", "/dev/violet/mic", "/dev/violet/camera", "/dev/violet/hci", "/dev/violet/agent", "/dev/violet/gpu", "/dev/dri/renderD128", "/dev/violet/nfc", "/dev/violet/", "/dev/null", "/data/x"] {
         assert_eq!(policy::device_cap(path).map(|c| c.map(|c| c as u8)), decide::device_cap(path).map(|c| c.map(|c| c as u8)), "{}", path);
     }
     let long = format!("log {}", "x".repeat(5000));

@@ -5,6 +5,9 @@
 //! Each GEM BO is backed by a `memory::Shm` object for `mmap()` into the app
 //! and a matching 1:1 IOVA allocation inside `services/gpu`'s 32 MiB GEM pool.
 //! Zero `page_map` or `pool.cap` calls occur here (`test_open_contain.py`).
+//!
+//! Apps have that driver on a bench image only (`offered`). What every image uses the GPU for is
+//! the runtime's own: a window's movement (`stage_surface`, `motion_composite`).
 
 use super::syscall::{EAGAIN, EFAULT, EINVAL, ENODEV, ENOMEM, ENOTTY, ETIMEDOUT};
 use super::memory::Shm;
@@ -47,6 +50,16 @@ pub fn probe() -> bool {
 #[inline(always)]
 pub fn present() -> bool {
     PRESENT.load(Ordering::Relaxed)
+}
+
+/// Whether apps may give the GPU commands of their own: on a bench image (services/gpu/proto.rs
+/// `may`). On any other the device nodes are not there.
+pub fn offered() -> bool {
+    cfg!(gpu_commands) && present()
+}
+/// The names those nodes have.
+pub fn is_node(path: &str) -> bool {
+    matches!(path, "/dev/dri/renderD128" | "/dev/violet/gpu")
 }
 
 #[cfg(target_os = "none")]

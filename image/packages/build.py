@@ -156,7 +156,7 @@ def package_image(data, skip_bss_at=None):
     return code[5], image
 
 
-def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, radio_objects=(), audio_backend=None, camera_backend=None, fingerprint_backend=None, fingerprint_objects=(), gpu_backend=None):
+def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, radio_objects=(), audio_backend=None, camera_backend=None, fingerprint_backend=None, fingerprint_objects=(), gpu_backend=None, gpu_bench=False):
     import violet_arch
     violet_arch.check()
 
@@ -452,6 +452,8 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "fogona_fp_rpmb"] if target=="fogona" and name == "storage" and fingerprint_backend else []),
             *(["--cfg", "fp_service"] if name == "display" and fingerprint_backend is not None else []),
             *(["--cfg", "fogona_gpu"] if gpu_backend is not None and name == "display" else []),
+            # A bench image: the GPU runs commands apps wrote (services/gpu/proto.rs `may`).
+            *(["--cfg", "gpu_commands"] if gpu_bench and name in ("gpu", "open") else []),
             *(["--cfg", "sha2_instructions"] if target=="fogona" and name == "open" else []),
             *(["--cfg", "motion_slow"] if name == "open" and env_snapshot.get("VIOLET_MOTION_SLOW") == "1" else []),
             *(["--cfg", "qemu_board"] if target=="qemu" and name in ("open", "display") else []),

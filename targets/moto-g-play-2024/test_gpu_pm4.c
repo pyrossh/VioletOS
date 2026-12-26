@@ -139,6 +139,12 @@ int main(void) {
             assert(comp_shaders[i - 1][0] + comp_shaders[i - 1][1] <= comp_shaders[i][0]);
         }
     }
+    /* The GPU sees neither its page tables nor a page twice; what it executes, it cannot write. */
+    for (uint32_t page = 0; page < 512u; page++) {
+        uint64_t d = fg_gpu_l3_desc(page), pa = 0xf1000000u + page * 4096u;
+        int code = (pa >= 0xf1010000u && pa < 0xf1020000u) || pa >= 0xf1040000u;
+        assert(d == (page < 4u ? 0u : pa | (code ? 0x7c3u : 0x743u)));
+    }
     /* RW CB0 VB + IB1 fit strictly inside [0xf1f5_0400, 0xf200_0000) above staging slots. */
     assert(0xf1f50400u + 64u * 192u == 0xf1f53400u);
     assert(0xf1f53400u + 4096u * 4u <= 0xf2000000u);

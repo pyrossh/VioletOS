@@ -137,6 +137,7 @@ def crates(target, out, with_open):
     if target == "moto":
         scripts["radio"] = board / "radio.rs"
         scripts["usb-diagnostics"] = REPO / "services/usb-diagnostics/process.rs"
+        scripts["gpu"] = REPO / "services/gpu/process.rs"
     manifest = json.loads((REPO / "image/catalog/components.json").read_text())
     for item in manifest:
         if "entry" in item:
@@ -146,6 +147,8 @@ def crates(target, out, with_open):
         keep = {"launcher", "runtime", "touch", "display", "storage", "power", "radio", "usb-diagnostics",
                 "audio", "open", "camera", "sentinel", "procmgr", "net", "bluetooth", "files"}
         manifest = [item for item in manifest if item["name"] in keep]
+        # The other handset's (Moto G Play): its image cannot be built without the GPU's firmware.
+        manifest.append({"id": 31, "name": "gpu"})
     manifest.append({"id": 9, "name": "package_manager"})
     result = []
     for item in manifest:
@@ -155,6 +158,8 @@ def crates(target, out, with_open):
         modules = {"protocol": REPO / "runtime/protocol.rs"}
         if name in ("power", "audio", "camera"):
             modules[name + "_backend"] = board / (name + ".rs")
+        if name == "gpu":
+            modules["gpu_backend"] = REPO / "targets/moto-g-play-2024/gpu.rs"
         if name == "camera" and target == "moto":
             tables = out / "sensor_tables.rs"
             sys.path.insert(0, str(REPO / "tools"))

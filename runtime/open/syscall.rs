@@ -988,8 +988,8 @@ impl Runtime {
                 let (dirfd, ptr) = if n == 33 { (AT_FDCWD, v[0]) } else { (a[0] as i32, v[1]) };
                 let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return Done(e) };
                 if let Err(e) = self.path_allowed(i, &p, false) { return Done(e); } // policy (manifest.rs)
-                if matches!(p.as_str(), "/dev/dri/renderD128" | "/dev/violet/gpu") {
-                    return Done(if super::gpu::present() { 0 } else { ENOENT });
+                if super::gpu::is_node(&p) {
+                    return Done(if super::gpu::offered() { 0 } else { ENOENT });
                 }
                 Done(if self.fs.stat_as(&self.who(i, &p), &p).is_some() { 0 } else { ENOENT })
             }
@@ -1466,6 +1466,9 @@ impl Runtime {
         if path == "/dev/violet/usb-serial" && !super::usb_serial::present() {
             return Done(ENODEV);
         }
+        if super::gpu::is_node(&path) && !super::gpu::offered() {
+            return Done(ENOENT);
+        }
         // The capability policy (manifest.rs): after the Shield, so its
         // telemetry still sees the attempt; files by namespace, devices by capability.
         if let Err(e) = self.open_allowed(i, &path, mode == AccessMode::Write) {
@@ -1581,18 +1584,13 @@ impl Runtime {
             "/dev/null" => Kind::Null,
             "/dev/urandom" | "/dev/random" => Kind::Random,
             "/dev/tty" | "/dev/stdout" | "/dev/stderr" | "/dev/console" => Kind::Log,
-            "/dev/dri/renderD128" | "/dev/violet/gpu" => {
-                if !super::gpu::present() {
-                    return Done(ENOENT);
-                }
-                Kind::Gpu(Rc::new(RefCell::new(super::gpu::GpuClient::new(i))))
-            }
+            p if super::gpu::is_node(p) => Kind::Gpu(Rc::new(RefCell::new(super::gpu::GpuClient::new(i)))),
             "/dev/dri" => {
                 if flags & O_ACCMODE != 0 {
                     return Done(EISDIR);
                 }
                 let mut entries = Vec::new();
-                if super::gpu::present() {
+                if super::gpu::offered() {
                     entries.push((String::from("renderD128"), false));
                 }
                 Kind::Dir { path, entries, pos: 0 }
@@ -2481,8 +2479,8 @@ impl Runtime {
         if let Err(e) = self.path_allowed(i, path, false) {
             return e; // policy (manifest.rs): another app's files do not exist
         }
-        if matches!(path, "/dev/dri/renderD128" | "/dev/violet/gpu") {
-            return if super::gpu::present() {
+        if super::gpu::is_node(path) {
+            return if super::gpu::offered() {
                 self.put_stat(i, fs::Stat { mode: S_IFCHR | 0o666, size: 0, mtime: 0, inode: 0x6472_6980 }, buf)
             } else {
                 ENOENT

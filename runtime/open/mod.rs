@@ -3359,7 +3359,7 @@ fn boot() -> &'static mut Runtime {
     rt.camera = inventory.op == OK && inventory.value & (1 << CAMERA_COMPONENT) != 0;
     rt.fp = inventory.op == OK && inventory.value & (1 << 30) != 0;
     if gpu::probe() {
-        log!("gpu: /dev/dri/renderD128 ready");
+        log!("gpu: ready{}", if gpu::offered() { ", and apps may command it (a bench image)" } else { "" });
     }
     log!(
         "ready: {} files in /apps image, {} MiB for apps",

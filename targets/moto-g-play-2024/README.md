@@ -1009,6 +1009,18 @@ host tool then accepts `mic-record` (up to four seconds), `mic-stop`,
 after a speaker reference test. USB status exposes capture counts, errors,
 and tone levels. The clip stays on the phone.
 
+### Graphics chip
+
+The Adreno 610 draws a window's opening and closing and copies frames to the screen. Only the
+[GPU service](../../services/gpu/process.rs) writes its commands; the Open Runtime and Display ask
+the service for whole operations ([proto.rs](../../services/gpu/proto.rs) `may`). Apps get no access
+to the chip. Nobody checks what a command does, and commands reach the screen and the lock screen on
+it, so an app that could write them could read and draw everything the person sees.
+
+On a bench phone, add `--gpu-bench` to the handset build command. The image then has the `Adreno 3D`
+demo ([gputest](gpu-apps/gputest/main.c)) and Linux's `/dev/dri/renderD128`, which built-in apps with
+the `system` capability may open. A release (`VIOLET_RELEASE=1`) refuses the option.
+
 ### Reading a supervisor stop on the handset
 
 A red bar to the right of the green wiring marks means the supervisor entered

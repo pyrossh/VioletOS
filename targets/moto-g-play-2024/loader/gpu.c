@@ -350,11 +350,13 @@ static int gpu_smmu_cb0_init(void (*logx)(const char *, uint64_t), uint32_t *err
     /* Build 3-level AArch64 Stage-1 1:1 tables at 0xf1000000..0xf1003fff:
      *   T0SZ=32 (32-bit IOVA, 4 x 1 GiB L1 entries, AttrIdx 0 = 0x44 NC).
      *   L1[1] -> L2_FB   : 0x5c000000..0x5cbfffff (6 x 2 MiB = 12 MiB, covers double-buffered 720x1600x4 FB[0..1])
-     *   L1[3] -> L2_GPU  : 0xf1000000..0xf11fffff via L3_GPU0 (4 KiB: SQE/shaders AP=11 RO+X,
-     *                      since ARMv8 VMSAv8-64 makes EL0-writable AP=01 implicitly PXN;
-     *                      RB0/fences AP=01 RW) + 0xf1200000..0xf1ffffff (7 x 2 MiB RW blocks).
+     *   L1[3] -> L2_GPU  : 0xf1000000..0xf11fffff via L3_GPU0 (4 KiB pages, gpu_handoff.h
+     *                      `fg_gpu_l3_desc`: these tables left out) + 0xf1200000..0xf1ffffff
+     *                      (7 x 2 MiB RW blocks).
      */
-    mem_zero_words(GPU_PT_L1_PA, 4u * 4096u);
+    _Static_assert(GPU_PT_L1_PA == FG_GPU_L3_FIRST_PA && GPU_PT_L3_GPU0_PA + 4096u == FG_GPU_L3_FIRST_PA + FG_GPU_PT_PAGES * 4096u,
+                   "the page tables are the first pages, which the GPU does not see");
+    mem_zero_words(GPU_PT_L1_PA, FG_GPU_PT_PAGES * 4096u);
     volatile uint64_t *l1      = (volatile uint64_t *)(uintptr_t)GPU_PT_L1_PA;
     volatile uint64_t *l2_fb   = (volatile uint64_t *)(uintptr_t)GPU_PT_L2_FB_PA;
     volatile uint64_t *l2_gpu  = (volatile uint64_t *)(uintptr_t)GPU_PT_L2_GPU_PA;
@@ -365,8 +367,6 @@ static int gpu_smmu_cb0_init(void (*logx)(const char *, uint64_t), uint32_t *err
 
     /* 2 MiB block descriptor: bits[1:0]=01 (block), AttrIdx=0 (NC), AP=01 (RW), SH=3 (IS), AF=1. */
     const uint64_t blk_rw  = 0x741ull;
-    const uint64_t page_rw = 0x743ull; /* L3 4 KiB page: AP=01 (RW, NC) */
-    const uint64_t page_rx = 0x7c3ull; /* L3 4 KiB page: AP=11 (RO+X for both PNU=1 & PNU=0) */
     const uint32_t fb_l2_idx = (0x5c000000u >> 21) & 511u; /* 0x0e0 */
     for (uint32_t b = 0; b < 6u; ++b) {
         uint64_t pa = 0x5c000000ull + ((uint64_t)b << 21);
@@ -379,12 +379,7 @@ static int gpu_smmu_cb0_init(void (*logx)(const char *, uint64_t), uint32_t *err
     }
     const uint32_t gpu_l2_idx = (0xf1000000u >> 21) & 511u; /* 0x188 */
     l2_gpu[gpu_l2_idx] = (uint64_t)GPU_PT_L3_GPU0_PA | 3ull;
-    for (uint32_t p = 0; p < 512u; ++p) {
-        uint64_t pa = 0xf1000000ull + ((uint64_t)p << 12);
-        /* 0xf1010000..0xf101ffff (SQE) and 0xf1040000..0xf11fffff (shaders) are RO+X. */
-        uint64_t attr = ((p >= 16u && p < 32u) || p >= 64u) ? page_rx : page_rw;
-        l3_gpu0[p] = pa | attr;
-    }
+    for (uint32_t p = 0; p < 512u; ++p) l3_gpu0[p] = fg_gpu_l3_desc(p);
     for (uint32_t b = 1u; b < 24u; ++b) {
         /* 0xf2000000..0xf2bfffff is the Fingerprint service's TA and SHMBridge
          * (fogona_supervisor.h FG_PA_FP_TA, FG_PA_FP_SHM): the GPU has no mapping of it. */

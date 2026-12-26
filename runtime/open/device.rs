@@ -63,7 +63,7 @@ pub enum Kind {
     /// a shared memory object of the process manager's (memory.rs `Shm`),
     /// which MAP_SHARED maps into every process that holds it.
     MemFd { shm: Rc<super::memory::Shm>, seals: Rc<RefCell<u32>> },
-    /// Linux `drm/msm` GPU render node (`/dev/dri/renderD128`, `/dev/violet/gpu`).
+    /// Linux `drm/msm` GPU render node (`/dev/dri/renderD128`, `/dev/violet/gpu`), a bench image's.
     Gpu(Rc<RefCell<super::gpu::GpuClient>>),
     Pipe { buffer: Rc<RefCell<VecDeque<u8>>>, write: bool, peer_open: Rc<RefCell<u32>> },
     /// A TCP socket: its slot once connect (or a network listen) was called,

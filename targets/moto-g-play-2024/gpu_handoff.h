@@ -130,6 +130,20 @@ enum {
     CP_SET_SECURE_MODE         = 0x66u,
 };
 
+/* What the GPU sees of the 512 pages (4 KiB each) at 0xf1000000: a stage-1 page descriptor
+ * (AttrIdx 0 = non-cacheable, AF), or 0 for nothing. */
+enum { FG_GPU_L3_FIRST_PA = 0xf1000000u, FG_GPU_PT_PAGES = 4u };
+static inline uint64_t fg_gpu_l3_desc(uint32_t page) {
+    /* Its own page tables: no command may change what the GPU reaches. (The SMMU reads them
+     * by their physical addresses, not through this map.) */
+    if (page < FG_GPU_PT_PAGES) return 0u;
+    /* 0xf1010000..0xf101ffff (SQE firmware) and 0xf1040000..0xf11fffff (shaders): AP=11, read-only
+     * and executable, since VMSAv8-64 makes EL0-writable pages (AP=01) implicitly PXN. The ring and
+     * the fences: AP=01, read-write. */
+    int code = (page >= 16u && page < 32u) || page >= 64u;
+    return ((uint64_t)FG_GPU_L3_FIRST_PA + ((uint64_t)page << 12)) | (code ? 0x7c3u : 0x743u);
+}
+
 static inline uint32_t fg_gpu_reg_byte(uint32_t word_off) {
     return word_off << 2;
 }

@@ -186,11 +186,15 @@ pub fn ask(profile: &Profile, grants: &Grants, owner: &str, cap: Cap) -> Decisio
 }
 
 /// The capability a device node needs, if it is one that needs any.
-/// Err(()) for a /dev/violet node that does not exist.
+/// Err(()) for a /dev/violet node that does not exist. The GPU's, which only a bench image has
+/// (runtime/open/gpu.rs `offered`), is for the image's own apps: commands to it reach the whole screen.
 pub fn device_cap(path: &str) -> Result<Option<Cap>, ()> {
+    if path == "/dev/dri/renderD128" {
+        return device_cap("/dev/violet/gpu");
+    }
     let Some(node) = path.strip_prefix("/dev/violet/") else { return Ok(None) };
     match node {
-        "screen" | "events" | "sys" | "gpu" => Ok(None),
+        "screen" | "events" | "sys" => Ok(None),
         "audio" => Ok(Some(Cap::AudioOut)),
         "mic" => Ok(Some(Cap::Mic)),
         "usb-serial" => Ok(Some(Cap::UsbSerial)),
@@ -199,7 +203,7 @@ pub fn device_cap(path: &str) -> Result<Option<Cap>, ()> {
         "bluetooth" => Ok(Some(Cap::Bluetooth)),
         "bio" => Ok(Some(Cap::Biometrics)),
         "agent" => Ok(Some(Cap::Llm)),
-        "vpn" => Ok(Some(Cap::System)),
+        "vpn" | "gpu" => Ok(Some(Cap::System)),
         _ => Err(()),
     }
 }

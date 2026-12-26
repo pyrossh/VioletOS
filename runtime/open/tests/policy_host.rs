@@ -235,6 +235,13 @@ fn devices_and_commands() {
     assert_eq!(device_cap("/dev/violet/hci"), Ok(Some(Cap::Hci)));
     assert_eq!(device_cap("/dev/violet/bluetooth"), Ok(Some(Cap::Bluetooth)));
     assert_eq!(device_cap("/dev/violet/vpn"), Ok(Some(Cap::System)));
+    // The GPU's nodes (a bench image's), whichever name they are opened by.
+    for node in ["/dev/violet/gpu", "/dev/dri/renderD128"] {
+        assert_eq!(device_cap(node), Ok(Some(Cap::System)));
+        for origin in [Origin::Installed, Origin::Other] {
+            assert_eq!(ask(&Profile::parse("caps: system", origin), &Grants::default(), "game", Cap::System), Decision::Deny);
+        }
+    }
     assert_eq!(sys_cap("vpn stop"), Some(Cap::System));
     assert_eq!(device_cap("/dev/violet/mic2"), Err(()));
     assert_eq!(device_cap("/dev/null"), Ok(None));
