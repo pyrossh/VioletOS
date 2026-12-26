@@ -61,8 +61,6 @@ fn cell(lane: u32, index: u32) -> &'static Cell {
 extern "C" {
     fn worker_signal(slot: u32);
     fn worker_wait(slot: u32);
-    fn touch_status() -> *const u8;
-    fn touch_event(x: &mut u32, y: &mut u32, down: &mut bool) -> bool;
     fn app_checkpoint(region: u32, save: bool, value: &mut u32) -> bool;
 }
 /// The last eight bytes of the display lane, past the worker mark at 4080.
@@ -105,31 +103,13 @@ pub fn sample(lane: u32, index: u32, who: u32, m: Message) -> Message {
 }
 fn execute(lane: u32, owner: u32, mut m: Message) -> Message {
     match lane {
-        4 if m.key == STATUS => {
-            let ptr = unsafe { touch_status() };
-            let mut r = Message::result(0);
-            if ptr.is_null() {
-                r.put_text(b"TOUCH READY");
-            } else {
-                let mut bytes = [0; 40];
-                for (i, b) in bytes.iter_mut().enumerate() {
-                    *b = unsafe { *ptr.add(i) };
-                    if *b == 0 {
-                        break;
-                    }
-                }
-                r.put_text(&bytes);
-            }
-            r
-        }
+        // How Touch started, and the finger: both Display's to tell (system/compositor/server.rs
+        // `finger`). Touch answers Display alone.
         4 => {
-            let (mut x, mut y, mut down) = (0, 0, false);
-            if !unsafe { touch_event(&mut x, &mut y, &mut down) } {
-                return Message::error(EMPTY);
+            let mut r = m.call(2);
+            if m.key == STATUS && r.text()[0] == 0 {
+                r.put_text(b"TOUCH READY");
             }
-            let mut r = Message::result(x);
-            r.arg = y;
-            r.key = down as u32;
             r
         }
         6 => match storage_route(owner, &m) {

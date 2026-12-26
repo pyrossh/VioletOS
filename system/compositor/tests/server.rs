@@ -58,6 +58,8 @@ struct Phone {
     authoritative_ring: bool,
     /// The controller's state, as Touch would sample it.
     finger: Option<(i32, i32)>,
+    /// Why Touch did not start (nothing: it runs).
+    touch_error: &'static str,
     window: Vec<u8>,
     keys: KeyBlock,
     systems: Systems,
@@ -147,6 +149,7 @@ impl Phone {
             ring_live: false,
             authoritative_ring: false,
             finger: None,
+            touch_error: "",
             window: vec![0; 4096],
             keys: KeyBlock::default(),
             systems: Systems::default(),
@@ -361,6 +364,11 @@ impl Board for Phone {
             (None, Some((x, y))) => (x, y, false),
             (None, None) => (0, 0, false),
         })
+    }
+    fn touch_status(&mut self) -> Message {
+        let mut r = Message::result(0);
+        r.put_text(self.touch_error.as_bytes());
+        r
     }
     fn scan_line(&mut self) -> Option<(u32, u32)> {
         self.at_call();
@@ -1488,6 +1496,109 @@ fn the_idle_lock_hides_the_app_with_the_hardware_layer() {
     assert_eq!(mode(&mut d, &mut p), Mode::Lock);
     assert_eq!(p.layer, None);
     assert!(!p.panel().contains(&secret_px), "the app shows through the lock screen");
+}
+
+/// The launcher's present (app 1, rows 0..400 of its surface), through Runtime's worker.
+fn present_launcher(d: &mut Display, p: &mut Phone) -> u32 {
+    d.call(p, RUNTIME_BADGE, Message::new(EXECUTE, PRESENT, 1).with_arg(400)).op
+}
+
+/// What Runtime's touch worker hears with a finger at (x, y) on the glass, and without one.
+fn runtime_hears(d: &mut Display, p: &mut Phone, x: i32, y: i32) -> Option<[(u32, u32, bool); 2]> {
+    let mut ask = |finger| {
+        p.finger = finger;
+        let r = d.call(p, RUNTIME_BADGE, Message::new(GET, CONTACT, 0));
+        assert!(r.op == OK || (r.op == EMPTY && (r.value, r.arg, r.key) == (0, 0, 0)));
+        (r.op == OK).then_some((r.value, r.arg, r.key != 0))
+    };
+    let (down, up) = (ask(Some((x, y))), ask(None));
+    assert_eq!(down.is_some(), up.is_some());
+    Some([down?, up?])
+}
+
+#[test]
+fn runtime_hears_the_finger_only_while_a_built_in_screen_is_on_the_glass() {
+    for layer in [false, true] {
+        let [x, y, w, h] = trusted::pad_rect(4);
+        let (kx, ky) = ((x + w / 2) as i32, (y + h / 2) as i32);
+        let told = Some([(kx as u32, ky as u32, true), (0, 0, false)]);
+        // The passcode typed on the lock screen: Runtime hears none of it, whoever it or the Open
+        // Runtime says is in front.
+        let (mut d, mut p) = phone_with(Some("1357"), layer);
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::Lock, None));
+        sync(&mut d, &mut p, 0, "");
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::Lock, None));
+        assert_eq!(present_launcher(&mut d, &mut p), INVALID, "nothing covers the lock screen");
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::Lock, None));
+        // Unlocked: the open apps' touches are Display's to route, not Runtime's.
+        sync(&mut d, &mut p, SYNC_FOCUSED, "");
+        enter(&mut d, &mut p, "1357");
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::App, None));
+        sync(&mut d, &mut p, 0, "");
+        assert_eq!(runtime_hears(&mut d, &mut p, kx, ky), None, "their picture is still there");
+        // The launcher's picture on the glass: its touches, until the open apps are back.
+        assert_eq!(present_launcher(&mut d, &mut p), OK);
+        assert_eq!(runtime_hears(&mut d, &mut p, kx, ky), told);
+        sync(&mut d, &mut p, SYNC_FOCUSED | SYNC_APP, "NOTES");
+        assert_eq!(runtime_hears(&mut d, &mut p, kx, ky), None);
+
+        // A new passcode chosen on the pad, the phone open: nothing either, also when the launcher
+        // is put in front meanwhile, and not before the pad's picture has gone.
+        let mut m = Message::new(EXECUTE, SCREEN_PASSCODE, 1);
+        m.put_text(&core::array::from_fn::<u8, 32, _>(|i| i as u8 * 7 + 1));
+        assert_eq!(call(&mut d, &mut p, m).op, OK);
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::Entry, None));
+        assert_eq!(present_launcher(&mut d, &mut p), INVALID);
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::Entry, None));
+        key(&mut d, &mut p, 12);
+        assert_eq!((mode(&mut d, &mut p), runtime_hears(&mut d, &mut p, kx, ky)), (Mode::App, None), "the pad is still to be seen");
+        assert_eq!(present_launcher(&mut d, &mut p), OK);
+        assert_eq!(runtime_hears(&mut d, &mut p, kx, ky), told);
+
+        // Touching the launcher is using the phone; left alone, it locks, and nothing is heard.
+        for _ in 0..3 {
+            p.now += trusted::AUTO_LOCK_NS - 1_000_000_000;
+            assert_eq!(runtime_hears(&mut d, &mut p, kx, ky), told);
+        }
+        p.now += trusted::AUTO_LOCK_NS + 1;
+        assert_eq!(runtime_hears(&mut d, &mut p, kx, ky), None);
+        assert_eq!(mode(&mut d, &mut p), Mode::Lock);
+        // Nobody else has the finger from Display this way.
+        for badge in [OPEN, crate::server::BLUETOOTH, 0] {
+            assert_ne!(d.call(&mut p, badge, Message::new(GET, CONTACT, 0)).op, OK);
+        }
+    }
+}
+
+#[test]
+fn with_the_screen_off_runtime_hears_that_a_finger_is_down_and_never_where() {
+    for pin in [None, Some("1357")] {
+        let (mut d, mut p) = phone(pin);
+        if let Some(pin) = pin {
+            enter(&mut d, &mut p, pin);
+        }
+        assert_eq!(present_launcher(&mut d, &mut p), OK);
+        assert_eq!(d.call(&mut p, RUNTIME_BADGE, Message::new(EXECUTE, POWER, 1)).op, OK);
+        assert_eq!(runtime_hears(&mut d, &mut p, 300, 900), Some([(0, 0, true), (0, 0, false)]), "it wakes the phone");
+        // Awake, a phone without a passcode shows the launcher again, one with a passcode locks.
+        let (shown, hears) = if pin.is_none() { (OK, Some([(300, 900, true), (0, 0, false)])) } else { (INVALID, None) };
+        if pin.is_some() {
+            sync(&mut d, &mut p, SYNC_FOCUSED, "");
+        }
+        assert_eq!(present_launcher(&mut d, &mut p), shown);
+        assert_eq!(runtime_hears(&mut d, &mut p, 300, 900), hears);
+    }
+}
+
+#[test]
+fn runtime_hears_from_display_how_touch_started() {
+    let (mut d, mut p) = phone(Some("1357"));
+    let status = Message::new(GET, STATUS, 0);
+    let r = d.call(&mut p, RUNTIME_BADGE, status);
+    assert_eq!((r.op, r.text()), (OK, [0; 40]));
+    p.touch_error = "FW READY TIMEOUT";
+    let r = d.call(&mut p, RUNTIME_BADGE, status);
+    assert_eq!((r.op, &r.text()[..17]), (OK, &b"FW READY TIMEOUT\0"[..]));
 }
 
 #[test]

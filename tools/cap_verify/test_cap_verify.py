@@ -225,6 +225,9 @@ class TestLiveSourceMutationDetection(unittest.TestCase):
              "  check(\n      seL4_ARM_Page_Map(copy, t->pd, va, rights,\n                        seL4_ARM_Default_VMAttributes | seL4_ARM_ExecuteNever));",
              "  check(\n      seL4_ARM_Page_Map(copy, t->pd, va, seL4_AllRights,\n                        seL4_ARM_Default_VMAttributes | seL4_ARM_ExecuteNever));",
              None, "replace"),
+            ("11", "sup", "procs[lane == TOUCH ? DISPLAY : lane].ep, RUNTIME, false);", "procs[lane].ep, RUNTIME, false);", None, "replace"),
+            ("12", "sup", "map_shared(ring, &procs[DISPLAY].task, 0x09807000, seL4_CanRead);",
+             "{ map_shared(ring, &procs[DISPLAY].task, 0x09807000, seL4_CanRead); map_shared(ring, &procs[RUNTIME].task, 0x09807000, seL4_CanRead); }", None, "replace"),
         ]
         fg_2a_anchor = "if (d.pa == FG_PA_ROOT_KEY && procs[SENTINEL].task.pd) {"
         fg_2a_leak = (
@@ -391,6 +394,24 @@ class TestLiveSourceMutationDetection(unittest.TestCase):
         self.assertFalse(report.theorem("B").passed)
         self.assertTrue(
             any(v.subject == "OPEN_RT" and "0x5c600000" in v.summary for v in report.theorem("B").violations)
+        )
+
+
+    def test_mutation_11_touch_worker_asks_touch_itself_caught(self) -> None:
+        """Granting Runtime's touch worker Touch's endpoint, so that it hears the finger on Display's
+        passcode pad, must fail Theorem C."""
+        report = self._report("11")
+        self.assertFalse(report.theorem("C").passed)
+        self.assertTrue(
+            any("Touch's endpoint" in v.summary and v.subject == "WORKER_TOUCH" for v in report.theorem("C").violations)
+        )
+
+    def test_mutation_12_touch_ring_shared_with_runtime_caught(self) -> None:
+        """Mapping Touch's report ring into RUNTIME must fail Theorem C."""
+        report = self._report("12")
+        self.assertFalse(report.theorem("C").passed)
+        self.assertTrue(
+            any("report ring" in v.summary and v.subject == "RUNTIME" for v in report.theorem("C").violations)
         )
 
 

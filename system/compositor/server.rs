@@ -193,6 +193,10 @@ pub trait Board: Hardware {
     fn touch_ring_authoritative(&mut self) -> bool { false }
     /// The controller's state now, from Touch: x, y, finger down.
     fn sample(&mut self) -> Option<(i32, i32, bool)>;
+    /// How Touch started: OK, with why it did not as text (none: it runs).
+    fn touch_status(&mut self) -> Message {
+        Message::result(0)
+    }
     /// Multi-touch controller snapshot (`TOUCH_SLOTS` max). Defaults to wrapping `sample()`.
     fn sample_multi(&mut self) -> Option<TouchSample> {
         let (x, y, down) = self.sample()?;
@@ -764,6 +768,9 @@ pub struct Display {
     /// The Open Runtime is in front (Runtime said so), and the screen is on.
     focused: bool,
     off: bool,
+    /// A built-in screen's picture is what the glass shows: nothing of ours or the open apps' was
+    /// put there since. Only then does Runtime hear where the finger is (`finger`).
+    builtin: bool,
     /// The key block's state has been read.
     started: bool,
     /// Storage credential gate acknowledged; only a real Display unlock opens it.
@@ -898,6 +905,7 @@ impl Display {
             counts: (0, 0),
             focused: false,
             off: false,
+            builtin: false,
             started: false,
             vault_ready: false,
             vault_lock_confirmed: false,
@@ -1117,8 +1125,8 @@ impl Display {
     }
 
     /// Runtime's workers: a built-in app's present (Runtime forwards one only
-    /// from the app in front, runtime/process.rs), and EXECUTE POWER 1, the
-    /// blank before the screen goes off.
+    /// from the app in front, runtime/process.rs), the finger on it (`finger`), and
+    /// EXECUTE POWER 1, the blank before the screen goes off.
     fn runtime(&mut self, hw: &mut impl Board, m: Message) -> Message {
         let now = hw.now_ns();
         if self.idle(hw, now) {
@@ -1129,6 +1137,7 @@ impl Display {
             self.comp.clear(hw);
             self.comp.scene.set_power(false);
             self.off = true;
+            self.builtin = false;
             self.clear_snapshot();
             hw.set_brightness(0);
             // The screen going off locks the phone, if there is a passcode.
@@ -1137,6 +1146,11 @@ impl Display {
             self.settle(hw, now);
             hw.scanout_commit();
             return Message::result(0);
+        }
+        match (m.op, m.key) {
+            (GET, CONTACT) => return self.finger(hw, now),
+            (GET, STATUS) => return hw.touch_status(),
+            _ => {}
         }
         if m.op != EXECUTE || m.key != PRESENT || !is_app(m.value) {
             return Message::error(INVALID);
@@ -1178,10 +1192,30 @@ impl Display {
                     self.ask_out_ns = 0;
                     self.ask_retire = AskRetire::Submitted;
                 }
+                self.builtin = true;
                 Message::result(0)
             }
             Err(_) => Message::error(INVALID),
         }
+    }
+
+    /// The finger, for the built-in screen in front (Runtime's touch worker). Touch answers
+    /// Display alone, and Display says where the finger is only while a built-in screen's picture
+    /// is what the glass shows: a passcode typed on the lock screen or the pad stays between
+    /// Touch, Display and Storage, whatever Runtime and the Open Runtime say is in front. With the
+    /// screen off it says that a finger is down, never where: Runtime wakes the phone by it.
+    fn finger(&mut self, hw: &mut impl Board, now: u64) -> Message {
+        if !self.builtin && !self.off {
+            return Message::error(EMPTY);
+        }
+        let Some((x, y, down)) = hw.sample() else { return Message::error(EMPTY) };
+        let (x, y) = if self.builtin { (x, y) } else { (0, 0) };
+        if self.builtin && down {
+            self.touched_ns = now;
+        }
+        let mut r = Message::result(x as u32).with_arg(y as u32);
+        r.key = down as u32;
+        r
     }
 
     /// The Open Runtime's calls. Every answer carries the state word.
@@ -2561,6 +2595,9 @@ impl Display {
         }
         self.band.indicators = (self.band.indicators & 3) | self.own_lamps();
         let mode = self.ui.mode();
+        if mode != Mode::App || self.focused {
+            self.builtin = false;
+        }
         if mode != self.shown {
             let from = self.shown;
             self.shown = mode;

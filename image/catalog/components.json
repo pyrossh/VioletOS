@@ -9,7 +9,7 @@
     "id": 3,
     "name": "runtime",
     "required": true,
-    "version": 1
+    "version": 2
   },
   {
     "id": 4,
@@ -21,7 +21,7 @@
     "id": 5,
     "name": "display",
     "required": true,
-    "version": 1
+    "version": 2
   },
   {
     "id": 6,

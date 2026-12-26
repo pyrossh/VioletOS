@@ -651,7 +651,9 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
     """Theorem C: OPEN_RT, OPEN_APP, and PROCMGR have zero direct or transitive
     Read/Write authority to FG_PA_ROOT_KEY, Touch SPI/GPIO/mbox, Display<->Storage
     passcode page, UFSHCI/UFS DMA, Sentinel private/key memory, BT seal key, and
-    Fingerprint MMIO/TA/SHM/SMC/DB window."""
+    Fingerprint MMIO/TA/SHM/SMC/DB window. No component but DISPLAY can ask TOUCH where
+    the finger is or read its reports, so a passcode typed on Display's pad passes
+    TOUCH, DISPLAY and STORAGE only."""
     violations: List[Violation] = []
     notes: List[str] = []
     # Subjects that must NEVER have authority over these secrets
@@ -662,6 +664,16 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
         ("Touch SPI (FG_PA_QUP_SPI0)", graph.objects_by_tag("touch_spi"), {"TOUCH"}),
         ("Touch GPIO80 (FG_PA_TLMM_GPIO80)", graph.objects_by_tag("touch_gpio"), {"TOUCH"}),
         ("Touch mailbox (FG_PA_TOUCH_MBOX)", graph.objects_by_tag("touch_mbox"), {"TOUCH", "SUPERVISOR"}),
+        ("Touch's endpoint", [o for o in graph.objects.values() if o.obj_id == "ep_touch"], {"TOUCH", "DISPLAY"}),
+        (
+            "Touch's report ring",
+            [
+                o
+                for o in graph.objects.values()
+                if o.kind == ObjectKind.FRAME and {"TOUCH", "DISPLAY"} <= set(graph.holders_of_object(o.obj_id))
+            ],
+            {"TOUCH", "DISPLAY"},
+        ),
         ("Display<->Storage passcode page", graph.objects_by_tag("passcode_page"), {"DISPLAY", "STORAGE"}),
         ("UFSHCI controller (0x04804000)", graph.objects_by_tag("ufshci"), {"STORAGE"}),
         ("UFS DMA buffers", graph.objects_by_tag("ufs_dma"), {"STORAGE"}),

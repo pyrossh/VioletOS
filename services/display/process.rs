@@ -1868,6 +1868,10 @@ impl server::Board for Board {
         let r = Message::new(1, 0, 0).call(SLOT_TOUCH);
         (r.op & 1 != 0).then(|| (r.key as i32, r.value as i32, r.op & 2 != 0))
     }
+    fn touch_status(&mut self) -> Message {
+        // Touch's STATUS (events.c).
+        Message::new(0, 0, 0).call(SLOT_TOUCH)
+    }
     fn sample_multi(&mut self) -> Option<server::TouchSample> {
         if !cfg!(fogona_board) {
             let (x, y, down) = self.sample()?;

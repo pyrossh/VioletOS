@@ -1388,7 +1388,10 @@ static void workers(void) {
       grant(&w->task, 6, procs[POWER].ep, RADIO, false);
     if (lane == POWER)
       grant(&w->task, 4, procs[DISPLAY].ep, RUNTIME, false);
-    grant(&w->task, slots[index], procs[lane].ep, RUNTIME, false);
+    // The finger on a built-in screen comes from Display, the only one Touch
+    // answers: a passcode typed on its pad never reaches Runtime or a worker
+    // (system/compositor/server.rs `finger`).
+    grant(&w->task, slots[index], procs[lane == TOUCH ? DISPLAY : lane].ep, RUNTIME, false);
     unsigned wake = create(ram, seL4_NotificationObject);
     grant(&w->task, 14, wake, 0, true);
     grant(&procs[RUNTIME].task, 9 + index, wake, 0, false);

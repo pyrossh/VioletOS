@@ -269,10 +269,12 @@ void touch_task(void) {
 #endif
         if (handled_note) continue;
         if (seL4_GetMR(0) == STATUS) {
-            unsigned i = 0;
-            for (; error[i] && i < STATUS_BYTES-1; ++i) seL4_SetMR(i,error[i]);
-            seL4_SetMR(i,0);
-            IPC_REPLY(REPLY_SLOT, message(i+1));
+            /* A Message (runtime/protocol.rs): OK, and in its 40 bytes of text what is wrong, if anything. */
+            unsigned words[4 + STATUS_BYTES / 4] = {0};
+            for (unsigned i = 0; i < STATUS_BYTES && error[i]; i++)
+                words[4 + i / 4] |= (unsigned)(unsigned char)error[i] << i % 4 * 8;
+            for (unsigned i = 0; i < 4 + STATUS_BYTES / 4; i++) seL4_SetMR(i, words[i]);
+            IPC_REPLY(REPLY_SLOT, message(4 + STATUS_BYTES / 4));
         } else if (seL4_GetMR(0) == SAMPLE_MULTI) {
             unsigned x = 0, y = 0, primary_id = 0, count = 0;
             bool down = false, any_down = false;
@@ -320,20 +322,4 @@ void touch_task(void) {
             IPC_REPLY(REPLY_SLOT, message(3));
         }
     }
-}
-const char *touch_status(void) {
-    static char status[STATUS_BYTES];
-    seL4_SetMR(0,STATUS);
-    unsigned length=seL4_MessageInfo_get_length(seL4_Call(TOUCH_CLIENT_EP,message(1)));
-    if (!length || length>sizeof(status)) return "TOUCH IPC ERROR";
-    for (unsigned i=0;i<length;i++) status[i]=seL4_GetMR(i);
-    status[length-1]=0;
-    return status[0]?status:NULL;
-}
-bool touch_event(unsigned *x,unsigned *y,bool *down) {
-    seL4_SetMR(0,SAMPLE);
-    if (seL4_MessageInfo_get_length(seL4_Call(TOUCH_CLIENT_EP,message(1)))!=3) return false;
-    unsigned flags=seL4_GetMR(0);
-    *down=(flags&2)!=0; *x=seL4_GetMR(1); *y=seL4_GetMR(2);
-    return flags&1;
 }

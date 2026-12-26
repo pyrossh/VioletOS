@@ -407,6 +407,12 @@ _COMMENT_OR_STR_RE = re.compile(
 )
 
 
+# supervisor.c workers(): `if (cond) grant(&w->task, slot, procs[whose].ep, badge, false);`
+_WORKER_GRANT_RE = re.compile(
+    r"(?:if\s*\(([^;{}]*)\)\s*)?grant\(&w->task,\s*([^,;]+),\s*procs\[([^\]]+)\]\.ep,\s*(\w+),\s*false\);"
+)
+
+
 def strip_c_comments(src: str) -> str:
     """Remove /* ... */ and // ... comments while preserving exact line counts."""
     def _repl(m: re.Match) -> str:
@@ -3269,6 +3275,10 @@ class FogonaExtractor:
             _, body, start_line = fb
             m_slots = re.search(r"slots\[\]\s*=\s*\{([^}]+)\}", body)
             slots = [eval_c_expr(x.strip(), self.env) for x in m_slots.group(1).split(",")] if m_slots else [2, 4, 3, 5, 6, 8]
+            # The endpoints a worker gets, as the source grants them: (condition, slot, whose, badge).
+            grants = _WORKER_GRANT_RE.findall(body)
+            if len(grants) != len(re.findall(r"\bgrant\(&w->task,[^;]*\.ep,", body)) or not grants:
+                raise ExprError("workers(): an endpoint is granted in a form this does not read")
             touch_id = self.env["TOUCH"]
             pkg_id = self.env["PACKAGES"]
             first_w = self.env["FIRST_WORKER"]
@@ -3295,12 +3305,14 @@ class FogonaExtractor:
                 self._op_map_page(0, fh, va, Rights.ALL, cached=True, executable=False, source=src)
                 self._op_map_page(wid, fh, va, Rights.ALL, cached=True, executable=False, source=src)
                 self._op_map_page(self.env["RUNTIME"], fh, va, Rights.ALL, cached=True, executable=False, source=src)
-                if lane == self.env["RADIO"] and self.env["POWER"] in self.present_procs:
-                    self._op_grant(wid, 6, self.proc_ep[self.env["POWER"]], self.env["RADIO"], False, src)
-                if lane == self.env["POWER"]:
-                    self._op_grant(wid, 4, self.proc_ep[self.env["DISPLAY"]], self.env["RUNTIME"], False, src)
-                if lane in self.proc_ep:
-                    self._op_grant(wid, slots[idx], self.proc_ep[lane], self.env["RUNTIME"], False, src)
+                here = {"lane": lane, "index": idx}
+                for cond, slot, owner, badge in grants:
+                    if cond and not self._eval_cond(cond, here, {}):
+                        continue
+                    owner_id = self._eval_int(owner, here)
+                    if owner_id in self.proc_ep:
+                        slot_no = slots[idx] if slot == "slots[index]" else self._eval_int(slot, here)
+                        self._op_grant(wid, slot_no, self.proc_ep[owner_id], self._eval_int(badge, here), False, src)
                 wake_oid = self._add_kernel_obj(
                     f"ntfn_worker_{lane_name.lower()}",
                     ObjectKind.NOTIFICATION,
