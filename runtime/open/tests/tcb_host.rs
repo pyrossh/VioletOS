@@ -25,6 +25,8 @@ use frames::{Frames, Refused, OWNERS};
 struct Model {
     state: State,
     apps: [bool; 12],
+    /// In the table, and no thread of it started yet.
+    starting: Option<usize>,
     closed: Vec<usize>,
     reclaimed: Vec<usize>,
     revoked: Vec<usize>,
@@ -42,6 +44,9 @@ impl contain::Host for Model {
     }
     fn present(&self, i: usize) -> bool {
         self.apps[i]
+    }
+    fn runs(&self, i: usize) -> bool {
+        self.apps[i] && self.starting != Some(i)
     }
     /// As mod.rs `reap` does when it runs to the end.
     fn close(&mut self, i: usize) {
@@ -89,6 +94,7 @@ impl Model {
         let mut m = Model {
             state: State::new(),
             apps: [false; 12],
+            starting: None,
             closed: vec![],
             reclaimed: vec![],
             revoked: vec![],
@@ -137,6 +143,20 @@ fn a_fault_while_serving_an_app_closes_that_app_only() {
     assert_eq!(m.restart(), Verdict::Close(3));
     assert_eq!(m.running(), vec![0, 5], "Home and the other app go on");
     assert_eq!(m.state.recovered(), 1);
+}
+
+#[test]
+fn a_program_that_a_fault_caught_starting_is_closed_too() {
+    // App 3 starts a program into slot 7. It is in the table when the fault comes, and none of its
+    // threads ran: left there, it would hold the slot and never do anything.
+    let mut m = Model::booted(&[0, 3, 5]);
+    m.state.serve(3);
+    m.apps[7] = true;
+    m.starting = Some(7);
+    assert_eq!(m.restart(), Verdict::Close(3));
+    assert_eq!(m.running(), vec![0, 5]);
+    assert_eq!(m.closed, vec![3, 7]);
+    assert!(m.revoked.contains(&7));
 }
 
 #[test]

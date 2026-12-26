@@ -1135,7 +1135,7 @@ impl Runtime {
                 sys::tcb_schedule(tcb, 0, 0, tier)?;
             }
             let t = &mut app.threads[s];
-            (t.tid, t.wait, t.deadline, t.saved, t.clear_tid, t.alive) = (tid, None, None, [0; 9], 0, true);
+            (t.tid, t.wait, t.deadline, t.saved, t.clear_tid) = (tid, None, None, [0; 9], 0);
             t.sig = signal::Thread::new(0);
             tcb
         } else {
@@ -1154,17 +1154,16 @@ impl Runtime {
                 deadline: None,
                 saved: [0; 9],
                 clear_tid: 0,
-                alive: true,
+                alive: false,
                 slot: slot as u32,
                 sc: 0,
                 sig: signal::Thread::new(0),
             });
             tcb
         };
-        if let Err(e) = sys::tcb_write_context(tcb, true, &c) {
-            app.threads[slot].alive = false;
-            return Err(e);
-        }
+        sys::tcb_write_context(tcb, true, &c)?;
+        // Only now: a program that a fault of ours caught before this never ran (contain.rs).
+        app.threads[slot].alive = true;
         Ok(slot)
     }
 
@@ -3269,6 +3268,9 @@ impl contain::Host for Runtime {
     }
     fn present(&self, i: usize) -> bool {
         self.apps.get(i).map_or(false, Option::is_some)
+    }
+    fn runs(&self, i: usize) -> bool {
+        self.apps[i].as_ref().is_some_and(|a| a.threads.iter().any(|t| t.alive))
     }
     fn close(&mut self, i: usize) {
         if let Some(app) = self.apps[i].as_mut() {

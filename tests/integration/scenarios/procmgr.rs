@@ -316,6 +316,9 @@ fn a_runtime_fault_in_the_middle_of_a_load_leaves_nothing_behind() {
         fn present(&self, i: usize) -> bool {
             self.present[i]
         }
+        fn runs(&self, i: usize) -> bool {
+            self.present[i]
+        }
         fn close(&mut self, i: usize) {
             self.present[i] = false;
             memory::drop_slot(i);

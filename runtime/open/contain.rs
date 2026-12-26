@@ -123,6 +123,8 @@ pub trait Host {
     /// App slots in the table.
     fn slots(&self) -> usize;
     fn present(&self, i: usize) -> bool;
+    /// Present, with a thread that was started.
+    fn runs(&self, i: usize) -> bool;
     /// Close app `i` as a crashed app.
     fn close(&mut self, i: usize);
     /// Revoke the kernel memory of empty slot `i`.
@@ -137,10 +139,11 @@ pub trait Host {
     fn show_home(&mut self);
 }
 
-/// A warm start: close the app that was served, revoke what empty slots
-/// still hold, and repair what the lost stack may have left half done
-/// (Home or the app in front named by a slot that is now empty: a fault in
-/// the middle of `reap`). `Nothing` is returned untouched and the caller
+/// A warm start: close the app that was served, and one it was starting that
+/// never ran, revoke what empty slots still hold, and repair what the lost
+/// stack may have left half done (Home or the app in front named by a slot
+/// that is now empty: a fault in the middle of `reap`). tests/tla/Calls.tla
+/// has a fault at every point. `Nothing` is returned untouched and the caller
 /// stops for good: a fault the runtime cannot pin on one app (its own
 /// housekeeping, a second fault while closing one) is not contained.
 pub fn recover(h: &mut impl Host, served: Option<usize>) -> Verdict {
@@ -151,6 +154,9 @@ pub fn recover(h: &mut impl Host, served: Option<usize>) -> Verdict {
         Verdict::Nothing => return v,
     }
     for i in 0..h.slots() {
+        if h.present(i) && !h.runs(i) {
+            h.close(i);
+        }
         if !h.present(i) {
             h.revoke(i);
         }
