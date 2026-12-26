@@ -94,13 +94,7 @@ def _verified_hermetic_musl_sysroot():
 def fetch(package, work=WORK):
     """The unpacked source of `package` under `work` (musl builds in tree)."""
     name, url, digest = package
-    archive = ROOT / "build/downloads" / Path(url).name
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    if not archive.exists():
-        subprocess.run(["curl", "-fLsS", "--retry", "2", url, "-o", archive], check=True)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-        archive.unlink()
-        sys.exit(f"Unexpected download checksum for {name}")
+    archive = cas.download(url, digest, ROOT / "build/downloads" / Path(url).name)
     source = work / name
     if not source.is_dir():
         work.mkdir(parents=True, exist_ok=True)

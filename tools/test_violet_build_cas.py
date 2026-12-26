@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Unit and regression tests for tools/violet_build_cas.py and deterministic image/packages/sign.py."""
 import hashlib
+import http.server
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -169,6 +172,66 @@ class VioletBuildCasTests(unittest.TestCase):
 
             with cas.cas_lock(root / "locks" / "t.lock"):
                 self.assertTrue((root / "locks" / "t.lock").exists())
+
+
+class DownloadTests(unittest.TestCase):
+    """A pinned archive comes from its project's server or the mirror, and only the pinned bytes are kept."""
+
+    OWN, MIRROR = "/own/small-kit-1.2.tar.gz", "/mirror/small-kit/small-kit-1.2.tar.gz"
+    PINNED = b"the pinned archive"
+
+    def setUp(self):
+        self.served, self.asked = {}, []
+        case = self
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                case.asked.append(self.path)
+                body = case.served.get(self.path, b"")
+                self.send_response(200 if body else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.address = f"http://127.0.0.1:{server.server_port}"
+        mirror = mock.patch.object(cas, "MIRROR", self.address + "/mirror")
+        mirror.start()
+        self.addCleanup(mirror.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.archive = Path(folder.name) / "downloads/small-kit-1.2.tar.gz"
+
+    def download(self, served, path=OWN):
+        """What is asked for when the servers hold `served`."""
+        self.served, self.asked = served, []
+        cas.download(self.address + path, hashlib.sha256(self.PINNED).hexdigest(), self.archive)
+        self.assertEqual(self.archive.read_bytes(), self.PINNED)
+        return self.asked
+
+    def test_the_mirror_stands_in_for_a_projects_own_server(self):
+        self.assertEqual(self.download({self.MIRROR: self.PINNED}), [self.OWN, self.MIRROR])
+        self.assertEqual(self.download({}), [], "a file that is there is not fetched again")
+        self.archive.write_bytes(b"half of it")
+        self.assertEqual(self.download({self.OWN: self.PINNED, self.MIRROR: b"not asked"}), [self.OWN])
+        self.archive.unlink()
+        self.assertEqual(self.download({self.OWN: b"another file", self.MIRROR: self.PINNED}), [self.OWN, self.MIRROR])
+
+    def test_other_bytes_are_never_kept(self):
+        with self.assertRaises(SystemExit):
+            self.download({self.OWN: b"another file", self.MIRROR: b"and another"})
+        self.assertEqual([p.name for p in self.archive.parent.iterdir()], [".lock"])
+
+    def test_a_github_archive_has_no_mirror(self):
+        with self.assertRaises(SystemExit):
+            self.download({}, "/kernel/tar.gz/refs/tags/17.0.0")
+        self.assertEqual(self.asked, ["/kernel/tar.gz/refs/tags/17.0.0"])
 
 
 if __name__ == "__main__":

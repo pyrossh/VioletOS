@@ -1,4 +1,4 @@
-"""Shared content-addressed build cache, APFS cloning, and path-prefix helpers."""
+"""Shared content-addressed build cache, pinned downloads, APFS cloning, and path-prefix helpers."""
 from contextlib import contextmanager
 import fcntl
 from functools import lru_cache
@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -81,6 +82,32 @@ def sha256_file(path):
         while chunk := stream.read(1 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+# Buildroot keeps the release archives of the projects it packages, byte for byte.
+MIRROR = "https://sources.buildroot.net"
+
+
+def download(url, digest, archive):
+    """The file with this SHA-256, fetched once to `archive` from `url`. A project's own
+    <name>-<version>.tar.gz comes from the mirror when its server is down; the digest decides."""
+    archive = Path(archive)
+    name = url.rsplit("/", 1)[1]
+    sources = [url] + ([f"{MIRROR}/{name.rsplit('-', 1)[0]}/{name}"] if name.endswith(".tar.gz") else [])
+    with cas_lock(archive.parent / ".lock"):
+        if archive.exists() and sha256_file(archive) == digest:
+            return archive
+        with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
+            file = Path(tmp) / "download"
+            for source in sources:
+                # Without a limit curl waits five minutes for a server that does not answer.
+                fetched = subprocess.run(["curl", "-fLsS", "--connect-timeout", "10", "--speed-time", "30",
+                                          "--retry", "1", source, "-o", file]).returncode == 0
+                if fetched and sha256_file(file) == digest:
+                    file.replace(archive)
+                    return archive
+                print(f"{source}: " + ("not the pinned file" if fetched else "not fetched"), file=sys.stderr, flush=True)
+    sys.exit(f"Could not download {archive.name} (SHA-256 {digest})")
 
 
 def apfs_clone_file(src, dst):

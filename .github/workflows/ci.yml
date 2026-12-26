@@ -55,6 +55,7 @@ jobs:
             build/tests/formal
             build/tests/runtime-verify
             build/sel4/downloads
+            build/downloads
           key: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('apps/Cargo.lock', 'apps/Cargo.toml', 'runtime/verify/Cargo.lock', 'tests/formal/Cargo.toml') }}
           restore-keys: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
       # What the TLA+ checker said of each model, by what it was asked: only a changed model is
@@ -138,11 +139,13 @@ jobs:
             build/tests/cas
           key: open-apps-${{ runner.os }}-${{ steps.envkey.outputs.id }}-${{ hashFiles('apps/Cargo.lock', 'apps/Cargo.toml') }}
           restore-keys: open-apps-${{ runner.os }}-${{ steps.envkey.outputs.id }}-
-      - name: Cache pinned seL4 downloads
+      - name: Cache the pinned downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: build/sel4/downloads
-          key: sel4-downloads-${{ hashFiles('kernel/sel4/build.py') }}
+          path: |
+            build/sel4/downloads
+            build/downloads
+          key: downloads-${{ hashFiles('kernel/sel4/build.py', 'tools/build_musl.py') }}
       - name: Cache the kernel and guest component CAS
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

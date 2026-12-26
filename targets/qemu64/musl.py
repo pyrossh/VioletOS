@@ -4,7 +4,6 @@ The same pinned musl release the open apps use (tools/build_musl.py), built
 with the same NDK clang for the ARMv8.0 baseline of the handset's Cortex-A53
 (no LSE atomics). Everything goes under the qemu64 build directory.
 """
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -43,12 +42,7 @@ def build(out):
         ranlib = ranlib or (b / "llvm-ranlib")
     if not (sysroot / "lib/libc.a").exists():
         name, url, digest = MUSL
-        archive = REPO / "build/downloads" / Path(url).name
-        if not archive.exists():
-            archive.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["curl", "-fLsS", "--retry", "2", url, "-o", archive], check=True)
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-            sys.exit(f"Unexpected checksum for {archive}")
+        archive = cas.download(url, digest, REPO / "build/downloads" / Path(url).name)
         work.mkdir(parents=True, exist_ok=True)
         subprocess.run(["tar", "xf", archive, "-C", work], check=True)
         # musl's Makefile splits paths with spaces (DESTDIR, CC): give it ones without (tools/plain_path.py).

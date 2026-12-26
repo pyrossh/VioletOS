@@ -6,7 +6,6 @@ build/sel4. The kernel itself is built by aarch64/build.py (QEMU and the
 Moto G Pure) and by targets/moto-g-play-2024/build.py.
 """
 import fcntl
-import hashlib
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools"))
+import violet_build_cas as cas
 import violet_toolchain as tc
 BUILD = ROOT / "build/sel4"
 KERNEL = ("seL4-17.0.0", "https://codeload.github.com/seL4/seL4/tar.gz/refs/tags/17.0.0",
@@ -29,21 +29,7 @@ LWIP = ("lwip-STABLE-2_2_1_RELEASE", "https://codeload.github.com/lwip-tcpip/lwi
 
 def ensure_archive(package):
     name, url, digest = package
-    cache = BUILD / "downloads"
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / (name + ".tar.gz")
-    with (cache / ".lock").open("a+") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        if not archive.exists():
-            with tempfile.TemporaryDirectory(dir=cache) as tmp:
-                download = Path(tmp) / "download"
-                subprocess.run(["curl", "-fLsS", "--retry", "2", url, "-o", download], check=True)
-                if hashlib.sha256(download.read_bytes()).hexdigest() != digest:
-                    sys.exit("Unexpected download checksum for " + name)
-                download.replace(archive)
-        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-            sys.exit("Invalid cached archive: " + str(archive))
-    return archive
+    return cas.download(url, digest, BUILD / "downloads" / (name + ".tar.gz"))
 
 def source(package, destination):
     name, url, digest = package
