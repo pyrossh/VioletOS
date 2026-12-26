@@ -1,6 +1,6 @@
 # Network bridge
 
-Component 28, AArch64 only: open apps' TCP and UDP sockets and the phone's resolver, in an address space of their own. The Open Runtime forwards each socket call here; it maps none of the pages Radio serves sockets through and keeps no resolver table.
+Component 28: open apps' TCP and UDP sockets and the phone's resolver, in an address space of their own. The Open Runtime forwards each socket call here; it maps none of the pages Radio serves sockets through and keeps no resolver table.
 
 ## What it holds
 
@@ -12,11 +12,11 @@ The supervisor ([supervisor.c](../../system/supervisor/supervisor.c) `NET`) give
 
 Nothing else: no device, no other endpoint. It runs at the Open Runtime's priority, since the Open Runtime waits for each answer.
 
-It runs the same [net.rs](../../runtime/open/net.rs) the 32-bit Open Runtime runs in itself, with the slot table ([slots.rs](../../runtime/open/slots.rs): who holds each slot, each app's floor and share) and the resolver ([names.rs](../../runtime/open/names.rs): per-owner stand-in addresses in 198.18.0.0/15, a connect to one hands Radio the name).
+It runs [net.rs](../../runtime/open/net.rs), with the slot table ([slots.rs](../../runtime/open/slots.rs): who holds each slot, each app's floor and share) and the resolver ([names.rs](../../runtime/open/names.rs): per-owner stand-in addresses in 198.18.0.0/15, a connect to one hands Radio the name).
 
 ## Memory
 
-What an app can make the bridge hold is fixed. The resolver's table keeps each name inline in its entry and takes room for all `CAP` (2,304) entries when the bridge starts ([names.rs](../../runtime/open/names.rs) `reserve_all`, `BYTES`), so no DNS question allocates for keeps; past `CAP` the least recently used name no socket holds goes, and a table full of names in use answers SERVFAIL. Reads and writes move bytes between the rings and the window directly (net.rs `recv_into`, `recv_datagram_into`); a request's other allocations are a few hundred bytes, except a DNS question's list of live addresses, which is reserved fallibly (no room: every address counts as held, and the resolver fails closed). The 32-bit Open Runtime runs the same names.rs on its own heap, growing the table as names come, never past `CAP` entries' room.
+What an app can make the bridge hold is fixed. The resolver's table keeps each name inline in its entry and takes room for all `CAP` (2,304) entries when the bridge starts ([names.rs](../../runtime/open/names.rs) `reserve_all`, `BYTES`), so no DNS question allocates for keeps; past `CAP` the least recently used name no socket holds goes, and a table full of names in use answers SERVFAIL. Reads and writes move bytes between the rings and the window directly (net.rs `recv_into`, `recv_datagram_into`); a request's other allocations are a few hundred bytes, except a DNS question's list of live addresses, which is reserved fallibly (no room: every address counts as held, and the resolver fails closed).
 
 ## Faults
 
@@ -42,9 +42,7 @@ Every request about a slot is refused with `EBADF` unless its owner holds the sl
 
 The Open Runtime's side is [netlink.rs](../../runtime/open/netlink.rs), with net.rs's names and signatures, so sockets.rs, device.rs, guard.rs, timesync.rs and the Sentinel's link call it unchanged. It keeps which owner each slot it opened is for, and each slot's state for one pass of its loop (poll, epoll and the waiters ask once a pass), and asks `TICK` only while a close lingers. The loopback sockets between apps on the phone ([loopback.rs](../../runtime/open/loopback.rs)) stay in the Open Runtime: they never reach Radio.
 
-## AArch32
-
-The 32-bit Open Runtime still maps the socket pages and runs net.rs itself (`mod.rs` selects netlink.rs on AArch64 only), and the 32-bit catalog has no network bridge: its handset window had under 1 KiB free. The supervisor refuses an AArch64 catalog with an Open Runtime and no bridge, and maps the socket pages to the bridge whenever it runs.
+The supervisor refuses a catalog with an Open Runtime and no bridge, and maps the socket pages to the bridge whenever it runs.
 
 ## Tests
 

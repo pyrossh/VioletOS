@@ -5,22 +5,25 @@ What checks the software before it runs, on each target, and what does not.
 | | QEMU | Handset (XT2163DL) |
 | --- | --- | --- |
 | Who starts the VioletOS loader | `tools/run.py`, with `tools/ota_boot.py` as the bootloader model for updates | Motorola's bootloader, **unlocked** |
-| Is the loader itself checked | Through `tools/ota_boot.py`: yes, the whole slot (loader, entry, device tree, `/apps`) against the slot's signed update manifest and keys the model keeps itself. Plain `make emulator`: no, the loader is the root of trust (QEMU has no boot ROM) | **No.** The bootloader starts any boot image written to the slot |
-| Kernel and root task (supervisor, pinned package keys) | Checked by the loader against a signed manifest; a mismatch boots nothing | **Not checked** |
-| Open apps' image (`/apps`) | Checked by the loader in a release image or with `VIOLET_BOOT_BIND_APPS=1`; **not** in a developer image | **Not checked** |
+| Is the loader itself checked | Through `tools/ota_boot.py`: yes, the whole slot (loader, kernel, supervisor, `/apps`) against the slot's signed update manifest and keys the model keeps itself. Plain `make emulator`: no, the loader is the root of trust (QEMU has no boot ROM) | **No.** The bootloader starts any boot image written to the slot |
+| Kernel and root task (supervisor, pinned package keys) | Checked by the loader against a signed manifest; a mismatch boots nothing | The same check, by a loader nothing checks: it catches corruption, **not a replaced boot image** |
+| Open apps' image (`/apps`) | Checked by the loader in a release image or with `VIOLET_BOOT_BIND_APPS=1`; **not** in a developer image | The same, with the same limit |
 | Rollback to an older signed system | Refused by the bootloader model before the slot runs (the slot is marked unbootable and the other one boots), and again by the loader, below the stored floor | **Not refused at boot** (updates are still refused by the running system) |
 | Packages (services and system apps) | Each checked by the supervisor: signature, target, version floors ([package manager](../system/package-manager/README.md)) | The same |
 
 **The handset stays unlocked and unverified.** Anyone holding the phone and a USB cable can write a different boot image, and it will run. Everything VioletOS enforces on the handset (package signatures, app policy, the lock screen) protects against software that arrives through the system, not against that person. The [last section](#the-handset) says what a locked boot with a root of trust of the owner's would need on this phone, from the factory files alone. None of it has been tried.
 
-## AArch64
+## Where the check runs
 
-The AArch64 QEMU system (`targets/qemu64`, `make qemu-image`, the default QEMU image) has the same check: the entry stub runs [targets/qemu64/verify.c](../targets/qemu64/verify.c) with `verified_lib.rs` and BearSSL built for AArch64, after stage.S has put the kernel and the supervisor in place and before the kernel starts, with the floor from the same address and the same reasons. It signs the kernel's region and the supervisor's whole window (its zeroed stack included). `targets/qemu/test_system.py --arch aarch64` checks it on every run: the image starts (`verified boot, system version N`), and a changed kernel byte, a changed root task byte and a floor above the version are refused (reasons 7, 8, 5). The AArch64 handset loader carries a `MOTO` manifest and runs the check (refusal: boot stage 90 + reason), without a stored floor. On the phone (November 28, 2026) it accepted its own image (`moto-debug` `verified_boot_version` 1) and refused one with a changed kernel byte on every try (the next boot, from slot A, reported `previous_boot_stage` 97: 90 + reason 7); [targets/moto-g-pure/README.md](../targets/moto-g-pure/README.md#aarch64-boot-path) has the record. Because the bootloader is unlocked, this catches corruption, not a replaced boot image.
+The check is one piece of code, [verified.rs](../boot/loader/verified.rs) over BearSSL, in two loaders:
+
+- **QEMU** (`make qemu-image`): the image's entry stub runs [targets/qemu64/verify.c](../targets/qemu64/verify.c) after stage.S has put the kernel and the supervisor in place and before the kernel starts. What is signed is the kernel's region and the supervisor's whole window (its zeroed stack included).
+- **Moto G Pure** (`make moto`): [loader.c](../boot/loader/loader.c) carries a `MOTO` manifest and runs the check before it copies anything (refusal: the red band and boot stage 90 + reason), without a stored floor, since Motorola's bootloader keeps none for it. On the phone (November 28, 2026) it accepted its own image (`moto-debug` `verified_boot_version` 1) and refused one with a changed kernel byte on every try (the next boot, from slot A, reported `previous_boot_stage` 97: 90 + reason 7); [targets/moto-g-pure/README.md](../targets/moto-g-pure/README.md#boot-path) has the record. Because the bootloader is unlocked, this catches corruption, not a replaced boot image.
 
 ## The chain on QEMU
 
 1. **The bootloader model** ([tools/ota_boot.py](../tools/ota_boot.py)) picks a boot slot from the A/B record and spends a try for a slot on trial. Before loading it, it checks the update manifest in the slot's last sector (`VOT1`, what Storage writes when it switches slots and what `provision` writes for the factory image): signed for QEMU by a key the model recorded at provisioning (misc + 6, never read from the slot), a SHA-256 over the whole slot image, a version at least the stored floor, and the same version stated by the boot manifest the loader carries. A system the phone's owner built (key ID 3, [ota.rs](../system/package-manager/ota.rs)) carries its own public key, so the model refuses it: it has no record of what the owner approved. A slot that fails is marked unbootable and the other slot is tried in the same power-on. It then hands the loader the floor. Plain `make emulator` runs without it: no slots, no stored floor, and the loader is the first check.
-2. **The loader** ([boot/loader/loader.c](../boot/loader/loader.c), [verified.rs](../boot/loader/verified.rs)) carries one boot manifest and the keys the image pins: the release root alone in a release image, the build's developer key (and the release root, if its public half is in the repository) otherwise. Before it copies anything it checks, in this order:
+2. **The loader** (the image's entry stub, [verify.c](../targets/qemu64/verify.c) with [verified.rs](../boot/loader/verified.rs)) carries one boot manifest and the keys the image pins: the release root alone in a release image, the build's developer key (and the release root, if its public half is in the repository) otherwise. Before the kernel starts it checks, in this order:
    - the manifest's shape, target (`QEMU`) and key ID;
    - its ECDSA P-256 signature (BearSSL, the code the supervisor uses for packages);
    - that its system version is at least the rollback floor;
@@ -28,7 +31,7 @@ The AArch64 QEMU system (`targets/qemu64`, `make qemu-image`, the default QEMU i
    - SHA-256 and length of the kernel image and of the root task image;
    - when bound, SHA-256 of the `/apps` image where QEMU loaded it.
 
-   On any failure it prints `VioletOS loader: boot refused, reason N`, paints the status band red and stops: the kernel and root task are never copied to where they run. On success it prints `VioletOS loader: verified boot, system version N` and continues as before.
+   On any failure it prints `VioletOS loader: boot refused, reason N` and stops: neither the kernel nor the root task ever runs. On success it prints `VioletOS loader: verified boot, system version N` and enters the kernel.
 3. **seL4** starts the root task.
 4. **The supervisor** runs a package only if a key pinned in the root task signed it for this target and its version meets the floors. The pinned keys are inside the root task image, so they are under the loader's check.
 
@@ -42,7 +45,7 @@ The AArch64 QEMU system (`targets/qemu64`, `make qemu-image`, the default QEMU i
 | 6 | A release loader, and the manifest does not bind the `/apps` image |
 | 7, 8, 9 | The kernel, the root task or the `/apps` image is not the one that was signed |
 
-The manifest is 192 bytes, built and signed by [tools/boot_manifest.py](../tools/boot_manifest.py) at the end of the image build with the same signer as packages (`python3 tools/boot_manifest.py show build/sel4/qemu/zImage` prints it). Its magic (`VBM1`) keeps a package or update signature from passing as one.
+The manifest is 192 bytes, built and signed by [tools/boot_manifest.py](../tools/boot_manifest.py) at the end of the image build with the same signer as packages (`python3 tools/boot_manifest.py show build/sel4/qemu-aarch64/qemu64.bin` prints it). Its magic (`VBM1`) keeps a package or update signature from passing as one.
 
 ### Rollback floor
 
@@ -54,14 +57,14 @@ A real bootloader keeps this number and its keys where the operating system cann
 
 ### What QEMU's check does not cover
 
-- **The loader, `entry.bin` and the device tree handed to it, outside the bootloader model.** Through `tools/ota_boot.py` they are covered by the slot's signed manifest; with plain `make emulator` they are what QEMU is started with, and if the loader is replaced nothing is checked. A boot ROM that verified the loader is the missing first link, and QEMU has none.
+- **The loader itself, outside the bootloader model.** Through `tools/ota_boot.py` it is covered by the slot's signed manifest; with plain `make emulator` it is what QEMU is started with, and if it is replaced nothing is checked. A boot ROM that verified the loader is the missing first link, and QEMU has none.
 - **A developer image's `/apps` image.** The local tests rebuild that image without relinking the loader, so a developer manifest leaves it unbound and says so in the build log. A release build always binds it, and a release loader refuses a manifest that does not.
 - **Anyone with the developer key.** It is in the build directory.
 - **The data disk** (app files, installed apps, the catalog banks). Packages in the banks are checked by signature; the rest is data.
 
 ### Tests
 
-`make test-unit` runs [boot/loader/test_verified.sh](../boot/loader/test_verified.sh): the loader's check compiled for the host against real BearSSL and manifests signed through openssl (every manifest byte, every image, wrong and unknown keys, the other target, a release loader with a developer or unbound manifest, package and update signatures offered as boot manifests, the floor), [tools/test_boot_manifest.py](../tools/test_boot_manifest.py) (the tool; the bootloader model's floor across trial, success and fallback; an old successful slot put in front falling back to the newer one; older, unmanifested, foreign-key and owner-signed images written into a slot; a forged `VBM1` appended to a zImage; flipped slot and manifest bytes; damaged floor and key records; the build's version and loader checks). The loader build itself fails if the QEMU zImage does not carry its signed manifest exactly once, or lacks the verified-boot code (`boot_manifest.check_loader`). The loader itself was booted in QEMU by hand while this was written: an untouched image starts and draws the same first screen as before; a flipped byte in the kernel, the root task, the manifest or a bound `/apps` image, and a floor above the image's version, each stop at the refusal line. That is not yet in an automated QEMU test.
+`make test-unit` runs [boot/loader/test_verified.sh](../boot/loader/test_verified.sh): the loader's check compiled for the host against real BearSSL and manifests signed through openssl (every manifest byte, every image, wrong and unknown keys, the other target, a release loader with a developer or unbound manifest, package and update signatures offered as boot manifests, the floor), [tools/test_boot_manifest.py](../tools/test_boot_manifest.py) (the tool; the bootloader model's floor across trial, success and fallback; an old successful slot put in front falling back to the newer one; older, unmanifested, foreign-key and owner-signed images written into a slot; a forged `VBM1` appended to an image; flipped slot and manifest bytes; damaged floor and key records; the build's version and loader checks). The image build itself fails if `qemu64.bin` does not carry its signed manifest exactly once, or lacks the verified-boot code (`boot_manifest.check_loader`). `make test-system` boots the real thing first: the image as built starts (`verified boot, system version N`), and a changed kernel byte, a changed root task byte and a floor above the version are refused (reasons 7, 8, 5).
 
 ## The handset
 
@@ -98,4 +101,4 @@ Three properties of VioletOS's layout matter here:
 - **The stored rollback index**, and what locking does to `userdata`, which now holds VioletOS's data.
 - Even done perfectly, it would **not** cover Motorola's bootloader, the secure monitor and trusted-execution environment (closed, and able to change memory protection: see [the kernel's assurance statement](../kernel/sel4/README.md)), or the modem.
 
-Finding out the first item needs only the bootloader image from the same factory package, read on a computer. The rest needs the phone. Until someone decides to take that risk with a phone they can afford to lose, the handset loader carries no boot manifest: a check inside an image that the bootloader will replace on request proves nothing about replacement, and the handset loader runs with caches off under an armed watchdog, where hashing the image would add seconds to every start.
+Finding out the first item needs only the bootloader image from the same factory package, read on a computer. The rest needs the phone. Until someone decides to take that risk with a phone they can afford to lose, the handset loader's own check is all there is, and it catches corruption only: a check inside an image that the bootloader will replace on request proves nothing about replacement.

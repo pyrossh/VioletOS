@@ -17,9 +17,9 @@ Every model here is trained on synthetic data from one scenario generator; the p
 | `make test-shield-unit` | The same host tests plus the Sentinel's `VSH1` verifier against 19 signed envelopes (good, replayed, wrong key, flipped bit, TTL bounds, owner tier, malformed, quarantine, a built-in id), measurement chain, framing. Uses the real BearSSL built for the Mac. |
 | `make shield-train` | Builds the dataset, embeds it with frozen EmbeddingGemma 2, trains and calibrates the head, evaluates, and exports the CoreML models to `build/shield/`. About 7 minutes on an M4 Max. |
 | `make test-shield` | End to end with `companion_sim.py`, which runs the same model in PyTorch, in a local test process. No Xcode needed. |
-| `make moto-shield` | The handset image with the demo apps. Flash it with `services/usb-diagnostics/host/moto-flash build/sel4/moto/boot.img`. |
+| `make moto-shield` | The handset image with the demo apps. Flash it with `services/usb-diagnostics/host/moto-flash build/sel4/moto-aarch64/boot.img`. |
 
-You need the QEMU prerequisites in the main README, Rust 1.91.1 (the version the repo pins; `rustup toolchain install 1.91.1 -t armv7a-none-eabi -t armv7-unknown-linux-musleabihf`), the musl sysroot (`python3 tools/build_musl.py`), and `make shield-setup` for the host's Python environment. On macOS, keep `TMPDIR` short (for example `/tmp/vq`): QEMU's control socket path must fit in 104 bytes.
+You need the QEMU prerequisites in the main README, Rust 1.91.1 (the version the repo pins; `rustup toolchain install 1.91.1 -t aarch64-unknown-none -t aarch64-unknown-linux-musl`), the musl sysroot (`python3 tools/build_musl.py`), and `make shield-setup` for the host's Python environment. On macOS, keep `TMPDIR` short (for example `/tmp/vq`): QEMU's control socket path must fit in 104 bytes.
 
 ## What the phone enforces by itself
 

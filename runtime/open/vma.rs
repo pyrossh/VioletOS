@@ -47,7 +47,7 @@ pub const PROT_JIT: u32 = 0x10;
 
 /// App address-space layout: the fixed bounds the random layout stays
 /// within (the kernel gives user space 47 bits, runtime/arch
-/// AARCH64.user_top). Sparse and wide: the PIE, its heap, mmap, the stack
+/// USER_TOP). Sparse and wide: the PIE, its heap, mmap, the stack
 /// and the trampoline page each move within their own band, every band lies
 /// above 4 GiB (so an address cut to 32 bits anywhere in the runtime faults
 /// instead of reaching other memory), and the mmap band leaves tens of TiB

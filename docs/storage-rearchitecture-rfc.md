@@ -1,7 +1,7 @@
 # RFC: `/data` without the mirror
 
 **Status:** Proposal (December 22, 2026). Nothing here is built. It follows the review of [#373](https://github.com/Immortal-Protocols/VioletOS/pull/373).
-**Scope:** the open apps' `/data` on AArch64 (Open Runtime, [file bridge](../services/files/README.md), [Storage](../services/storage/README.md)). The on-disk format of VioletFS, the encryption, the app store's extent and the boot slots do not change.
+**Scope:** the open apps' `/data` (Open Runtime, [file bridge](../services/files/README.md), [Storage](../services/storage/README.md)). The on-disk format of VioletFS, the encryption, the app store's extent and the boot slots do not change.
 
 ## Why
 
@@ -89,7 +89,7 @@ Write-through is the simplest design that is correct, and it is where to start. 
 
 ### Not in this proposal
 
-`mmap(MAP_SHARED)` write-back, file data integrity (docs/encryption-at-rest.md), exposing links to apps, and the 32-bit system beyond keeping it working: it has no bridge and runs the same client inside the Open Runtime, as it does now.
+`mmap(MAP_SHARED)` write-back, file data integrity (docs/encryption-at-rest.md), and exposing links to apps.
 
 ## Order of work
 
@@ -110,7 +110,7 @@ Each step ships alone and is tested on the host ([tests/integration](../tests/in
 
 1. Is write-through fast enough on the handsets (step 2)? If one small write costs tens of milliseconds, the reserved write-behind cache is required, not optional.
 2. How many open files may one app hold? 256 handles for the phone and 64 per app is a guess; Ladybird's cache decides.
-3. Should the 32-bit system move to handles too, or keep today's client until it is retired?
+3. Should the 32-bit system move to handles too, or keep today's client until it is retired? (Settled in December 2026: it was removed.)
 4. Does #373 merge first? Its returned write counts and staged replacement carry over; its shared-memory copy is replaced in step 4.
 
 
@@ -134,5 +134,5 @@ The open questions, as assumed for the build (none of them decided by the mainta
 
 1. **Write-through speed on the handsets**: not measured. Built without a cache; a read-ahead or write-behind cache can be added in the bridge later without changing any interface.
 2. **Handle counts**: 256 in all, 64 for one owner.
-3. **The 32-bit system**: unchanged. It keeps `/data` in the runtime's memory with the old client; Storage serves both.
+3. **The 32-bit system**: gone since December 2026. Until then it kept `/data` in the runtime's memory with the old client.
 4. **#373**: this branch contains it. If #373 merges first, the diff here shrinks to the new work.

@@ -85,7 +85,7 @@ An install arrives (raw DEFLATE when `encoding` says so), is inflated and checke
 
 The program may end with its manifest (`caps: ...` lines, their length as u16 LE, then `VMF1`; [tools/agent_build.py](../tools/agent_build.py) writes it from the app's `manifest.txt`). The Open Runtime keeps it with the program and runs the program without it ([runtime/open/policy.rs](../runtime/open/policy.rs)): an installed app may hold `net`, `audio-out`, `mic`, `camera` and `hci`, and the user is asked before its first use of `net`, `mic` or `camera`. Without one the app gets only its own `/data`, the screen and touch. The agent writes the program to `/apps/.agent-install`, which only a built-in app with `system` may write.
 
-The program is a compiled one, for the phone's `hello.arch` (`aarch32` or `aarch64`): the phone refuses a script. Phones before this rule could also run Python apps: their `hello` and `apps` say `python`, and their Agent sends `ensure_python` when an installed script needs it. The Mac answers that with `store_python_result` and `ok: false`.
+The program is a compiled one for `aarch64`, which is what a phone's `hello.arch` says: the phone refuses a script, or a program for anything else. An older phone may still say `aarch32` (or nothing); the Mac builds nothing for it and says that VioletOS on the phone has to be updated first. Phones before this rule could also run Python apps: their `hello` and `apps` say `python`, and their Agent sends `ensure_python` when an installed script needs it. The Mac answers that with `store_python_result` and `ok: false`.
 
 Install messages can carry a `request` ID, which the phone echoes in `installed` so a delayed reply belongs to the right transfer.
 

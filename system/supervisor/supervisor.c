@@ -250,10 +250,8 @@ enum { OPEN_RUNTIME_BADGE = 9, OPEN_STACK_TOP = 0x02c00000,
 #else
        OPEN_EVENT_PRIORITY = 150, OPEN_TIMER_BADGE = 1u << 27, OPEN_TIMER_IRQ = 30 };
 #endif
-// Each resident app needs 512 KiB, with room left over for shared runtime
-// objects: 8 MiB holds the Open Runtime's twelve app slices (runtime/open/mod.rs
-// MAX_APPS) on both boards. The Open Runtime carves as many as it is given, so
-// a phone without a spare 8 MiB untyped gets 4 MiB and seven apps instead.
+// The apps' kernel memory. The process manager carves as many app slices from
+// it as it is given (runtime/open/mod.rs MAX_APPS at most).
 // The handsets (Moto G Pure and Fogona): 64 MiB, twelve 4 MiB slices
 // (an app's page tables for up to about 2 GiB, system/procmgr/process.rs
 // APP_KERNEL_BITS) after the process manager's own tables for the 2 GiB pool
@@ -1835,9 +1833,9 @@ static void open_runtime(void) {
   seL4_CPtr kernel_memory = spare_ram(seL4_UntypedObject, OPEN_KERNEL_BITS);
   if (!kernel_memory) kernel_memory = spare_ram(seL4_UntypedObject, OPEN_KERNEL_BITS - 1);
 #else
-  // The handset: 8 MiB only from a spare untyped, never out of the shared one
-  // the supervisor keeps allocating from (frames, restarts); otherwise the
-  // 4 MiB it always had, spare first, then shared.
+  // The handset: all of it only from a spare untyped, never out of the shared
+  // one the supervisor keeps allocating from (frames, restarts); otherwise
+  // half as much, spare first, then shared.
   seL4_CPtr kernel_memory = spare_ram_in(seL4_UntypedObject, OPEN_KERNEL_BITS, false);
   if (!kernel_memory) kernel_memory = spare_ram(seL4_UntypedObject, OPEN_KERNEL_BITS - 1);
 #endif

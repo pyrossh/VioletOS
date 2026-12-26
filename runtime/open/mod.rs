@@ -1049,8 +1049,8 @@ impl Runtime {
                 return Err(alloc::format!("{}: {}", program, e));
             }
         };
-        // ARM-mode trampolines: `ldr pc, [pc, #-4]` then the target, per thread.
-        // The app has the page read-execute; the runtime writes it through its own mapping.
+        // The trampoline page: the app has it read-execute; the process manager
+        // writes the gate and the vDSO into it through its own mapping.
         space.add(layout.stubs, layout.stubs + procmgr::WINDOW, procmgr::PROT_READ | procmgr::PROT_EXEC);
         // The signal gate, at the end of the same page (abi64.rs).
         let gate = abi64::install_gate(&mut space, k, &mut self.pool);

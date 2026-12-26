@@ -1,6 +1,6 @@
 # Ladybird
 
-A web browser for VioletOS, pre-installed as an open app (`/apps/ladybird`, listed on Home as **Ladybird**). Pages are parsed by [Ladybird](https://ladybird.org/)'s own HTML tokenizer and tree builder: the Rust crate in Ladybird's `Libraries/LibWeb/HTML/Parser/Rust`, compiled for ARMv7 and linked into this Rust program. The rest of the browser is small and written here in Rust.
+A web browser for VioletOS, pre-installed as an open app (`/apps/ladybird`, listed on Home as **Ladybird**). Pages are parsed by [Ladybird](https://ladybird.org/)'s own HTML tokenizer and tree builder: the Rust crate in Ladybird's `Libraries/LibWeb/HTML/Parser/Rust`, compiled for ARM64 and linked into this Rust program. The rest of the browser is small and written here in Rust.
 
 ```
   network (net.rs)                 HTTPS with rustls (violet::http) or HTTP, redirects
@@ -37,7 +37,7 @@ In Ladybird, the parser calls into LibWeb's C++ DOM and AK's C++ string runtime.
 [`tools/fetch_ladybird.py`](../../../tools/fetch_ladybird.py) checks out only the needed paths of one pinned Ladybird commit into `build/ladybird` (about 11 MB). The crate is its own Cargo workspace because Ladybird needs Rust 1.98 (from its `rust-toolchain.toml`) while the other apps use 1.91.1:
 
 ```sh
-rustup toolchain install 1.98.0 --target armv7-unknown-linux-musleabihf
+rustup toolchain install 1.98.0 --target aarch64-unknown-linux-musl
 make qemu-image
 ```
 
