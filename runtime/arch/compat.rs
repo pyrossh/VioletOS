@@ -4,7 +4,8 @@
 //! - Pointer-free structures a handler fills in (stat, rusage): the handlers
 //!   write the forms the dispatcher's own numbering has (enter64.rs), with
 //!   32-bit longs, and the app's bytes are made from those.
-//! - Structures that hold pointers (iovec, msghdr, sigaction, sigaltstack):
+//! - Structures that hold pointers or longs a program passes in (iovec,
+//!   msghdr, sigaction, sigaltstack, itimerval, sigevent, a queued siginfo):
 //!   read here into 64-bit fields.
 
 use super::PAGE_SIZE;
@@ -115,6 +116,47 @@ pub fn put_stack_t(sp: u64, flags: u32, size: u64) -> [u8; STACK_T] {
     put(&mut b, 8, 4, u64::from(flags));
     put(&mut b, 16, 8, size);
     b
+}
+
+// ---- timers and queued signals ----
+
+/// struct itimerval: the interval, then the time left, each a timeval of two longs.
+pub const ITIMERVAL: usize = 32;
+/// (interval, time left) in nanoseconds, at most i64::MAX as Linux's ktime.
+/// None for a time Linux refuses: negative, or a second and more of microseconds.
+pub fn itimerval(b: &[u8]) -> Option<(u64, u64)> {
+    let time = |at| {
+        let (s, us) = (get(b, at, 8)? as i64, get(b, at + 8, 8)?);
+        (s >= 0 && us < 1_000_000).then(|| (s as u64).saturating_mul(1_000_000_000).saturating_add(us * 1000).min(i64::MAX as u64))
+    };
+    Some((time(0)?, time(16)?))
+}
+pub fn put_itimerval(every: u64, left: u64) -> [u8; ITIMERVAL] {
+    let mut b = [0u8; ITIMERVAL];
+    for (k, ns) in [every, left].into_iter().enumerate() {
+        put(&mut b, 16 * k, 8, ns / 1_000_000_000);
+        put(&mut b, 16 * k + 8, 8, ns % 1_000_000_000 / 1000);
+    }
+    b
+}
+/// struct sigevent, the fields timer_create reads: the value (an int or a
+/// pointer), the signal, how to notify, the thread for SIGEV_THREAD_ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Sigevent {
+    pub value: u64,
+    pub signo: u32,
+    pub notify: u32,
+    pub tid: u32,
+}
+pub const SIGEVENT: usize = 20;
+pub fn sigevent(b: &[u8]) -> Option<Sigevent> {
+    Some(Sigevent { value: get(b, 0, 8)?, signo: get(b, 8, 4)? as u32, notify: get(b, 12, 4)? as u32, tid: get(b, 16, 4)? as u32 })
+}
+/// The siginfo a program queues (rt_sigqueueinfo): si_code, then the sender's
+/// pid and uid at 16 and the value (an int or a pointer) at 24.
+pub const QUEUED: usize = 32;
+pub fn queued(b: &[u8]) -> Option<(i32, u32, u32, u64)> {
+    Some((get(b, 8, 4)? as u32 as i32, get(b, 16, 4)? as u32, get(b, 20, 4)? as u32, get(b, 24, 8)?))
 }
 
 // ---- register packing ----

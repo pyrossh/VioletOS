@@ -494,6 +494,34 @@ fn structures_convert() {
     assert_eq!((mmap_pages(0x3000), mmap_pages(0x3001)), (Some(3), None));
 }
 
+#[test]
+fn timers_and_queued_signals_have_the_linux_layouts() {
+    use arch::compat::*;
+    // struct itimerval: four longs. alarm(1), as musl sets it, with a 20 ms interval.
+    let words = |w: [i64; 4]| -> Vec<u8> { w.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    assert_eq!(itimerval(&words([0, 20_000, 1, 0])), Some((20_000_000, 1_000_000_000)));
+    assert_eq!(put_itimerval(20_000_000, 1_000_000_999), &words([0, 20_000, 1, 0])[..], "whole microseconds");
+    assert_eq!(itimerval(&put_itimerval(3_000_001_000, 7_000)), Some((3_000_001_000, 7_000)));
+    // A time Linux answers EINVAL for, and one as far off as a time can be.
+    for bad in [[0, 1_000_000, 0, 0], [0, 0, 0, -1], [-1, 0, 0, 0], [0, 0, -5, 3]] {
+        assert_eq!(itimerval(&words(bad)), None, "{bad:?}");
+    }
+    assert_eq!(itimerval(&words([0, 0, i64::MAX, 999_999])), Some((0, i64::MAX as u64)));
+    assert_eq!(itimerval(&words([0; 4])[..31]), None, "cut short");
+    // struct sigevent: the value may be a pointer, above 4 GiB like every address.
+    let mut e = [0u8; 64];
+    e[..8].copy_from_slice(&0x5512_3456_7890u64.to_le_bytes());
+    for (at, v) in [(8, 35u32), (12, 4), (16, 131)] {
+        e[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(sigevent(&e[..SIGEVENT]), Some(Sigevent { value: 0x5512_3456_7890, signo: 35, notify: 4, tid: 131 }));
+    // sigqueue's siginfo, and the one a handler gets for it: the same bytes at
+    // the same places, the value whole.
+    let sent = arch::signal64::siginfo(10, -1, &[77, 0, 0x3456_7890, 0x5512]);
+    assert_eq!(queued(&sent), Some((-1, 77, 0, 0x5512_3456_7890)));
+    assert_eq!(queued(&sent[..QUEUED - 1]), None, "cut short");
+}
+
 /// A call's 32-bit words only (its `wide` registers are tested apart).
 fn words(e: arch::enter64::Entry) -> arch::enter64::Entry {
     use arch::enter64::Entry;
@@ -574,8 +602,19 @@ fn calls_enter_the_dispatcher_as_its_own() {
     for n in WIDE_IN_DISPATCH {
         assert!(matches!(translate(*n, [0; 6]), Entry::Call { .. }), "{n}");
     }
-    assert!(unconverted(243), "recvmmsg");
-    assert!(!unconverted(80) && !unconverted(63));
+    // What the dispatcher has no handler for either: preadv, pwritev,
+    // pselect6, sync_file_range, get_robust_list, settimeofday, recvmmsg,
+    // sendmmsg, clone3.
+    let refused: Vec<u64> = (0..600).filter(|&n| unconverted(n)).collect();
+    assert_eq!(refused, [69, 70, 72, 84, 100, 170, 243, 269, 435]);
+    // A wait's and a timer's structures are the dispatcher's to read and
+    // write in the app's layout, whenever the wait ends: nothing after the call.
+    assert_eq!(translate(260, [5, 0x100, 1, 0x900, 0, 0]), call(114, [5, 0x100, 1, 0x900, 0, 0]), "wait4");
+    assert_eq!(translate(95, [1, 5, 0x800, 4, 0x900, 0]), call(280, [1, 5, 0x800, 4, 0x900, 0]), "waitid");
+    assert_eq!(translate(103, [0, 0x100, 0x200, 0, 0, 0]), call(104, [0, 0x100, 0x200, 0, 0, 0]), "setitimer");
+    assert_eq!(translate(107, [1, 0x100, 0x200, 0, 0, 0]), call(257, [1, 0x100, 0x200, 0, 0, 0]), "timer_create");
+    assert_eq!(translate(240, [7, 8, 10, 0x100, 0, 0]), call(363, [7, 8, 10, 0x100, 0, 0]), "rt_tgsigqueueinfo");
+    assert_eq!(translate(281, [3, 0x100, 0x200, 0x300, 0x1000, 0]), call(387, [3, 0x100, 0x200, 0x300, 0x1000, 0]), "execveat");
     // Every call either reaches the dispatcher or is answered.
     for c in arch::linux::CALLS {
         let e = translate(u64::from(c.aarch64), [0; 6]);

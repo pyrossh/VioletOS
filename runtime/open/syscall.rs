@@ -523,10 +523,8 @@ impl Runtime {
             178 | 363 => {
                 // rt_sigqueueinfo(tgid, sig, info), rt_tgsigqueueinfo(tgid, tid, sig, info)
                 let (tid, sig, ptr) = if n == 178 { (None, a[1], v[2]) } else { (Some(a[1]), a[2], v[3]) };
-                let Some(b) = self.rd(i, ptr, 24) else { return Done(EFAULT) };
-                let w = |k: usize| u32::from_le_bytes(b[k * 4..k * 4 + 4].try_into().unwrap());
-                let info = Info { signo: sig, code: w(2) as i32, a: w(3), b: w(4), c: w(5) };
-                self.kill(i, a[0] as i32, tid, sig, Some(info))
+                let Some((code, pid, uid, value)) = self.rd(i, ptr, arch::compat::QUEUED).and_then(|b| arch::compat::queued(&b)) else { return Done(EFAULT) };
+                self.kill(i, a[0] as i32, tid, sig, Some(Info { signo: sig, code, a: pid, b: uid, c: value }))
             }
             174 => self.sigaction(i, a[0], v[1], v[2], a[3]),
             175 | 126 => {
@@ -3481,19 +3479,13 @@ impl Runtime {
         let (out, value) = if set { (old, new) } else { (new, 0) };
         let cur = self.apps[i].as_ref().unwrap().sig.timers.iter().find(|t| t.id == signal::ITIMER).copied().unwrap_or_default();
         let next = if set && value != 0 {
-            let Some(b) = self.rd(i, value, 16) else { return Done(EFAULT) };
-            let w = |k: usize| u64::from(u32::from_le_bytes(b[k * 4..k * 4 + 4].try_into().unwrap()));
-            Some((w(0) * 1_000_000_000 + w(1).min(999_999) * 1000, w(2) * 1_000_000_000 + w(3).min(999_999) * 1000))
+            let Some(b) = self.rd(i, value, arch::compat::ITIMERVAL) else { return Done(EFAULT) };
+            let Some(v) = arch::compat::itimerval(&b) else { return Done(EINVAL) };
+            Some(v)
         } else {
             None
         };
-        // struct itimerval: the interval, then the time left, as timevals.
-        let mut b = [0u8; 16];
-        for (k, ns) in [cur.every, cur.left(now)].iter().enumerate() {
-            b[8 * k..8 * k + 4].copy_from_slice(&((ns / 1_000_000_000) as u32).to_le_bytes());
-            b[8 * k + 4..8 * k + 8].copy_from_slice(&(((ns % 1_000_000_000) / 1000) as u32).to_le_bytes());
-        }
-        if out != 0 && !self.wr(i, out, &b) {
+        if out != 0 && !self.wr(i, out, &arch::compat::put_itimerval(cur.every, cur.left(now))) {
             return Done(EFAULT);
         }
         if let Some((every, after)) = next {
@@ -3513,21 +3505,18 @@ impl Runtime {
             return Done(EINVAL); // CPU-time clocks need per-thread accounting
         }
         let Some(id) = signal::free_id(&self.apps[i].as_ref().unwrap().sig.timers) else { return Done(EAGAIN) };
-        let mut t = signal::Timer { id, sig: signal::SIGALRM, value: id, clock, ..Default::default() };
+        let mut t = signal::Timer { id, sig: signal::SIGALRM, value: id.into(), clock, ..Default::default() };
         if sevp != 0 {
-            // struct sigevent: value, signo, notify, thread id.
-            let Some(b) = self.rd(i, sevp, 16) else { return Done(EFAULT) };
-            let w = |k: usize| u32::from_le_bytes(b[k * 4..k * 4 + 4].try_into().unwrap());
-            (t.value, t.sig) = (w(0), w(1));
-            match w(2) {
+            let Some(e) = self.rd(i, sevp, arch::compat::SIGEVENT).and_then(|b| arch::compat::sigevent(&b)) else { return Done(EFAULT) };
+            (t.value, t.sig) = (e.value, e.signo);
+            match e.notify {
                 0 => {}
                 1 => t.silent = true,
                 4 => {
-                    let tid = w(3);
-                    if !self.apps[i].as_ref().unwrap().threads.iter().any(|th| th.alive && th.tid == tid) {
+                    if !self.apps[i].as_ref().unwrap().threads.iter().any(|th| th.alive && th.tid == e.tid) {
                         return Done(EINVAL);
                     }
-                    t.tid = tid;
+                    t.tid = e.tid;
                 }
                 _ => return Done(EINVAL), // SIGEV_THREAD is the C library's (it asks for SIGEV_THREAD_ID)
             }
@@ -3880,7 +3869,7 @@ impl Runtime {
         }
         if es != 0 {
             let (code, st) = signal::child_code(status);
-            self.raise(p, None, Info { signo: es, code, a: pid, b: 0, c: st });
+            self.raise(p, None, Info { signo: es, code, a: pid, b: 0, c: st.into() });
         }
     }
 
@@ -3934,15 +3923,14 @@ impl Runtime {
             app.sig.children.remove(k);
         }
         let st = c.status.unwrap_or(0);
-        // The app ABI's struct rusage, all zero: a wait that blocked ends
-        // here, past abi64's conversion of the call.
+        // The app's struct rusage, all zero.
         if rusage != 0 {
             self.wr(i, rusage, &[0u8; arch::compat::RUSAGE64]);
         }
         match infop {
             Some(ptr) => {
                 let (code, value) = signal::child_code(st);
-                let info = Info { signo: signal::SIGCHLD, code, a: c.pid, b: 0, c: value };
+                let info = Info { signo: signal::SIGCHLD, code, a: c.pid, b: 0, c: value.into() };
                 let ok = ptr == 0 || self.wr(i, ptr, &super::abi64::siginfo(&info));
                 if ok { 0 } else { EFAULT }
             }

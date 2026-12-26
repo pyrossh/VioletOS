@@ -158,7 +158,7 @@ impl Runtime {
 
 /// The siginfo for `info` (its union at 16).
 pub fn siginfo(info: &Info) -> [u8; 128] {
-    signal64::siginfo(info.signo, info.code, &[info.a, info.b, info.c])
+    signal64::siginfo(info.signo, info.code, &[info.a, info.b, info.c as u32, (info.c >> 32) as u32])
 }
 
 impl Runtime {

@@ -66,16 +66,17 @@ pub struct Action {
     pub mask: u64,
 }
 
-/// One pending signal: what siginfo says (si_code, then three words whose
-/// meaning depends on it: pid/uid, the fault address, timer id/overrun/value,
-/// a child's pid/uid/status; all at siginfo offsets 12, 16 and 20).
+/// One pending signal: what siginfo says (si_code, then three fields whose
+/// meaning depends on it: pid/uid/a queued value, timer id/overrun/value, a
+/// child's pid/uid/status; at siginfo offsets 16, 20 and 24, the last 8 bytes
+/// long, as a value may be a pointer).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Info {
     pub signo: u32,
     pub code: i32,
     pub a: u32,
     pub b: u32,
-    pub c: u32,
+    pub c: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -352,7 +353,8 @@ pub struct Timer {
     pub sig: u32,
     /// A thread to signal (SIGEV_THREAD_ID), or 0 for the process.
     pub tid: u32,
-    pub value: u32,
+    /// sigev_value, an int or a pointer.
+    pub value: u64,
     pub overrun: u32,
     /// sigev_notify is SIGEV_NONE: it runs but signals nothing.
     pub silent: bool,
