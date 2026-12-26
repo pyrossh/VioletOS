@@ -27,7 +27,7 @@
     "id": 6,
     "name": "storage",
     "required": false,
-    "version": 2
+    "version": 3
   },
   {
     "id": 7,
@@ -57,7 +57,7 @@
     "id": 24,
     "name": "open",
     "required": false,
-    "version": 2
+    "version": 3
   },
   {
     "id": 25,
@@ -69,7 +69,7 @@
     "id": 26,
     "name": "sentinel",
     "required": false,
-    "version": 1
+    "version": 2
   },
   {
     "id": 27,

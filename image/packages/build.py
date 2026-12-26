@@ -278,7 +278,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     if fingerprint_backend is not None:
         manifest.append({"id": 30, "name": "fingerprint", "required": False, "version": 1})
     if gpu_backend is not None:
-        manifest.append({"id": 31, "name": "gpu", "required": False})
+        manifest.append({"id": 31, "name": "gpu", "required": False, "version": 2})
     # VIOLET_NO_BLUETOOTH=1 (the Moto G Pure, targets/moto-g-pure/build64.py):
     # an image without the Bluetooth service, to fit the catalog limit. Its
     # Open Runtime is built to answer for the missing service (cfg no_bluetooth).
