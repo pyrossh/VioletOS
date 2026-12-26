@@ -4467,8 +4467,8 @@ extension Emulator {
     ) async throws -> Data {
         let cleanName = try CapabilityPathValidator.validateAppName(input.name)
         let arch = input.arch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard arch == "aarch64" || arch == "aarch32" else {
-            throw CapabilityError.invalidArgument("Unsupported arch '\(input.arch)'. Expected aarch64 or aarch32.")
+        guard arch == "aarch64" else {
+            throw CapabilityError.invalidArgument("Unsupported arch '\(input.arch)'. VioletOS is built for aarch64 only.")
         }
 
         let localRepo = context.localRepo
@@ -4543,9 +4543,7 @@ extension Emulator {
         }
 
         let builtData = try Data(contentsOf: URL(fileURLWithPath: builtPath), options: .mappedIfSafe)
-        if arch == "aarch64" {
-            try EmulatorCPIO.validateAArch64ELF(builtData)
-        }
+        try EmulatorCPIO.validateAArch64ELF(builtData)
         return try Self.encodeCapabilityJSONObject(parsed)
     }
 

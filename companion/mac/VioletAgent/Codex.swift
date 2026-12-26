@@ -80,7 +80,6 @@ final class Codex: CloudAgentSession {
     /// how hard it thinks: low, medium, high, xhigh or max (nil: the model has no levels); a change applies from the next turn
     var effort: String?
     let label: String
-    var architecture: String?
     var deniedDirectories: [URL] = []
     var additionalWriteRoots: [URL] = []
 
@@ -151,9 +150,7 @@ final class Codex: CloudAgentSession {
         p.executableURL = URL(fileURLWithPath: login.binary)
         p.arguments = ["app-server"] + permissionArguments
         p.currentDirectoryURL = workspace
-        var env = AgentSetupTool.withoutChariot(login.environment)
-        if let architecture { env["VIOLET_ARCH"] = architecture }
-        p.environment = env
+        p.environment = AgentSetupTool.withoutChariot(login.environment)
         let inPipe = Pipe(), outPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe

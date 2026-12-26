@@ -621,7 +621,6 @@ final class AgentModel: ObservableObject {
     private var activeAntigravityLogin: AntigravityLogin?
     private var activeClaudeLogin: ClaudeCodeLogin?
     private var accountCheck: Codex?
-    private var builderArch: String?
     private var idleBuilder: DispatchWorkItem?
     private var localCompletion: (ok: Bool, summary: String)?
     private var installedTaskApps: [Int: InstalledAppReceipt] = [:]
@@ -1929,7 +1928,6 @@ final class AgentModel: ObservableObject {
         guard let choice = building?.choice, let lease = builderLease else { return false }
         return lease.canReuse(
             requestedChoice: choice,
-            requestedArchitecture: buildArch,
             currentGeneration: builderAccountGeneration(for: choice),
             hasLiveThread: builder?.thread != nil,
             isSignedIn: isBuilderSignedIn(for: choice)
@@ -1948,7 +1946,6 @@ final class AgentModel: ObservableObject {
         builderProvider = nil
         builderLease = nil
         localBuilder = nil
-        builderArch = nil
         localCompletion = nil
         localInstallPending = false
         refreshLocalModels()
@@ -2042,7 +2039,7 @@ final class AgentModel: ObservableObject {
         })
     }
 
-    private func launchBuilder(codexLogin: CodexLogin? = nil, antigravityLogin: AntigravityLogin? = nil, claudeLogin: ClaudeCodeLogin? = nil, architecture: String, ready: @escaping (String?) -> Void) {
+    private func launchBuilder(codexLogin: CodexLogin? = nil, antigravityLogin: AntigravityLogin? = nil, claudeLogin: ClaudeCodeLogin? = nil, ready: @escaping (String?) -> Void) {
         let config = UnifiedBuilderPolicy.configuration(
             hasEmulatorCapability: host.hasEmulatorCapability || Emulator.shared.on,
             isEmulatorTarget: phone?.isEmulator == true,
@@ -2075,7 +2072,6 @@ final class AgentModel: ObservableObject {
         } else {
             return ready("No cloud builder login is available.")
         }
-        builder.architecture = architecture
         var denied = [support.deletingLastPathComponent(), codexHome]
         if host.hasLocalCheckout {
             denied.append(repo.appendingPathComponent("build/agent-workspace"))
@@ -2096,7 +2092,6 @@ final class AgentModel: ObservableObject {
         self.builderProvider = providerChoice
         self.builderLease = BuilderSessionReusePolicy(
             provider: providerChoice,
-            architecture: architecture,
             accountGeneration: builderAccountGeneration(for: providerChoice)
         )
         builder.onLog = { [weak self] s in self?.log(s) }
@@ -2347,8 +2342,8 @@ final class AgentModel: ObservableObject {
         }
     }
 
-    private func launchLocalBuilder(port: Int, architecture: String, ready: @escaping (String?) -> Void) {
-        let worker = LocalInklingBuilder(repo: repo, workspace: workspace, codexHome: codexHome, port: port, architecture: architecture)
+    private func launchLocalBuilder(port: Int, ready: @escaping (String?) -> Void) {
+        let worker = LocalInklingBuilder(repo: repo, workspace: workspace, codexHome: codexHome, port: port)
         localBuilder = worker
         worker.onLog = { [weak self] line in self?.log(line) }
         worker.onStateChange = { [weak self, weak worker] in
@@ -2550,9 +2545,9 @@ final class AgentModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let binaryURL: URL
-            // An app checked before this phone was paired may be built for another architecture: build it again then.
+            // A program an earlier Violet Agent built may be for the 32-bit system: build it again then.
             if let builtBinary, let program = try? Data(contentsOf: builtBinary, options: .mappedIfSafe),
-               (try? AppBuildDeployPipeline.validateELFArchitecture(program, expectedArch: self.buildArch, isEmulator: false)) != nil {
+               (try? AppBuildDeployPipeline.validateELFArchitecture(program, expectedArch: nil, isEmulator: false)) != nil {
                 binaryURL = builtBinary
             } else {
                 let jobID = UUID()
@@ -2560,7 +2555,7 @@ final class AgentModel: ObservableObject {
                     self.host.buildServices.builds.submit(jobID) { [weak self] in
                         Task { @MainActor [weak self] in
                             defer { self?.host.buildServices.builds.finish(jobID) }
-                            let res = await MacAppBuild.run(name, in: folder, phoneKey: self?.phone?.key, workspace: folder, arch: self?.buildArch)
+                            let res = await MacAppBuild.run(name, in: folder, phoneKey: self?.phone?.key, workspace: folder)
                             cont.resume(returning: res)
                         }
                     }
@@ -2896,21 +2891,23 @@ final class AgentModel: ObservableObject {
     }
 
     private func runBuild(_ id: UUID) {
-        let arch = buildArch
         guard let choice = building?.choice else { return }
+        // Say so now, not when the finished app cannot be sent.
+        if let outdated = PhoneArchitecture.outdated(phoneArch) {
+            builderReply = outdated
+            return buildEnded(false)
+        }
         let canReuseCloud = choice != .local && (builderLease?.canReuse(
             requestedChoice: choice,
-            requestedArchitecture: arch,
             currentGeneration: builderAccountGeneration(for: choice),
             hasLiveThread: builder?.thread != nil,
             isSignedIn: isBuilderSignedIn(for: choice)
         ) ?? false)
         let switchingBuilder = (choice == .local && builder != nil)
             || (choice != .local && (builderServer != nil || (builder != nil && !canReuseCloud)))
-        if builderArch != arch || switchingBuilder || (localBuilder != nil && builderServer?.ready != true) {
+        if switchingBuilder || (localBuilder != nil && builderServer?.ready != true) {
             reapBuilder()
         }
-        builderArch = arch
         let ready: (String?) -> Void = { [weak self] error in
             guard let self, let current = self.building, current.id == id else { return }
             if let error {
@@ -2936,17 +2933,17 @@ final class AgentModel: ObservableObject {
         if choice == .codex {
             guard let login = activeLogin else { return ready("Sign in to ChatGPT to build this app.") }
             if useCloudBuilder { return ready(nil) }
-            return launchBuilder(codexLogin: login, architecture: arch, ready: ready)
+            return launchBuilder(codexLogin: login, ready: ready)
         }
         if choice == .antigravity {
             guard let login = activeAntigravityLogin else { return ready("Sign in to Google Antigravity to build this app.") }
             if useCloudBuilder { return ready(nil) }
-            return launchBuilder(antigravityLogin: login, architecture: arch, ready: ready)
+            return launchBuilder(antigravityLogin: login, ready: ready)
         }
         if choice == .claude {
             guard let login = activeClaudeLogin else { return ready("Sign in to Claude Code to build this app.") }
             if useCloudBuilder { return ready(nil) }
-            return launchBuilder(claudeLogin: login, architecture: arch, ready: ready)
+            return launchBuilder(claudeLogin: login, ready: ready)
         }
         if localBuilder?.ready == true && builderServer?.ready == true { return ready(nil) }
         // Subscribe independently to the shared process so a build never restarts voice.
@@ -2955,7 +2952,7 @@ final class AgentModel: ObservableObject {
         server.onReady = { [weak self, weak server] available in
             guard let self, let server, self.builderServer === server, self.building?.id == id else { return }
             guard available else { return ready("The local Inkling server is unavailable. Check Inkling 2 Mini in Settings.") }
-            self.launchLocalBuilder(port: server.port, architecture: arch, ready: ready)
+            self.launchLocalBuilder(port: server.port, ready: ready)
         }
         server.start(repo: repo, support: host.support)
     }
@@ -3938,6 +3935,7 @@ final class AgentModel: ObservableObject {
                     publisherConnectionID = publisher.connectionID
                 }
             }
+            // (aarch32: a phone that still runs the earlier 32-bit system, PhoneArchitecture.outdated)
             if let arch = o["arch"] as? String, ["aarch32", "aarch64"].contains(arch), arch != phoneArch {
                 phoneArch = arch
                 updateProfile { $0.architecture = arch }
@@ -4532,9 +4530,6 @@ final class AgentModel: ObservableObject {
         }
         send(name: name, title: title, data: data, timeout: 90, request: delivery) { ok, error in finish(ok, error) }
     }
-
-    /// The architecture apps are built for. Older phones omit theirs, so use the configured build target for them.
-    var buildArch: String { phoneArch ?? ProcessInfo.processInfo.environment["VIOLET_ARCH"] ?? "aarch64" }
 
     /// Send a program to the phone; `done` gets the phone's answer.
     /// A bulk record's payload: twelve direct-path fragments less its header.

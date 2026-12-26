@@ -15,7 +15,6 @@ final class LocalInklingBuilder {
     private let workspace: URL
     private let codexHome: URL
     private let port: Int
-    private let architecture: String
     private var process: Process?
     private var stdin: FileHandle?
     private var buffer = Data()
@@ -27,9 +26,8 @@ final class LocalInklingBuilder {
     var isRunning: Bool { process?.isRunning == true }
     var serverPort: Int { port }
 
-    init(repo: URL, workspace: URL, codexHome: URL, port: Int, architecture: String) {
+    init(repo: URL, workspace: URL, codexHome: URL, port: Int) {
         self.codexHome = codexHome
-        self.architecture = architecture
         self.repo = repo
         self.workspace = workspace
         self.port = port
@@ -79,7 +77,6 @@ final class LocalInklingBuilder {
                 support: AppDelegate.shared.support
             )
         )
-        env["VIOLET_ARCH"] = architecture
         env["PYTHONUNBUFFERED"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["TMPDIR"] = workspace.appendingPathComponent("target/tmp").path

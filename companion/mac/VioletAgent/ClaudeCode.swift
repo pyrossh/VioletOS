@@ -22,7 +22,6 @@ final class ClaudeCode: CloudAgentSession {
     var modelPerTurn = false
     private(set) var accountEmail: String?
     private(set) var clientVersion: String?
-    var architecture: String?
     var deniedDirectories: [URL] = []
     var additionalWriteRoots: [URL] = []
     var rpcTimeout: TimeInterval = 30
@@ -219,9 +218,7 @@ final class ClaudeCode: CloudAgentSession {
             p.executableURL = URL(fileURLWithPath: login.binary)
             p.arguments = self.launchArguments(forAppQuestion: false)
             p.currentDirectoryURL = self.workspace
-            var env = login.environment
-            if let architecture = self.architecture { env["VIOLET_ARCH"] = architecture }
-            p.environment = env
+            p.environment = login.environment
             let inPipe = Pipe(), outPipe = Pipe()
             _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = FileHandle.nullDevice
@@ -351,9 +348,7 @@ final class ClaudeCode: CloudAgentSession {
         p.executableURL = URL(fileURLWithPath: login.binary)
         p.arguments = launchArguments(forAppQuestion: true)
         p.currentDirectoryURL = workspace
-        var env = login.environment
-        if let architecture { env["VIOLET_ARCH"] = architecture }
-        p.environment = env
+        p.environment = login.environment
         let inPipe = Pipe(), outPipe = Pipe()
         _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = FileHandle.nullDevice

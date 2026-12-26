@@ -101,7 +101,7 @@ enum AppBuildDeployPipeline {
             )
         }
 
-        // Validate ELF architecture (aarch64 vs aarch32) before shipping (Red-Team #20).
+        // Validate the ELF architecture before shipping (Red-Team #20).
         let (cleanProgram, _) = EmulatorVBDL1.stripVMF1Trailer(data)
         if cleanProgram.starts(with: elfMagic) {
             try validateELFArchitecture(cleanProgram, expectedArch: expectedArch, isEmulator: isEmulator)
@@ -135,7 +135,8 @@ enum AppBuildDeployPipeline {
     }
 
     static func validateELFArchitecture(_ elf: Data, expectedArch: String?, isEmulator: Bool) throws {
-        guard elf.count >= 52 else {
+        if let outdated = PhoneArchitecture.outdated(expectedArch) { throw CapabilityError.invalidArgument(outdated) }
+        guard elf.count >= 64 else {
             throw CapabilityError.invalidArgument("Truncated ELF header.")
         }
         guard elf[5] == 1 else {
@@ -143,81 +144,36 @@ enum AppBuildDeployPipeline {
         }
         let eClass = elf[4]
         let eMachine = UInt16(elf[18]) | (UInt16(elf[19]) << 8)
-        let detectedArch: String
-        if eClass == 2 && eMachine == 183 {
-            detectedArch = "aarch64"
-        } else if eClass == 1 && eMachine == 40 {
-            detectedArch = "aarch32"
-        } else {
-            throw CapabilityError.invalidArgument("Unsupported ELF architecture (EI_CLASS=\(eClass), e_machine=\(eMachine)).")
+        guard eClass == 2, eMachine == 183 else {
+            throw CapabilityError.invalidArgument("VioletOS runs ARM64 programs only (EI_CLASS=\(eClass), e_machine=\(eMachine)).")
         }
-
-        if let expected = expectedArch?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !expected.isEmpty,
-           detectedArch != expected {
-            throw CapabilityError.invalidArgument(
-                "Binary is compiled for \(detectedArch), but target phone requires \(expected)."
-            )
-        }
-
         if isEmulator {
-            guard detectedArch == "aarch64" else {
-                throw CapabilityError.invalidArgument("VioletOS emulator requires aarch64 binaries, got \(detectedArch).")
-            }
             try EmulatorCPIO.validateAArch64ELF(elf)
-        } else if detectedArch == "aarch64" {
-            // Check header bounds & W^X for aarch64 physical phone binaries without blocking dev non-PIE if configured.
-            try validateELFWX(elf, is64Bit: true)
         } else {
-            try validateELFWX(elf, is64Bit: false)
+            // Check header bounds & W^X for physical phone binaries without blocking dev non-PIE if configured.
+            try validateELFWX(elf)
         }
     }
 
-    private static func validateELFWX(_ elf: Data, is64Bit: Bool) throws {
-        if is64Bit {
-            guard elf.count >= 64 else {
-                throw CapabilityError.invalidArgument("Truncated ELF64 header.")
-            }
-            let ePhoff = loadLE64(elf, at: 32)
-            let ePhentsize = UInt64(loadLE16(elf, at: 54))
-            let ePhnum = UInt64(loadLE16(elf, at: 56))
-            guard ePhnum > 0, ePhentsize >= 56 else {
-                throw CapabilityError.invalidArgument("Invalid ELF64 program headers.")
-            }
-            let (tableBytes, mulOverflow) = ePhentsize.multipliedReportingOverflow(by: ePhnum)
-            let (tableEnd, addOverflow) = ePhoff.addingReportingOverflow(tableBytes)
-            guard !mulOverflow, !addOverflow, tableEnd <= UInt64(elf.count) else {
-                throw CapabilityError.invalidArgument("ELF64 program header table out of bounds.")
-            }
-            for idx in 0..<Int(ePhnum) {
-                let off = Int(ePhoff) + idx * Int(ePhentsize)
-                let pType = loadLE32(elf, at: off)
-                let pFlags = loadLE32(elf, at: off + 4)
-                let pMemsz = loadLE64(elf, at: off + 40)
-                if pType == 1 && pMemsz > 0 && (pFlags & 2) != 0 && (pFlags & 1) != 0 {
-                    throw CPIOError.wxSegment
-                }
-            }
-        } else {
-            let ePhoff = UInt64(loadLE32(elf, at: 28))
-            let ePhentsize = UInt64(loadLE16(elf, at: 42))
-            let ePhnum = UInt64(loadLE16(elf, at: 44))
-            guard ePhnum > 0, ePhentsize >= 32 else {
-                throw CapabilityError.invalidArgument("Invalid ELF32 program headers.")
-            }
-            let (tableBytes, mulOverflow) = ePhentsize.multipliedReportingOverflow(by: ePhnum)
-            let (tableEnd, addOverflow) = ePhoff.addingReportingOverflow(tableBytes)
-            guard !mulOverflow, !addOverflow, tableEnd <= UInt64(elf.count) else {
-                throw CapabilityError.invalidArgument("ELF32 program header table out of bounds.")
-            }
-            for idx in 0..<Int(ePhnum) {
-                let off = Int(ePhoff) + idx * Int(ePhentsize)
-                let pType = loadLE32(elf, at: off)
-                let pMemsz = UInt64(loadLE32(elf, at: off + 20))
-                let pFlags = loadLE32(elf, at: off + 24)
-                if pType == 1 && pMemsz > 0 && (pFlags & 2) != 0 && (pFlags & 1) != 0 {
-                    throw CPIOError.wxSegment
-                }
+    private static func validateELFWX(_ elf: Data) throws {
+        let ePhoff = loadLE64(elf, at: 32)
+        let ePhentsize = UInt64(loadLE16(elf, at: 54))
+        let ePhnum = UInt64(loadLE16(elf, at: 56))
+        guard ePhnum > 0, ePhentsize >= 56 else {
+            throw CapabilityError.invalidArgument("Invalid ELF64 program headers.")
+        }
+        let (tableBytes, mulOverflow) = ePhentsize.multipliedReportingOverflow(by: ePhnum)
+        let (tableEnd, addOverflow) = ePhoff.addingReportingOverflow(tableBytes)
+        guard !mulOverflow, !addOverflow, tableEnd <= UInt64(elf.count) else {
+            throw CapabilityError.invalidArgument("ELF64 program header table out of bounds.")
+        }
+        for idx in 0..<Int(ePhnum) {
+            let off = Int(ePhoff) + idx * Int(ePhentsize)
+            let pType = loadLE32(elf, at: off)
+            let pFlags = loadLE32(elf, at: off + 4)
+            let pMemsz = loadLE64(elf, at: off + 40)
+            if pType == 1 && pMemsz > 0 && (pFlags & 2) != 0 && (pFlags & 1) != 0 {
+                throw CPIOError.wxSegment
             }
         }
     }

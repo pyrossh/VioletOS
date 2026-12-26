@@ -1201,8 +1201,7 @@ final class MacChat: ObservableObject {
             b.position = 3
         }
         let phoneKey = b.phoneKey ?? AppDelegate.shared.shownPhone?.key
-        let arch = phoneKey.flatMap { AppDelegate.shared.tenants[$0]?.buildArch }
-        let built = await MacAppBuild.run(b.name, in: b.folder, arch: arch)
+        let built = await MacAppBuild.run(b.name, in: b.folder)
         guard builds.first(where: { $0.id == id })?.status == .running else {
             finishWriter(id)
             finishBuildQueueSlot(id)

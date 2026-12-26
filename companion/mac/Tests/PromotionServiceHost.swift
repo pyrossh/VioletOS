@@ -122,10 +122,20 @@ private func runAll() throws {
     _ = try reloaded.offerToPhone(id: appOffer.id, phoneKey: "phone-abc", macName: "TestMac", isPhoneOnline: true)
     let stagedBeforeAppAccept = sentPayloads.filter { ($0.1["t"] as? String) == "staged_offer" }.count
     _ = reloaded.handlePhoneMessage(
-        ["t": "accept_offer", "offer_id": appOffer.id, "arch": "armv7"],
+        ["t": "accept_offer", "offer_id": appOffer.id, "arch": "aarch32"],
         fromPhoneKey: "phone-abc"
     )
-    try check(executedOffers.count == 2 && executedOffers[1].2 == "aarch32", "armv7 accept_offer must normalize build arch to aarch32")
+    try check(executedOffers.count == 2 && executedOffers[1].2 == "aarch32", "a phone on the earlier 32-bit system must be refused as such, never sent an ARM64 build")
+    // VioletOS is ARM64 only: another architecture is never built or signed for, and its phone is told to update.
+    for named in ["aarch64", " ARM64 "] {
+        try check(PhoneArchitecture.supported(from: named) == "aarch64" && PhoneArchitecture.outdated(named) == nil, "\(named) is ARM64")
+    }
+    for other in ["aarch32", "armv7", "armhf", "arm", "x86_64"] {
+        try check(PhoneArchitecture.supported(from: other) == nil, "\(other) is not an architecture VioletOS is built for")
+        try check(PhoneArchitecture.outdated(other)?.contains("Update VioletOS on the phone") == true, "\(other): say what to do")
+    }
+    try check(PhoneArchitecture.supported(from: "") == nil && PhoneArchitecture.outdated("") == nil && PhoneArchitecture.outdated(nil) == nil,
+              "a phone that does not say is not called outdated")
     let stagedAfterAppAccept = sentPayloads.filter { ($0.1["t"] as? String) == "staged_offer" }.count
     try check(stagedAfterAppAccept == stagedBeforeAppAccept, "app accept_offer MUST NOT re-send staged_offer")
     try check(reloaded.promotion(id: appOffer.id)?.state == .promoted, "Accepted .app must transition to .promoted on completion")
@@ -234,7 +244,7 @@ private func runAll() throws {
     let seq: UInt64 = 0x0102030405060708
     let payload = try LocalMacOverlaySigner.signingPayload(
         appName: "home",
-        arch: "aarch32",
+        arch: "arm64",
         baseOSDigest: baseBytes,
         localSeq: seq,
         sha256: shaBytes
@@ -242,12 +252,17 @@ private func runAll() throws {
     var expectedPayload = Data([0x56, 0x4F, 0x56, 0x4C, 0x31, 0x00]) // b"VOVL1\0"
     expectedPayload.append(Data("home".utf8))
     expectedPayload.append(0x00)
-    expectedPayload.append(Data("armv7".utf8)) // aarch32 normalized to runtime Arch::as_str() == "armv7"
+    expectedPayload.append(Data("aarch64".utf8)) // arm64 as runtime/open/overlay.rs names it
     expectedPayload.append(0x00)
     expectedPayload.append(baseBytes)
     expectedPayload.append(Data([0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01])) // u64 LE
     expectedPayload.append(shaBytes)
     try check(payload == expectedPayload, "Canonical VOVL1\\0 signing payload byte mismatch")
+    try check(
+        (try? LocalMacOverlaySigner.signingPayload(
+            appName: "home", arch: "aarch32", baseOSDigest: baseBytes, localSeq: seq, sha256: shaBytes)) == nil,
+        "Nothing is signed for another architecture than ARM64"
+    )
 
     let sigHex = try signer1.signOverlay(
         appName: "home",

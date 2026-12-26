@@ -18,7 +18,6 @@ protocol CloudAgentSession: AnyObject {
     var modelPerTurn: Bool { get set }
     var accountEmail: String? { get }
     var clientVersion: String? { get }
-    var architecture: String? { get set }
     var deniedDirectories: [URL] { get set }
     var additionalWriteRoots: [URL] { get set }
     func use(model id: String)

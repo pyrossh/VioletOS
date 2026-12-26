@@ -63,6 +63,28 @@ enum PromotionSafetyError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+/// The one architecture VioletOS runs on, and the phones that do not run it yet.
+enum PhoneArchitecture {
+    /// `raw`, a phone's or a caller's name of it, as `runtime/open/overlay.rs` signs it and
+    /// `tools/violet_emu.py build-app --arch` takes it. Nil for any other architecture.
+    static func supported(from raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "aarch64", "arm64":
+            return "aarch64"
+        default:
+            return nil
+        }
+    }
+
+    /// Why a phone takes nothing built today: it names another architecture, as one that still runs the
+    /// earlier 32-bit VioletOS does (`aarch32`). Nil for an ARM64 phone, and for one that does not say.
+    static func outdated(_ said: String?) -> String? {
+        guard let said = said?.trimmingCharacters(in: .whitespacesAndNewlines), !said.isEmpty,
+              supported(from: said) == nil else { return nil }
+        return "This phone runs an earlier VioletOS (\(said)), which takes nothing built today. Update VioletOS on the phone first."
+    }
+}
+
 /// Manages the dedicated LocalMac P-256 overlay signing key (`<support>/local-mac-overlay.key`, mode `0600`)
 /// and constructs canonical `VOVL1\0` signatures matching `runtime/open/overlay.rs`.
 final class LocalMacOverlaySigner {
@@ -102,30 +124,6 @@ final class LocalMacOverlaySigner {
         Self.encodeHex(uncompressedPublicKey)
     }
 
-    /// Maps Mac/PhoneLink arch names to `runtime/open/overlay.rs` `Arch::as_str()` (`"aarch64"` or `"armv7"`).
-    static func overlayArch(from raw: String) -> String? {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "aarch64", "arm64":
-            return "aarch64"
-        case "armv7", "aarch32", "arm", "armhf":
-            return "armv7"
-        default:
-            return nil
-        }
-    }
-
-    /// Maps arch names to `tools/violet_emu.py build-app --arch` (`"aarch64"` or `"aarch32"`).
-    static func buildArch(from raw: String) -> String? {
-        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "aarch64", "arm64":
-            return "aarch64"
-        case "armv7", "aarch32", "arm", "armhf":
-            return "aarch32"
-        default:
-            return nil
-        }
-    }
-
     /// Exact canonical signing payload matching `runtime/open/overlay.rs:signing_payload`:
     /// `b"VOVL1\0" || app_name || 0x00 || arch || 0x00 || base_os_digest(32) || local_seq(u64 LE) || sha256(32)`.
     static func signingPayload(
@@ -135,7 +133,7 @@ final class LocalMacOverlaySigner {
         localSeq: UInt64,
         sha256: Data
     ) throws -> Data {
-        guard let normalizedArch = overlayArch(from: arch) else {
+        guard let normalizedArch = PhoneArchitecture.supported(from: arch) else {
             throw PromotionSafetyError.overlaySigningFailed("Unsupported overlay architecture '\(arch)'.")
         }
         guard baseOSDigest.count == 32 else {
@@ -808,8 +806,9 @@ final class PromotionService: ObservableObject {
                 }
                 return true
             case .ready(let effectivePhoneKey):
-                let resolvedArch = (payload["arch"] as? String)
-                    .flatMap { LocalMacOverlaySigner.buildArch(from: $0) } ?? targetArch
+                // (another architecture than ARM64 fails there, with the reason on the phone's card)
+                let phoneSays = (payload["arch"] as? String) ?? targetArch
+                let resolvedArch = PhoneArchitecture.supported(from: phoneSays) ?? phoneSays
                 executeAcceptedOffer(id: offerId, phoneKey: effectivePhoneKey, targetArch: resolvedArch,
                                      asTry: payload["try"] as? Int == 1) { _, _ in }
                 return true

@@ -15,7 +15,7 @@ final class MemoryDefaults: UserDefaults {
 
 final class AppDelegate {
     struct Phone { let key: String }
-    struct Tenant { let workspace: URL?; var buildArch = "aarch64" }
+    struct Tenant { let workspace: URL? }
     final class Onboarding { func connectedChatGPT() {} }
     struct Services { let builds = HostJobQueue() }
 

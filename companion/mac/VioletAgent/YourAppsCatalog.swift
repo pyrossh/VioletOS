@@ -264,7 +264,6 @@ enum YourAppsCatalog {
         let candidates = [
             "target/agent-out/\(packageName)",
             "target/aarch64-unknown-linux-musl/agent/\(packageName)",
-            "target/armv7-unknown-linux-musleabihf/agent/\(packageName)",
         ]
         for rel in candidates {
             let file = workspace.appendingPathComponent(rel)

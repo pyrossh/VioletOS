@@ -223,7 +223,11 @@ final class SimulatorBuildCoordinator {
 
     // MARK: - Physical Phone Release Rebuild & Deploy
 
-    /// Rebuilds a built-in OS app with `--profile release` for the physical phone's exact architecture
+    static func unsupported(_ arch: String) -> String {
+        PhoneArchitecture.outdated(arch) ?? "Unsupported physical phone architecture '\(arch)'."
+    }
+
+    /// Rebuilds a built-in OS app with `--profile release` for the physical phone
     /// using `HermeticToolchain.shared.buildEnvironment(...)`. Never ships `emu-fast` or `VBDL1`.
     static func buildReleaseOSApp(
         name: String,
@@ -231,8 +235,8 @@ final class SimulatorBuildCoordinator {
         localRepo: URL,
         supportDirectory: URL
     ) async throws -> URL {
-        guard let arch = LocalMacOverlaySigner.buildArch(from: targetArch) else {
-            throw PromotionSafetyError.releaseBuildFailed("Unsupported physical phone architecture '\(targetArch)'.")
+        guard let arch = PhoneArchitecture.supported(from: targetArch) else {
+            throw PromotionSafetyError.releaseBuildFailed(Self.unsupported(targetArch))
         }
         let osWS = HermeticToolchain.shared.osWorkspace
         if !osWS.isCheckout && localRepo.standardizedFileURL == osWS.root.standardizedFileURL {
@@ -280,7 +284,7 @@ final class SimulatorBuildCoordinator {
         throw PromotionSafetyError.releaseBuildFailed("Release build for '\(name)' did not return an output artifact path.")
     }
 
-    /// Immediately starts a background target-architecture `--release` build when the user clicks
+    /// Immediately starts a background `--release` build when the user clicks
     /// `Send to Violet`, streaming inline `building` progress ticks to the phone card and flipping
     /// the card to `ready` once the binary is cached (or handing straight off to an already-accepted install).
     func prebuildOSOverlay(
@@ -290,7 +294,7 @@ final class SimulatorBuildCoordinator {
         host: HostModel
     ) {
         guard promotion.kind == .osOverlay else { return }
-        guard let buildArch = LocalMacOverlaySigner.buildArch(from: targetArch) else { return }
+        guard let buildArch = PhoneArchitecture.supported(from: targetArch) else { return }
         let offerId = promotion.id
 
         prebuildLock.lock()
@@ -419,10 +423,9 @@ final class SimulatorBuildCoordinator {
                     }
                     return
                 }
-                guard let buildArch = LocalMacOverlaySigner.buildArch(from: targetArch),
-                      let overlayArch = LocalMacOverlaySigner.overlayArch(from: targetArch) else {
+                guard let arch = PhoneArchitecture.supported(from: targetArch) else {
                     await MainActor.run {
-                        done(false, "Unsupported physical phone architecture '\(targetArch)'.")
+                        done(false, Self.unsupported(targetArch))
                     }
                     return
                 }
@@ -471,7 +474,7 @@ final class SimulatorBuildCoordinator {
                         return
                     }
 
-                    // 3. Reuse cached/in-flight prebuild if available; otherwise build target-architecture --release PIE ELF.
+                    // 3. Reuse cached/in-flight prebuild if available; otherwise build the --release PIE ELF.
                     self.prebuildLock.lock()
                     let cachedURL = self.prebuiltBinaries[promotion.id]
                     let activePrebuild = self.inFlightPrebuilds[promotion.id]
@@ -508,7 +511,7 @@ final class SimulatorBuildCoordinator {
                         defer { ticker.cancel() }
                         releaseBinary = try await Self.buildReleaseOSApp(
                             name: promotion.targetName,
-                            targetArch: buildArch,
+                            targetArch: arch,
                             localRepo: localRepo,
                             supportDirectory: host.support
                         )
@@ -524,7 +527,7 @@ final class SimulatorBuildCoordinator {
                     let sha256Hex = LocalMacOverlaySigner.encodeHex(sha256Data)
                     let sigHex = try signer.signOverlay(
                         appName: promotion.targetName,
-                        arch: overlayArch,
+                        arch: arch,
                         baseOSHex: overlayBaseHex,
                         localSeq: UInt64(max(1, promotion.localSeq)),
                         sha256: sha256Data
@@ -545,7 +548,7 @@ final class SimulatorBuildCoordinator {
                         let streamed = tenant.streamSignedOverlay(
                             offerId: promotion.id,
                             name: promotion.targetName,
-                            arch: overlayArch,
+                            arch: arch,
                             baseHex: overlayBaseHex,
                             localSeq: max(1, promotion.localSeq),
                             sha256Hex: sha256Hex,
@@ -553,7 +556,7 @@ final class SimulatorBuildCoordinator {
                             data: elfData
                         )
                         if streamed {
-                            done(true, "Streamed signed \(overlayArch) overlay for \(promotion.title) to Violet.")
+                            done(true, "Streamed signed \(arch) overlay for \(promotion.title) to Violet.")
                         } else {
                             done(false, "Failed to stream signed overlay to Violet phone.")
                         }

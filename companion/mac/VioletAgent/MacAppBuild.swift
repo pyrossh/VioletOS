@@ -16,13 +16,11 @@ enum MacAppBuild {
     /// Build `name` inside `folder`, off the main thread.
     /// Prefers running `<localRepo>/tools/agent_build.py build <name> <folder>` directly via `Emulator.python(in:)`,
     /// falling back to `/bin/sh <folder>/build <name>` only after `CapabilityPathValidator.validateWorkspacePath`.
-    /// `arch`: the phone's ("aarch64" or "aarch32"); nil builds for the default one.
     static func run(
         _ name: String,
         in folder: URL,
         phoneKey: String? = nil,
-        workspace: URL? = nil,
-        arch: String? = nil
+        workspace: URL? = nil
     ) async -> Result {
         let cleanName: String
         do {
@@ -77,7 +75,6 @@ enum MacAppBuild {
                 )
                 if let resolvedPython { env["VIOLET_HOST_PYTHON"] = resolvedPython }
                 env["PYTHONDONTWRITEBYTECODE"] = "1"
-                if let arch { env["VIOLET_ARCH"] = arch }
                 let parts = (env["PATH"] ?? "/usr/bin:/bin").split(separator: ":").map(String.init)
                 let extras = ["/opt/homebrew/bin", "/usr/local/bin"].filter { !parts.contains($0) }
                 if !extras.isEmpty {

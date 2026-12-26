@@ -23,7 +23,6 @@ final class Antigravity: CloudAgentSession {
     var modelPerTurn = false
     private(set) var accountEmail: String?
     private(set) var clientVersion: String?
-    var architecture: String?
     var deniedDirectories: [URL] = []
     var additionalWriteRoots: [URL] = []
     var rpcTimeout: TimeInterval = 30
@@ -131,9 +130,7 @@ final class Antigravity: CloudAgentSession {
             if self.isAppAnswerer || self.label == "writer" { args.append("--include-default-customizations=false") }
             p.arguments = args
             p.currentDirectoryURL = self.workspace
-            var env = login.environment
-            if let architecture = self.architecture { env["VIOLET_ARCH"] = architecture }
-            p.environment = env
+            p.environment = login.environment
             let inPipe = Pipe(), outPipe = Pipe()
             _ = fcntl(inPipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             p.standardInput = inPipe; p.standardOutput = outPipe; p.standardError = FileHandle.nullDevice

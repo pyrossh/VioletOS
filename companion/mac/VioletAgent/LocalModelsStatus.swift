@@ -437,23 +437,20 @@ struct CloudAccountGenerations: Equatable, Sendable {
     }
 }
 
-/// Pure lifecycle policy tying a cached cloud builder session to its provider, target arch,
+/// Pure lifecycle policy tying a cached cloud builder session to its provider
 /// and account generation so stale builders are never reused across sign-out or account changes.
 struct BuilderSessionReusePolicy: Equatable, Sendable {
     let provider: AppBuilderChoice
-    let architecture: String
     let accountGeneration: UInt64
 
     func canReuse(
         requestedChoice: AppBuilderChoice,
-        requestedArchitecture: String,
         currentGeneration: UInt64,
         hasLiveThread: Bool,
         isSignedIn: Bool
     ) -> Bool {
         guard requestedChoice != .local else { return false }
         return requestedChoice == provider
-            && requestedArchitecture == architecture
             && currentGeneration == accountGeneration
             && hasLiveThread
             && isSignedIn

@@ -1248,7 +1248,7 @@ enum CapabilityCatalog {
             inputSchema: .object(
                 properties: [
                     "name": .string(description: "Built-in app directory name under apps/open/"),
-                    "arch": .string(description: "Target architecture", enumValues: ["aarch64", "aarch32"]),
+                    "arch": .string(description: "Target architecture, the only one", enumValues: ["aarch64"]),
                     "offline": .boolean(description: "Pass --offline to cargo build", defaultValue: true),
                     "patchInitfs": .boolean(description: "Patch built binary into initfs.cpio override", defaultValue: true),
                     "title": .string(description: "Optional apps/.home title override"),

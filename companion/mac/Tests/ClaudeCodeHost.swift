@@ -267,14 +267,10 @@ enum ClaudeCodeHost {
             let builderChoice: AppBuilderChoice = provider == .codex ? .codex : (provider == .claude ? .claude : .antigravity)
             let initialChange = gens.update(provider: provider, signedIn: true, accountKey: "alice@example.com")
             expect(!initialChange, "initial sign-in for \(provider) establishes generation 0 without spurious retirement")
-            let lease = BuilderSessionReusePolicy(provider: builderChoice, architecture: "aarch64", accountGeneration: gens.generation(for: provider))
+            let lease = BuilderSessionReusePolicy(provider: builderChoice, accountGeneration: gens.generation(for: provider))
             expect(
-                lease.canReuse(requestedChoice: builderChoice, requestedArchitecture: "aarch64", currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
+                lease.canReuse(requestedChoice: builderChoice, currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
                 "reuses cached builder on same account generation for \(provider)"
-            )
-            expect(
-                !lease.canReuse(requestedChoice: builderChoice, requestedArchitecture: "armv7", currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
-                "does not reuse builder across target architecture change"
             )
 
             // Same account re-reported keeps generation stable.
@@ -283,7 +279,7 @@ enum ClaudeCodeHost {
             // Switching accounts advances generation and invalidates cached builder.
             expect(gens.update(provider: provider, signedIn: true, accountKey: "bob@example.com"), "account switch advances generation for \(provider)")
             expect(
-                !lease.canReuse(requestedChoice: builderChoice, requestedArchitecture: "aarch64", currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
+                !lease.canReuse(requestedChoice: builderChoice, currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
                 "refuses cached builder reuse after account switch for \(provider)"
             )
             expect(
@@ -292,10 +288,10 @@ enum ClaudeCodeHost {
             )
 
             // Explicit sign-out invalidates generation even before another account signs in.
-            let bobLease = BuilderSessionReusePolicy(provider: builderChoice, architecture: "aarch64", accountGeneration: gens.generation(for: provider))
+            let bobLease = BuilderSessionReusePolicy(provider: builderChoice, accountGeneration: gens.generation(for: provider))
             gens.invalidate(provider)
             expect(
-                !bobLease.canReuse(requestedChoice: builderChoice, requestedArchitecture: "aarch64", currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
+                !bobLease.canReuse(requestedChoice: builderChoice, currentGeneration: gens.generation(for: provider), hasLiveThread: true, isSignedIn: true),
                 "sign-out invalidates cached builder generation for \(provider)"
             )
         }
