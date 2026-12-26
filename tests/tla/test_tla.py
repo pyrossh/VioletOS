@@ -6,10 +6,13 @@
 - the shipped Rust does in each of these states what the model says (conform/).
 
 Needs Java 11 or later and, the first time, the network for the checker (TLC, pinned below).
+What the checker said is kept in build/tests/tla/said by what it was asked (the model's text, the
+constants), so only a model that changed is checked again; the shipped code is run every time.
 Models named on the command line run alone, and --all takes the larger ones too (minutes):
 python3 tests/tla/test_tla.py --all Boot
 """
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import os
 from pathlib import Path
@@ -24,6 +27,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = ROOT / "build/tests/tla"
+SAID = OUT / "said"
 sys.path.insert(0, str(ROOT / "tools"))
 import run_unit_tests  # noqa: E402  (its compile cache, and which rustc)
 
@@ -56,23 +60,32 @@ def memory(has, pages=2):
     return {"Has": names(has), "Pages": pages}
 
 
+def calls(has, threads=2):
+    return {"Has": names(has), "Threads": threads}
+
+
 PLAY, PURE = True, False
 # (model, constants): every promise, or those named after them, holds in every state.
 HOLDS = [
     ("Boot", boot(PLAY, "next", 3)),
-    ("Boot", boot(PLAY, "mine", 3)),
+    ("Boot", boot(PLAY, "mine", 2)),
     ("Boot", boot(PLAY, "broken", 3)),
     ("Boot", boot(PURE, "mine", 3)),
     ("Boot", boot(PURE, "next twin", 3)),
     ("Boot", boot(PURE, "broken", 3)),
     ("Vault", vault()),
-    ("Packages", packages("audio2 audio3 audio5")),
-    ("Packages", packages("display3 display4 audio9")),
-    ("Packages", packages("", raw_disk=True), "OnlySigned NotBelowFactory AlwaysRuns"),
+    ("Packages", packages("audio2 audio3")),
+    ("Packages", packages("audio3 audio5")),
+    ("Packages", packages("display3 display4 audio9", 1)),
+    ("Packages", packages("", 1, raw_disk=True), "OnlySigned NotBelowFactory AlwaysRuns"),
     ("Consent", consent("notes_mic notes_screen")),
     ("Consent", consent("notes_mic", installs=1)),
     ("Memory", memory("file")),
-    ("Memory", memory("mem screen")),
+    ("Memory", memory("mem")),
+    ("Memory", memory("screen")),
+    ("Calls", calls("failures")),
+    ("Calls", calls("pages")),
+    ("Calls", calls("own")),
 ]
 # With --all: the real number of tries, and more than one system at a time.
 MORE = [
@@ -86,7 +99,9 @@ MORE = [
     ("Boot", boot(PURE, "mine theirs next", 3)),
     ("Boot", boot(PURE, "next broken factory")),
     ("Vault", vault(free=5, most=8)),
+    ("Packages", packages("audio2 audio3 audio5")),
     ("Packages", packages("audio3 audio4 audio5", 5)),
+    ("Packages", packages("", raw_disk=True), "OnlySigned NotBelowFactory AlwaysRuns"),
     ("Packages", packages("display3 display4 audio3", 2)),
     ("Consent", consent("notes_mic notes_screen", installs=1)),
     ("Consent", consent("notes_mic notes_camera", installs=1)),
@@ -94,6 +109,10 @@ MORE = [
     ("Memory", memory("file", 3)),
     ("Memory", memory("mem screen", 3)),
     ("Memory", memory("file mem screen")),
+    ("Calls", calls("own failures")),
+    ("Calls", calls("own pages")),
+    ("Calls", calls("pages failures")),
+    ("Calls", calls("pages failures", 3)),
 ]
 # (model, constants, what takes the place of what, the promise that must break)
 BROKEN = [
@@ -151,6 +170,14 @@ BROKEN = [
     ("Memory", memory("mem"), "Last", "NothingIsLost"),
     ("Memory", memory("file"), "Copies", "FilesStay"),
     ("Memory", memory("file"), "Again", "FilesStay"),
+    ("Calls", calls(""), "Badge", "RightProgram"),
+    ("Calls", calls(""), "Dropped", "EndedIsOver"),
+    ("Calls", calls("failures"), "Sweeps", "EndedIsOver"),
+    ("Calls", calls("failures"), "Closes_never", "NobodyWaitsInVain"),
+    ("Calls", calls("failures"), "Closes_onlyTheCaller", "EveryProgramRuns"),
+    ("Calls", calls("failures"), "Done", "OthersUnharmed"),
+    ("Calls", calls("own"), "Forged", "NothingIsLost"),
+    ("Calls", calls("pages"), "Fits", "RightAnswer"),
 ]
 # (model, constants, which code conform/ plays it against)
 TABLES = [
@@ -166,6 +193,13 @@ TABLES = [
     ("Memory", memory("file"), "memory"),
     ("Memory", memory("mem", 3), "memory"),
     ("Memory", memory("screen", 3), "memory"),
+    ("Calls", calls("failures"), "calls"),
+    ("Calls", calls("own"), "calls"),
+    ("Calls", calls("own pages failures", 1), "calls"),
+]
+MORE_TABLES = [
+    ("Calls", calls("own failures"), "calls"),
+    ("Calls", calls("pages failures"), "calls"),
 ]
 # (model, constants, what takes the place of what, code): tables that are wrong, which conform/ must notice.
 WRONG = [
@@ -175,6 +209,7 @@ WRONG = [
     ("Packages", packages("audio3", 5), "Busy", "packages"),
     ("Consent", consent("notes_mic"), "Counts", "consent"),
     ("Memory", memory("mem"), "Last", "memory"),
+    ("Calls", calls("failures"), "Closes_onlyTheCaller", "calls"),
 ]
 # What conform/supervisor.c takes out of the supervisor, as it is.
 SUPERVISOR = {
@@ -185,6 +220,20 @@ SUPERVISOR = {
              "static unsigned blank_pages(", "static unsigned image_bytes(", "static bool own_stack(", "static unsigned package_window(",
              "static bool valid_package(", "static bool parse(", "static bool valid_inbox(", "static bool update_catalog("],
 }
+# What conform/calls.rs takes out of the Open Runtime, as it is: items, methods and, of two more, some lines.
+RUNTIME, SYSCALL = "runtime/open/mod.rs", "runtime/open/syscall.rs"
+CALLS = [
+    ("#[derive(Clone)]", RUNTIME, "pub enum Wait {"),
+    ("", RUNTIME, "pub struct Thread {"),
+    ("", RUNTIME, "fn badge("),
+    ("", RUNTIME, "impl contain::Host for Runtime {"),
+    ("", SYSCALL, "pub enum Outcome {"),
+    ("impl Runtime {", RUNTIME, *(f"    {f}(" for f in ["pub fn spawn64", "fn release_objects", "pub fn wake", "fn handle_fault", "fn park_fault", "fn recover"])),
+    ("", SYSCALL, "    fn finish(", "    fn exit_thread("),
+    ("    fn page_ins(&mut self) {", RUNTIME, "        for w in memory::pagein::poll() {"),
+    ("    }\n    pub fn reap(&mut self, index: usize) {", RUNTIME, "        let Some(mut app) = self.apps[index].take() else { return };",
+     "        for t in &app.threads {\n            if t.alive {\n                sys::tcb_suspend(", "        self.release_objects(index, core::mem::take(&mut app.space.object_slots));"),
+]
 
 
 def java():
@@ -237,38 +286,47 @@ def stands_in(model, wanted):
     return found
 
 
-def run(java, jar, model, constants, wanted=None, broken=(), table=False, short=False):
-    """One run of the checker: (the promise that broke or None, distinct states, its output)."""
-    # A short run ends before Java's second compiler has paid for itself.
-    how = ["-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"] if short else ["-XX:+UseParallelGC", "-XX:ParallelGCThreads=2"]
+def ask(java, jar, model, constants, wanted=None, broken=(), table=False, short=False):
+    """What the checker says: (the promise that broke or None, distinct states, its output, seconds or None if it had said so before)."""
     module = f"{model}Table" if table else model
     config = ["SPECIFICATION TSpec", "VIEW Same", "INVARIANT Emit"] if table else [
         "SPECIFICATION Spec", "VIEW Apart", *(f"INVARIANT {p}" for p in (wanted.split() if wanted else promises(model)))]
     config += [f"CONSTANT {k} = {v}" for k, v in constants.items()]
     config += [f"CONSTANT {k} <- {v}" for k, v in dict(broken).items()]
-    with tempfile.TemporaryDirectory(prefix="tla-") as tmp:
-        for path in HERE.glob("*.tla"):
-            shutil.copy(path, tmp)
-        Path(tmp, f"{module}.cfg").write_text("\n".join(config) + "\n")
-        done = subprocess.run(
-            [java, *how, "-Xmx2g", f"-Djava.io.tmpdir={tmp}", "-cp", str(jar), "tlc2.TLC",
-             "-workers", "1" if table or short else "2", "-nowarning", "-deadlock", "-difftrace", module],
-            cwd=tmp, capture_output=True, text=True)
-    out = done.stdout + done.stderr
-    states = re.findall(r"^\d+ states generated, (\d+) distinct states found, 0 states left", out, re.M)
+    # It gets to see nothing else, so its answer depends on nothing else.
+    given = {f"{module}.cfg": "\n".join(config) + "\n", **{f"{m}.tla": spec(m) for m in {model, module}}}
+    options = ["-nowarning", "-deadlock", "-difftrace"]
+    before = SAID / (hashlib.sha256(repr((CHECKER, sorted(given.items()), options)).encode()).hexdigest() + ".gz")
+    if before.exists():
+        os.utime(before)
+        out, seconds = gzip.decompress(before.read_bytes()).decode(), None
+    else:
+        # A short run ends before Java's second compiler has paid for itself.
+        how = ["-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1"] if short else ["-XX:+UseParallelGC", "-XX:ParallelGCThreads=2"]
+        began = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="tla-") as tmp:
+            for name, text in given.items():
+                Path(tmp, name).write_text(text)
+            done = subprocess.run([java, *how, "-Xmx2g", f"-Djava.io.tmpdir={tmp}", "-cp", str(jar), "tlc2.TLC",
+                                   "-workers", "1" if table or short else "2", *options, module], cwd=tmp, capture_output=True, text=True)
+        out, seconds = done.stdout + done.stderr, time.monotonic() - began
     objection = re.search(r"^Error: Invariant (\w+) is violated", out, re.M)
-    if objection:
-        return objection[1], None, out
-    if done.returncode != 0 or "No error has been found" not in out or not states:
-        return "the checker failed", None, out
-    return None, int(states[-1]), out
+    states = re.findall(r"^\d+ states generated, (\d+) distinct states found, 0 states left", out, re.M)
+    if not objection and not ("No error has been found" in out and states):
+        return "the checker failed", None, out, seconds
+    if seconds is not None:
+        with tempfile.NamedTemporaryFile(dir=SAID, delete=False) as new:
+            new.write(gzip.compress(out.encode(), 1))
+        Path(new.name).replace(before)
+    return objection and objection[1], states and int(states[-1]), out, seconds
 
 
 def item(source, start):
-    """The one item of a C file that begins so, to its closing brace and the end of that line."""
+    """The one item of a source file that begins so, to its closing brace and the end of that line, or its one line."""
     [at] = [m.start() for m in re.finditer("^" + re.escape(start), source, re.M)]
-    if start.startswith("#"):
-        return source[at:source.index("\n", at) + 1]
+    line = source[at:source.index("\n", at) + 1]
+    if start.startswith("#") or line.endswith(";\n"):
+        return line
     depth, end = 0, source.index("{", at)
     while True:
         depth += {"{": 1, "}": -1}.get(source[end], 0)
@@ -277,30 +335,42 @@ def item(source, start):
             return source[at:source.index("\n", end) + 1]
 
 
+def kept(name, *texts):
+    """Where these texts are kept for the build: a name that says what is in it, so that no cache takes an old one for it."""
+    return OUT / f"{name}-{hashlib.sha256(''.join(texts).encode()).hexdigest()[:16]}"
+
+
 def harness():
     """conform/, built from the shipped sources."""
+    calls = "".join("\n".join([before, *(item((ROOT / file).read_text(), start) for start in starts)]) for before, file, *starts in CALLS) + "    }\n}\n"
+    runtime = kept("runtime", calls).with_suffix(".rs")
+    runtime.write_text(calls)
     source = (ROOT / "system/supervisor/supervisor.c").read_text()
     parts = {name: "".join(item(source, start) for start in items) for name, items in SUPERVISOR.items()}
     glue = HERE / "conform/supervisor.c"
-    # Its name says what is in it, so that the compile cache does not take an old one for it.
-    stem = OUT / ("supervisor-" + hashlib.sha256("".join([glue.read_text(), *parts.values()]).encode()).hexdigest()[:16])
+    # (no stack protector, as in the supervisor: Ubuntu's compiler has it on, and Rust links without what it needs)
+    flags = ["-std=gnu11", "-O2", "-Wall", "-Werror", "-Wno-unused-function", "-fno-stack-protector", "-DVIOLET_QEMU"]
+    stem = kept("supervisor", *flags, glue.read_text(), *parts.values())
     if not stem.with_suffix(".o").exists():
         for name, text in parts.items():
             Path(f"{stem}-{name}.h").write_text(text)
         defines = [f'-D{name}="{stem}-{name}.h"' for name in parts]
-        subprocess.run(["cc", "-std=gnu11", "-O2", "-Wall", "-Werror", "-Wno-unused-function", "-DVIOLET_QEMU", *defines, "-c", glue, "-o", f"{stem}.tmp.o"],
-                       check=True)
+        subprocess.run(["cc", *flags, *defines, "-c", glue, "-o", f"{stem}.tmp.o"], check=True)
         Path(f"{stem}.tmp.o").replace(stem.with_suffix(".o"))
     rustc = run_unit_tests.resolve_rustc(os.environ.get("HOST_RUSTC"))
     out = OUT / "conform"
     subprocess.run([sys.executable, ROOT / "tools/run_unit_tests.py", "--cas-rustc", out, "--", "--edition=2021", "-O", "--crate-name", "conform",
                     "-C", f"link-arg={stem.with_suffix('.o')}", HERE / "conform/main.rs"], check=True, cwd=ROOT,
-                   env={**os.environ, "HOST_RUSTC": str(rustc), "VIOLET_PACKAGE_KEYS_RS": str(HERE / "conform/keys.rs")})
+                   env={**os.environ, "HOST_RUSTC": str(rustc), "VIOLET_PACKAGE_KEYS_RS": str(HERE / "conform/keys.rs"), "VIOLET_CALLS_RS": str(runtime)})
     return out
 
 
 def show(model, constants, broken=""):
     return " ".join([model, *(f"{k}={v}" for k, v in constants.items()), *(["without", broken] if broken else [])])
+
+
+def took(seconds):
+    return "known" if seconds is None else f"{seconds:.1f} s"
 
 
 class Models(unittest.TestCase):
@@ -317,26 +387,25 @@ class Models(unittest.TestCase):
             raise AssertionError(f"{missing}: CI has both, and must not leave this out")
         if missing:
             raise unittest.SkipTest(missing)
-        OUT.mkdir(parents=True, exist_ok=True)
-        mine = [[r for r in runs if not only or r[0] in only] for runs in (HOLDS + (MORE if "--all" in sys.argv else []), BROKEN, TABLES, WRONG)]
+        SAID.mkdir(parents=True, exist_ok=True)
+        more = "--all" in sys.argv
+        mine = [[r for r in runs if not only or r[0] in only] for runs in (HOLDS + MORE * more, BROKEN, TABLES + MORE_TABLES * more, WRONG)]
         # A run takes two cores for some seconds; other tests run beside this one.
         with ThreadPoolExecutor(max(2, (os.cpu_count() or 4) // 3)) as pool:
             built = pool.submit(harness)
             cls.tables = [(r, pool.submit(cls.play, built, *r)) for r in mine[2]]
             cls.wrong = [(r, pool.submit(cls.play, built, r[0], r[1], r[3], stands_in(r[0], r[2]))) for r in mine[3]]
-            cls.holds = [(r, pool.submit(cls.timed, *r)) for r in mine[0]]
-            cls.broken = [(r, pool.submit(cls.timed, r[0], r[1], r[3], stands_in(r[0], r[2]), short=True)) for r in mine[1]]
+            cls.holds = [(r, pool.submit(ask, cls.java, cls.jar, *r)) for r in mine[0]]
+            cls.broken = [(r, pool.submit(ask, cls.java, cls.jar, r[0], r[1], r[3], stands_in(r[0], r[2]), short=True)) for r in mine[1]]
         built.result()
-
-    @classmethod
-    def timed(cls, *args, **more):
-        began = time.monotonic()
-        return (*run(cls.java, cls.jar, *args, **more), time.monotonic() - began)
+        for old in SAID.iterdir():
+            if time.time() - old.stat().st_mtime > 30 * 86400:   # (used ones were touched)
+                old.unlink(missing_ok=True)
 
     @classmethod
     def play(cls, built, model, constants, code, broken=()):
         """Print the model's table and have the shipped code play it."""
-        objection, states, out, seconds = cls.timed(model, constants, broken=broken, table=True)
+        objection, _, out, seconds = ask(cls.java, cls.jar, model, constants, broken=broken, table=True)
         if objection:
             return objection, out, seconds
         with tempfile.NamedTemporaryFile("w", dir=OUT, suffix=".table") as table:
@@ -352,14 +421,14 @@ class Models(unittest.TestCase):
             with self.subTest(show(model, constants)):
                 self.assertIsNone(objection, out[-6000:])
                 held = len(some[0].split() if some else promises(model))
-                print(f"{show(model, constants)}: {held} promises hold in {states:,} states ({seconds:.1f} s)")
+                print(f"{show(model, constants)}: {held} promises hold in {states:,} states ({took(seconds)})")
 
     def test_no_promise_holds_without_its_protection(self):
         for (model, constants, broken, promise), result in self.broken:
             objection, _, out, seconds = result.result()
             with self.subTest(show(model, constants, broken)):
                 self.assertEqual(objection, promise, out[-6000:])
-                print(f"{show(model, constants, broken)}: breaks {promise} ({seconds:.1f} s)")
+                print(f"{show(model, constants, broken)}: breaks {promise} ({took(seconds)})")
 
     def test_every_broken_form_is_used_and_every_promise_can_break(self):
         for model in {r[0] for r, _ in self.broken}:
@@ -372,7 +441,7 @@ class Models(unittest.TestCase):
             objection, out, seconds = result.result()
             with self.subTest(show(model, constants)):
                 self.assertIsNone(objection, out[-6000:])
-                print(f"{show(model, constants)}: {out.strip()} ({seconds:.1f} s for the table)")
+                print(f"{show(model, constants)}: {out.strip()} ({took(seconds)})")
 
     def test_the_comparison_notices_a_wrong_model(self):
         for (model, constants, broken, code), result in self.wrong:

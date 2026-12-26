@@ -18,7 +18,7 @@
 (*                              ui_prompt, ui_events, call, screen_off;    *)
 (*                              that part is written out again there       *)
 (*                                                                         *)
-(* Assumed, not checked: the messages come from whom they say (Apps.tla),  *)
+(* Assumed, not checked: the messages come from whom they say (Calls.tla), *)
 (* and a question is on the glass before its buttons work (the integration *)
 (* tests follow the panel's frames).                                       *)
 (***************************************************************************)

@@ -64,129 +64,22 @@ pub mod lifecycle {
     }
 }
 
-/// The kernel, as far as these files use it: capabilities, what they are made from, and mappings.
-pub mod sys {
-    use super::*;
-    pub const PAGE_BITS: u32 = 12;
-    pub const PAGE: usize = 1 << PAGE_BITS;
-    pub const POOL_PAGES: usize = 3;
-    pub const POOL_BITS: &[u32] = &[];
-    pub const POOL_CNODE_BITS: u32 = 1;
-    pub const fn slots_needed(_: usize, _: usize) -> usize {
-        0
-    }
-    pub const PAGE_OBJECT: Object = Object::SmallPage;
-    pub const POOL_VA: usize = 0;
-    pub const SLOTS: u32 = 1 << 20;
-    pub const SLOT_DYNAMIC: u32 = 64;
-    pub const SLOT_KERNEL: u32 = 6;
-    pub const SLOT_PD: u32 = 4;
-    pub const SLOT_POOL: u32 = 16;
-    pub const SLOT_REPLY: u32 = 31;
-    pub const FAILED_LOOKUP: i32 = 6;
-    pub const SCHED_CONTEXT_BITS: u32 = 8;
-    const IN_USE: i32 = 8;
-
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Object {
-        PageDirectory,
-        PageTable,
-        SmallPage,
-        CNode,
-        Tcb,
-        Reply,
-        SchedContext,
-    }
-    #[derive(Default)]
-    pub struct Hardware {
-        /// Objects by slot, and the untyped memory each was made from.
-        pub made: BTreeMap<u32, (Object, u32)>,
-        /// The copies of pages' capabilities: which page.
-        pub frames: BTreeMap<u32, u32>,
-        /// How they are mapped: address space, address, writable.
-        pub mapped: BTreeMap<u32, (u32, u64, bool)>,
-        /// Pages the Open Runtime sees.
-        pub seen: BTreeSet<u32>,
-    }
-    thread_local! {
-        pub static HW: RefCell<Hardware> = RefCell::default();
-        static MEMORY: *mut u8 = Box::leak(vec![[0u64; 512]; POOL_PAGES].into_boxed_slice()).as_mut_ptr() as *mut u8;
-    }
-    fn hw<T>(f: impl FnOnce(&mut Hardware) -> T) -> T {
-        HW.with_borrow_mut(f)
-    }
-    pub fn pool_base() -> usize {
-        MEMORY.with(|m| *m as usize)
-    }
-    pub fn heap_low() -> bool {
-        false
-    }
-    pub fn mcs() -> bool {
-        false
-    }
-    pub fn retype(untyped: u32, o: Object, _bits: u32, slot: u32) -> Result<(), i32> {
-        hw(|h| if h.made.insert(slot, (o, untyped)).is_some() { Err(IN_USE) } else { Ok(()) })
-    }
-    pub fn revoke(untyped: u32) {
-        hw(|h| {
-            h.made.retain(|_, (_, from)| *from != untyped);
-            let made = &h.made;
-            h.mapped.retain(|_, (pd, _, _)| made.contains_key(pd));
-        });
-    }
-    pub fn asid_assign(_: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    pub fn pt_map(_: u32, _: u32, _: u64) -> Result<(), i32> {
-        Ok(())
-    }
-    pub fn pt_unmap(_: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    pub fn copy(dest: u32, src: u32) -> Result<(), i32> {
-        hw(|h| if h.frames.insert(dest, src).is_some() { Err(IN_USE) } else { Ok(()) })
-    }
-    pub fn move_cap(_: u32, _: u32) -> Result<(), i32> {
-        unreachable!("only for replies")
-    }
-    pub fn delete(slot: u32) {
-        hw(|h| {
-            h.mapped.remove(&slot);
-            h.frames.remove(&slot);
-        });
-    }
-    pub fn page_map(frame: u32, pd: u32, va: u64, writable: bool, exec: bool) -> Result<(), i32> {
-        assert!(!(writable && exec));
-        hw(|h| {
-            assert!(h.made.get(&pd).is_some_and(|o| o.0 == Object::PageDirectory), "an address space that is gone");
-            assert!(h.frames.contains_key(&frame));
-            h.mapped.insert(frame, (pd, va, writable));
-            Ok(())
-        })
-    }
-    pub fn page_unmap(frame: u32) {
-        hw(|h| h.mapped.remove(&frame));
-    }
-    pub fn page_unify(_: u32) {}
-    pub fn mint_fault_ep(_: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        unreachable!("no threads here")
-    }
-    pub fn tcb_configure(_: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        unreachable!()
-    }
-    pub fn give_runtime(_: u32, _: u32) -> Result<(), i32> {
-        unreachable!()
-    }
-    pub fn runtime_show(_: &mut pool::Kernel, _: &pool::Pool, index: u32) -> bool {
-        hw(|h| h.seen.insert(index))
-    }
-    pub fn runtime_hide(_: &pool::Pool, index: u32) {
-        hw(|h| h.seen.remove(&index));
-    }
-}
+#[path = "sys.rs"]
+pub mod sys;
 use sys::{HW, PAGE, POOL_PAGES};
 
-const SLICES: [u32; 2] = [40, 41];
+/// A process manager with this many pages, on a kernel that has made nothing yet.
+pub fn manager(pages: usize) -> server::Server {
+    HW.with_borrow_mut(|h| *h = Default::default());
+    *procmgr::ledger() = procmgr::frames::Frames::new(0, POOL_PAGES as u32);
+    let mut k = pool::Kernel::new();
+    k.slot_run(POOL_PAGES as u32);
+    // (shares as of 128 pages: more than there are, so no share is ever used up)
+    server::Server::new(k, pool::Pool::from_cut_without(0, 0, &[(pages as u32, POOL_PAGES as u32)]), SLICES.to_vec(), 4 * POOL_PAGES)
+}
+
+/// The kernel memory of each slot.
+pub const SLICES: [u32; 2] = [40, 41];
 const PLACES: [&str; 4] = ["own", "file", "mem", "screen"];
 const READ: u32 = vma::PROT_READ;
 const RW: u32 = vma::PROT_READ | vma::PROT_WRITE;
@@ -209,18 +102,11 @@ struct Phone {
     objects: [u32; 2],
 }
 impl Phone {
-    /// With this many pages (of the POOL_PAGES the pool is cut into, the rest is not there).
-    fn new(pages: u32) -> Phone {
-        HW.with_borrow_mut(|h| *h = Default::default());
-        *procmgr::ledger() = procmgr::frames::Frames::new(0, POOL_PAGES as u32);
+    fn new(pages: usize) -> Phone {
         // Nothing is known of what was in the memory before.
         // SAFETY: the pages are this thread's own.
-        unsafe { std::ptr::write_bytes(sys::pool_base() as *mut u8, 0xee, POOL_PAGES * PAGE) };
-        let mut k = pool::Kernel::new();
-        k.slot_run(POOL_PAGES as u32);
-        // (shares as of 64 pages: more than there are, so no share is ever used up)
-        let server = server::Server::new(k, pool::Pool::from_cut_without(0, 0, &[(pages, POOL_PAGES as u32)]), SLICES.to_vec(), 64);
-        Phone { server, window: vec![0; proto::WINDOW], programs: 0, kin: [vec![], vec![]], objects: [0; 2] }
+        unsafe { std::ptr::write_bytes(sys::pool_base() as *mut u8, 0xee, pages * PAGE) };
+        Phone { server: manager(pages), window: vec![0; proto::WINDOW], programs: 0, kin: [vec![], vec![]], objects: [0; 2] }
     }
     fn ask(&mut self, op: u32, slot: usize, value: u32, w: &[u64]) -> Message {
         self.server.handle(&proto::request(op, slot, value, 0, w), &mut self.window)
@@ -345,7 +231,7 @@ impl Phone {
 
 pub fn play(rows: &[Row]) -> usize {
     let mut requests = 0;
-    let pages = rows[0].state[0].at(2).int() as u32;
+    let pages = rows[0].state[0].at(2).int() as usize;
     for row in rows {
         // The way there. The process manager keeps no copy of itself, so it goes there again for
         // every request that changes something.

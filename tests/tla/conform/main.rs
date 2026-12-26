@@ -31,6 +31,7 @@ mod slot_health;
 mod slotwrite;
 
 mod boot;
+mod calls;
 mod consent;
 mod journal;
 mod memory;
@@ -82,6 +83,7 @@ fn main() {
         "packages" => packages::play(&rows),
         "consent" => consent::play(&rows),
         "memory" => memory::play(&rows),
+        "calls" => calls::play(&rows),
         _ => panic!("no such model: {model}"),
     };
     println!("{model}: the shipped code does what the model says: {requests} requests in {} states", rows.len());
