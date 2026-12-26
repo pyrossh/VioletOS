@@ -14,15 +14,9 @@ unsigned pm_object_type(unsigned which) {
   case 1: return seL4_TCBObject;
   case 2: return seL4_EndpointObject;
   case 3: return seL4_CapTableObject;
-#if defined(__aarch64__)
   case 4: return seL4_ARM_VSpaceObject;
   case 5: return seL4_ARM_PageTableObject;
   case 6: return ~0u;
-#else
-  case 4: return seL4_ARM_PageDirectoryObject;
-  case 5: return seL4_ARM_PageTableObject;
-  case 6: return seL4_ARM_LargePageObject;
-#endif
   case 7: return seL4_ARM_SmallPageObject;
   case 8: return seL4_NotificationObject;
 #ifdef CONFIG_KERNEL_MCS

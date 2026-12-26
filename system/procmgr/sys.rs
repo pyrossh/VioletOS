@@ -46,7 +46,7 @@ pub const SLOT_KERNEL3: u32 = 14;
 pub const SLOT_KERNEL4: u32 = 24;
 /// The pool untypeds, one slot each: from 16, or on the 64-bit handset,
 /// whose 21 pieces would reach SLOT_REPLY, from 32 (supervisor.c PM_SLOT_POOL).
-pub const SLOT_POOL: u32 = if cfg!(all(moto_board, target_arch = "aarch64")) { 32 } else { 16 };
+pub const SLOT_POOL: u32 = if cfg!(moto_board) { 32 } else { 16 };
 pub const SLOT_REPLY: u32 = 31;
 #[path = "../../runtime/open/pages.rs"]
 mod pages;
@@ -158,7 +158,7 @@ pub fn give_runtime(dest: u32, src: u32) -> Result<(), i32> {
 }
 
 /// Map page `cap` at `va` in address space `pd`, making the page tables
-/// it needs from `tables` (AArch64: up to three levels; AArch32: one per MiB).
+/// it needs from `tables` (up to three levels).
 pub fn map_making_tables(k: &mut super::pool::Kernel, tables: u32, cap: u32, pd: u32, va: u64) -> Result<(), i32> {
     let mut levels = 0;
     loop {

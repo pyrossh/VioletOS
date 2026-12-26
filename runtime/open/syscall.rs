@@ -7,10 +7,11 @@
 //! the svc address minus 4 in either instruction set, so the reply sets
 //! FaultIP four bytes on: the instruction after the svc.
 use super::abi::*;
+use super::arch;
 use super::device::{Kind, OpenFile, BUFFER_BYTES, HEIGHT, STRIDE, WIDTH};
 use super::fs::{self, S_IFCHR, S_IFDIR, S_IFMT};
 use super::policy::{AccessMode, Action};
-use super::sys::{self, MR_CPSR, MR_FAULT_IP};
+use super::sys::{self, MR_FAULT_IP};
 use super::vma::Va;
 use super::{FileRef, Log, Runtime, Wait};
 use super::signal::{self, Info};
@@ -159,22 +160,13 @@ fn round_up(v: Va, a: Va) -> Option<Va> {
 }
 
 /// The call's arguments as app addresses and lengths of app memory, whole:
-/// an AArch32 call's 32-bit registers, an AArch64 call's 64-bit ones (moved
-/// with its 32-bit words where enter64 rewrites a call: abi64.rs `args`).
-/// Every address the dispatcher reads or writes app memory at comes from
-/// here, never from the 32-bit words, which hold such an argument only below
-/// 4 GiB (enter64.rs NOWHERE).
-fn vargs(m: &[u32; 16]) -> [Va; 7] {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let _ = m;
-        let w = super::abi64::args();
-        [w[0], w[1], w[2], w[3], w[4], w[5], 0]
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        [m[0].into(), m[1].into(), m[2].into(), m[3].into(), m[4].into(), m[5].into(), m[6].into()]
-    }
+/// its 64-bit registers (moved with its 32-bit words where enter64 rewrites
+/// a call: abi64.rs `args`). Every address the dispatcher reads or writes
+/// app memory at comes from here, never from the 32-bit words, which hold
+/// such an argument only below 4 GiB (enter64.rs NOWHERE).
+fn vargs() -> [Va; 7] {
+    let w = super::abi64::args();
+    [w[0], w[1], w[2], w[3], w[4], w[5], 0]
 }
 /// An address or length as the Shield's 32-bit telemetry field records it
 /// (system/sentinel common.rs): saturated, for the log only.
@@ -182,22 +174,13 @@ fn telemetry(v: Va) -> u32 {
     v.min(Va::from(u32::MAX)) as u32
 }
 /// The caller's stack pointer at its call, whole.
-fn call_sp(m: &[u32; 16]) -> Va {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let _ = m;
-        sys::wide()[sys::MR_SP]
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        m[sys::MR_SP].into()
-    }
+fn call_sp() -> Va {
+    sys::wide()[sys::MR_SP]
 }
 /// The answer of a call that answers an app address (mmap, brk): its low
-/// word in the 32-bit result, and on AArch64 the whole address for x0
-/// (sys.rs `set_result`). An AArch32 address is below 4 GiB.
+/// word in the 32-bit result, and the whole address for x0 (sys.rs
+/// `set_result`).
 fn address_answer(va: Va) -> Outcome {
-    #[cfg(target_arch = "aarch64")]
     sys::set_result(va as u32, va);
     Done(va as u32 as i32)
 }
@@ -216,9 +199,8 @@ impl Runtime {
         // An app the lifecycle froze: a thread that called before it was
         // suspended makes the call again when the app thaws (mod.rs `defer_call`).
         if self.apps[i].as_ref().is_some_and(|a| a.frozen.is_none() && a.life.state == super::lifecycle::State::Frozen) {
-            // (FaultIP is 4 bytes before the instruction after the svc: in Thumb, 2 before the svc.)
             let mut again = saved;
-            again[8] = saved[8].wrapping_sub(if signal::thumb(mrs[MR_CPSR]) { 2 } else { 4 });
+            again[8] = mrs[MR_FAULT_IP];
             return self.defer_call(i, slot, &again);
         }
         // A vfork child runs as its own process (descriptors, pid, actions) while it calls.
@@ -253,7 +235,6 @@ impl Runtime {
             for k in keys {
                 self.waits.touch(k);
             }
-            #[cfg(target_arch = "aarch64")]
             let o = self.after64(i, o);
             // An I/O error, a full disk or a file too large is never
             // silent: the call, who made it and the file its first argument
@@ -282,7 +263,7 @@ impl Runtime {
             if let Done(r) = o { self.shield_after(i, number, mrs[0] as i32, r); }
             self.note_cloexec(i, number, mrs, o)
         };
-        self.finish(i, slot, mrs, saved, outcome);
+        self.finish(i, slot, saved, outcome);
         if swapped {
             self.vfork_swap(i, slot);
         }
@@ -305,7 +286,7 @@ impl Runtime {
 
     /// Answer a system call: the result, or a signal handler first (signals,
     /// below), or wait.
-    fn finish(&mut self, i: usize, slot: usize, mrs: &[u32; 16], mut saved: [u32; 9], outcome: Outcome) {
+    fn finish(&mut self, i: usize, slot: usize, mut saved: [u32; 9], outcome: Outcome) {
         let Some(app) = self.apps[i].as_ref() else { return };
         let vfork_child = app.threads.get(slot).is_some_and(|t| t.sig.vfork.is_some());
         let outcome = match outcome {
@@ -319,15 +300,13 @@ impl Runtime {
                 if !self.deliverable(i, slot) {
                     return sys::reply(&saved);
                 }
-                let ctx = self.call_context(i, slot, mrs, r as u32, saved[8]);
-                self.resume(i, slot, ctx);
+                self.resume(i, slot, saved, None);
             }
             Block(wait, deadline) => {
                 if self.deliverable(i, slot) && self.interruptible(i, slot, &wait) {
                     // A signal is already here: the call is interrupted before it waits.
-                    let ctx = self.call_context(i, slot, mrs, mrs[0], saved[8]);
-                    if let Some(ctx) = self.interrupted(i, slot, ctx) {
-                        return self.resume(i, slot, ctx);
+                    if let Some(ctx) = self.interrupted(i, slot, saved) {
+                        return self.resume(i, slot, ctx, None);
                     }
                     if self.apps[i].as_ref().map_or(true, |a| !a.threads[slot].alive) {
                         return;
@@ -367,12 +346,8 @@ impl Runtime {
         let app = self.apps[i].as_mut()?;
         app.space.read_u32(&mut self.k, &mut self.pool, va)
     }
-    /// A pointer-sized word of the app's ABI (8 bytes for an AArch64 app,
-    /// vma::WIDE), whole.
+    /// A pointer-sized word of the app (8 bytes), whole.
     fn rdword(&mut self, i: usize, va: Va) -> Option<Va> {
-        if !super::vma::WIDE {
-            return self.rd32(i, va).map(Va::from);
-        }
         let b = self.rd(i, va, 8)?;
         Some(u64::from_le_bytes(b[..8].try_into().unwrap()))
     }
@@ -465,7 +440,7 @@ impl Runtime {
         // `a`: the arguments as 32-bit words (ints, flags, counts); `v`: as
         // whole addresses and lengths of app memory (`vargs`).
         let a = [m[0], m[1], m[2], m[3], m[4], m[5], m[6]];
-        let v = vargs(m);
+        let v = vargs();
         let tid = self.apps[i].as_ref().unwrap().threads[slot].tid;
         match n {
             // ---- process and threads ----
@@ -585,7 +560,7 @@ impl Runtime {
                 let size = if n == 176 { (a[1] as usize).min(8) } else { 4 };
                 Done(if self.wr(i, v[0], &set.to_le_bytes()[..size]) { 0 } else { EFAULT })
             }
-            186 => self.sigaltstack(i, slot, v[0], v[1], call_sp(m)),
+            186 => self.sigaltstack(i, slot, v[0], v[1], call_sp()),
             179 | 29 => {
                 // rt_sigsuspend(mask, size) and pause: until a handler has run; then EINTR.
                 let mask = if n == 179 {
@@ -606,10 +581,7 @@ impl Runtime {
                 Block(Wait::Signal, None)
             }
             177 | 421 => self.sigtimedwait(i, slot, a, v, n == 421),
-            #[cfg(target_arch = "aarch64")]
             173 => self.sigreturn64(i, slot),
-            #[cfg(not(target_arch = "aarch64"))]
-            173 => self.sigreturn(i, slot, m),
             119 => Done(ENOSYS), // the old sigreturn: the signal gate always uses rt_sigreturn
             // ---- timers ----
             104 | 105 => self.itimer(i, n == 104, a[0], v[1], v[2]),
@@ -648,7 +620,6 @@ impl Runtime {
                 if !app.space.room(v[0], end, 0) {
                     return Done(ENOMEM);
                 }
-                #[cfg(target_arch = "aarch64")]
                 self.sync_shared(i, v[0], end, true);
                 let app = self.apps[i].as_mut().unwrap();
                 app.space.remove(&mut self.k, &mut self.pool, v[0], end);
@@ -696,13 +667,10 @@ impl Runtime {
             }
             // msync: what the app wrote into a shared mapping of a /data file
             // goes to the file (and fsync makes it durable, as for write()).
-            #[cfg(target_arch = "aarch64")]
             144 => {
                 let Some(end) = round_up(v[1], 4096).and_then(|l| v[0].checked_add(l)) else { return Done(ENOMEM) };
                 Done(self.sync_shared(i, v[0], end, false))
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            144 => Done(0),
             150 | 151 | 152 | 153 | 390 => Done(0),
             219 => Done(ENOSYS),
             0xf0002 => {
@@ -823,12 +791,10 @@ impl Runtime {
                 Done(0)
             }
             3 => {
-                #[cfg(target_arch = "aarch64")]
                 if let Some(o) = self.stored_io(i, a[0] as i32, v[1], a[2], false, None) { return o; }
                 self.read(i, a[0] as i32, v[1], a[2])
             }
             4 => {
-                #[cfg(target_arch = "aarch64")]
                 if let Some(o) = self.stored_io(i, a[0] as i32, v[1], a[2], true, None) { return o; }
                 let r = self.write(i, a[0] as i32, v[1], a[2], None);
                 let blocking_audio = r == EAGAIN && self.file(i, a[0] as i32).map_or(false, |f| {
@@ -863,9 +829,9 @@ impl Runtime {
                 }
                 impl super::iov::Vectored for Io<'_> {
                     fn entry(&mut self, k: u32) -> Option<(Va, u32)> {
-                        // struct iovec: two words of the app's ABI. A length
-                        // of 4 GiB or more is EFAULT, as before any copy.
-                        let w: Va = if super::vma::WIDE { 8 } else { 4 };
+                        // struct iovec: two words. A length of 4 GiB or
+                        // more is EFAULT, as before any copy.
+                        let w: Va = 8;
                         let at = self.vec.checked_add(2 * w * Va::from(k))?;
                         Some((self.rt.rdword(self.i, at)?, u32::try_from(self.rt.rdword(self.i, at.checked_add(w)?)?).ok()?))
                     }
@@ -914,7 +880,6 @@ impl Runtime {
             }
             180 | 181 => {
                 let offset = u64::from(a[4]) | u64::from(a[5]) << 32;
-                #[cfg(target_arch = "aarch64")]
                 if let Some(o) = self.stored_io(i, a[0] as i32, v[1], a[2], n == 181, Some(offset)) { return o; }
                 let Some(f) = self.file(i, a[0] as i32) else { return Done(EBADF) };
                 // A socket has no offset, as on Linux (and pwrite is not a way around send).
@@ -939,7 +904,6 @@ impl Runtime {
                 let size = {
                     let f = f.borrow();
                     match &f.kind {
-                        #[cfg(target_arch = "aarch64")]
                         Kind::File { .. } if f.handle().is_some() => super::data::hstat(f.handle().unwrap_or(0)).map_or(0, |s| s.size) as i64,
                         Kind::File { path } => self.fs.stat_as(&self.who(i, path), path).map_or(0, |s| s.size) as i64,
                         Kind::MemFd { shm, .. } | Kind::Detached { shm, .. } => shm.size() as i64,
@@ -1169,7 +1133,6 @@ impl Runtime {
                 let now = (self.clock(0) / 1_000_000_000) as u32;
                 // An open /data file is resized as the file it is (Storage's
                 // handle), not as whatever its path names now.
-                #[cfg(target_arch = "aarch64")]
                 if matches!(n, 93 | 194) {
                     if let Some(h) = self.file(i, a[0] as i32).and_then(|f| f.borrow().handle()) {
                         // (Its size is Storage's to bound: the volume and the owner's quota.)
@@ -1185,7 +1148,6 @@ impl Runtime {
                 }
                 let who = self.who(i, &path);
                 let r = self.fs.resize_as(&who, &path, len, now);
-                #[cfg(target_arch = "aarch64")]
                 if r.is_ok() {
                     if let Some(s) = self.fs.stat_as(&who, &path) {
                         self.file_cut(s.inode, len);
@@ -1215,7 +1177,7 @@ impl Runtime {
             60 => Done(0o022),
             122 => {
                 let mut u = [0u8; 390];
-                let machine = if cfg!(target_arch = "aarch64") { "aarch64" } else { "armv7l" };
+                let machine = "aarch64";
                 for (k, field) in ["Linux", "violet", "6.1.0-violetos", "#1 VioletOS open runtime", machine, "(none)"].iter().enumerate() {
                     u[k * 65..k * 65 + field.len()].copy_from_slice(field.as_bytes());
                 }
@@ -1384,7 +1346,6 @@ impl Runtime {
     fn clone(&mut self, i: usize, slot: usize, a: [u32; 7], v: [Va; 7], m: &[u32; 16]) -> Outcome {
         // The stack, TLS and both tid pointers are app addresses: whole.
         let (flags, stack, ptid, ctid) = (a[0], v[1], v[2], v[4]);
-        #[cfg(target_arch = "aarch64")]
         let tls = v[3];
         // A new process: musl's posix_spawn and Go's os/exec use CLONE_VM|CLONE_VFORK;
         // without CLONE_VM it is fork (CLONE_VFORK alone does not make the parent wait).
@@ -1394,56 +1355,28 @@ impl Runtime {
         if flags & CLONE_VM == 0 {
             return self.fork(i, slot, flags & 0xff, flags, ptid, ctid, m);
         }
-        #[cfg(target_arch = "aarch64")]
         let child = {
             // The parent's whole context, its call registers as the svc saw
             // them (the 64-bit fault words), x0 = 0 in the child, which
             // resumes after the svc on its own stack; CLONE_SETTLS sets tpidr_el0.
             let parent = self.apps[i].as_ref().unwrap().threads[slot].tcb;
             let Ok(mut c) = sys::tcb_read_context(parent) else { return Done(EAGAIN) };
-            let (abi, w) = (super::arch::NATIVE, sys::wide());
+            let w = sys::wide();
             for k in 1..8 {
-                c.words[abi.context_arg0 + k] = w[k];
+                c.words[arch::CONTEXT_ARG0 + k] = w[k];
             }
-            c.words[abi.context_arg0] = 0;
-            c.words[abi.context_pc] = w[MR_FAULT_IP] + 4;
-            c.words[abi.context_sp] = if stack != 0 { stack } else { w[sys::MR_SP] };
+            c.words[arch::CONTEXT_ARG0] = 0;
+            c.words[arch::CONTEXT_PC] = w[MR_FAULT_IP] + 4;
+            c.words[arch::CONTEXT_SP] = if stack != 0 { stack } else { w[sys::MR_SP] };
             // (x30 is the parent's, from its context: message word 10 is ELR_EL1 here.)
             if flags & CLONE_SETTLS != 0 {
-                c.words[abi.context_tls] = tls;
+                c.words[arch::CONTEXT_TLS] = tls;
             }
             let tid = self.next_tid();
             match self.spawn64(i, tid, c) {
                 Ok(c) => (c, tid),
                 Err(_) => return Done(EAGAIN),
             }
-        };
-        #[cfg(not(target_arch = "aarch64"))]
-        let child = {
-        let parent = self.apps[i].as_ref().unwrap().threads[slot].tcb;
-        let Ok(mut regs) = sys::tcb_read(parent) else { return Done(EAGAIN) };
-        // The fault message holds r0-r7 as the svc saw them.
-        regs.r0 = 0;
-        regs.r1 = m[1];
-        regs.r2 = m[2];
-        regs.r3 = m[3];
-        regs.r4 = m[4];
-        regs.r5 = m[5];
-        regs.r6 = m[6];
-        regs.r7 = m[7];
-        regs.r14 = m[sys::MR_LR];
-        // (AArch32: the 32-bit words are the whole registers.)
-        regs.sp = if stack != 0 { a[1] } else { m[sys::MR_SP] };
-        if flags & CLONE_SETTLS != 0 {
-            regs.tpidruro = a[3];
-        }
-        let thumb = (m[MR_CPSR] >> 5) & 1;
-        let target = m[MR_FAULT_IP].wrapping_add(4) | thumb;
-        let tid = self.next_tid();
-        match self.spawn(i, tid, regs, target) {
-            Ok(c) => (c, tid),
-            Err(_) => return Done(EAGAIN),
-        }
         };
         let (child, tid) = child;
         if flags & CLONE_PARENT_SETTID != 0 {
@@ -1713,7 +1646,6 @@ impl Runtime {
                         // A file under /data that is an app's: Storage opens
                         // it, and the description holds its handle from here
                         // on (an unlink or a rename over it leaves it whole).
-                        #[cfg(target_arch = "aarch64")]
                         if super::vfs::bridged(&path) {
                             use super::data::proto::{OPEN_EMPTY, OPEN_MAKE, OPEN_NEW, OPEN_READ, OPEN_WRITE};
                             let bit = |on: bool, b: u32| if on { b } else { 0 };
@@ -1778,7 +1710,6 @@ impl Runtime {
     /// thread waits (Wait::File) while Storage reads or writes, and the loop
     /// serves every other call meanwhile. None: not such a file, or nothing
     /// to wait for (the call goes its usual way).
-    #[cfg(target_arch = "aarch64")]
     fn stored_io(&mut self, i: usize, fd: i32, buf: Va, len: u32, write: bool, at: Option<u64>) -> Option<Outcome> {
         let f = self.file(i, fd)?;
         let (h, flags, offset, path) = {
@@ -1924,7 +1855,6 @@ impl Runtime {
                 if let Some(e) = self.fd_write_error(i, &path, flags) { return e; }
                 let now = (self.clock(0) / 1_000_000_000) as u32;
                 let who = self.who(i, &path);
-                #[cfg(target_arch = "aarch64")]
                 let stored = f.handle().map(|h| {
                     // (Its size is Storage's to bound: the volume and the owner's quota.)
                     let w = super::data::hwrite(h, at.unwrap_or(f.offset), flags & O_APPEND != 0, &data, now);
@@ -1933,8 +1863,6 @@ impl Runtime {
                     }
                     w
                 });
-                #[cfg(not(target_arch = "aarch64"))]
-                let stored: Option<Result<super::fileops::Written, i32>> = None;
                 // The offset is the app's: bounded and fallible (vma.rs
                 // `resize_file`), never a wrap or an abort.
                 let written = match stored.unwrap_or_else(|| self.fs.write_as(&who, &path, at.unwrap_or(f.offset), flags & O_APPEND != 0, &data, now)) {
@@ -1944,7 +1872,6 @@ impl Runtime {
                 if at.is_none() && written.count > 0 {
                     f.offset = written.end;
                 }
-                #[cfg(target_arch = "aarch64")]
                 if let Some(h) = f.handle().filter(|_| written.count > 0) {
                     drop(f);
                     self.file_written(h, written.end - written.count as u64, &data[..written.count]);
@@ -2164,9 +2091,7 @@ impl Runtime {
     /// `addr` and `len` whole (a 64-bit app reserves tens of GiB here).
     fn mmap(&mut self, i: usize, addr: Va, len: Va, prot: u32, flags: u32, fd: i32, offset: u32) -> Outcome {
         let layout = self.apps[i].as_ref().unwrap().space.layout;
-        // At most half the 32-bit address space, or the whole 64-bit one.
-        let most = if layout.user_top > 1 << 32 { layout.user_top } else { 0x8000_0000 };
-        if len == 0 || len > most {
+        if len == 0 || len > layout.user_top {
             return Done(EINVAL);
         }
         if prot & 6 == 6 {
@@ -2216,14 +2141,13 @@ impl Runtime {
         }
         // A mapping placed over a shared file mapping ends that one: its
         // bytes go to the file first.
-        #[cfg(target_arch = "aarch64")]
         if fixed && flags & MAP_FIXED_NOREPLACE == 0 && addr & 0xfff == 0 {
             self.sync_shared(i, addr, addr.saturating_add(len), true);
         }
         let app = self.apps[i].as_mut().unwrap();
-        // A hint is taken above the low addresses (above 4 GiB for a 64-bit app,
-        // whose regions are all there) and below the mmap area's top.
-        let hint_floor: Va = if layout.user_top > 1 << 32 { 1 << 32 } else { 0x1000_0000 };
+        // A hint is taken above 4 GiB, where every region the runtime places
+        // is, and below the mmap area's top.
+        let hint_floor: Va = 1 << 32;
         let start = if fixed {
             if addr & 0xfff != 0 || addr.checked_add(len).map_or(true, |e| e > layout.user_top) {
                 return Done(EINVAL);
@@ -2341,7 +2265,6 @@ impl Runtime {
             // A /data file Storage holds open: read in a megabyte at a time
             // (it may be larger than the runtime's heap). A writable shared
             // mapping of it is written back (`sync_shared`).
-            #[cfg(target_arch = "aarch64")]
             if let Some(h) = f.borrow().handle() {
                 if !super::shield::fd_reads(f.borrow().flags) { return Done(EACCES); }
                 let total = usize::try_from(len).unwrap_or(usize::MAX);
@@ -2446,7 +2369,6 @@ impl Runtime {
     /// files and to their other mappings (mapsync.rs `sync`). `gone`: the
     /// mappings in the range end with it. 0, or EIO if Storage refused a
     /// write (the owner's quota, a full volume).
-    #[cfg(target_arch = "aarch64")]
     pub(super) fn sync_shared(&mut self, i: usize, from: Va, to: Va, gone: bool) -> i32 {
         if !self.apps[i].as_ref().is_some_and(|a| a.shared_files.iter().any(|m| m.map.start < to && from < m.map.end)) {
             return 0;
@@ -2473,13 +2395,11 @@ impl Runtime {
         if ok { 0 } else { EIO }
     }
     /// Every process's shared mappings of /data files, by app slot.
-    #[cfg(target_arch = "aarch64")]
     fn shared_maps(&self) -> Vec<(usize, super::mapsync::Map)> {
         self.apps.iter().enumerate().filter_map(|(i, a)| a.as_ref().map(|a| (i, a))).flat_map(|(i, a)| a.shared_files.iter().map(move |m| (i, m.map))).collect()
     }
     /// `data` was written at `at` of the file open as `h`: its shared
     /// mappings have it too (mapsync.rs rule 1).
-    #[cfg(target_arch = "aarch64")]
     pub(super) fn file_written(&mut self, h: u64, at: u64, data: &[u8]) {
         let maps = self.shared_maps();
         if maps.is_empty() || data.is_empty() {
@@ -2490,7 +2410,6 @@ impl Runtime {
         }
     }
     /// File `ino` was cut to `size`: its shared mappings end there too.
-    #[cfg(target_arch = "aarch64")]
     pub(super) fn file_cut(&mut self, ino: u64, size: u64) {
         let maps = self.shared_maps();
         if !maps.is_empty() {
@@ -2505,7 +2424,6 @@ impl Runtime {
         let (Some(ol), Some(nl)) = (round_up(old_len, 4096), round_up(new_len, 4096)) else { return Done(EINVAL) };
         // A shared file mapping that is resized is written back and followed
         // no further: map the file again for the new range to be the file's.
-        #[cfg(target_arch = "aarch64")]
         if self.apps[i].as_ref().is_some_and(|a| a.shared_files.iter().any(|m| m.map.start < old.saturating_add(ol) && old < m.map.end)) {
             self.sync_shared(i, old, old.saturating_add(ol), true);
         }
@@ -2580,7 +2498,6 @@ impl Runtime {
     fn fstat(&mut self, i: usize, fd: i32, buf: Va) -> i32 {
         let Some(f) = self.file(i, fd) else { return EBADF };
         let st = match &f.borrow().kind {
-            #[cfg(target_arch = "aarch64")]
             Kind::File { .. } if f.borrow().handle().is_some() => super::data::hstat(f.borrow().handle().unwrap_or(0)),
             Kind::File { path } | Kind::Dir { path, .. } => self.fs.stat_as(&self.who(i, path), path),
             Kind::Detached { shm, stat } => Some(fs::Stat { size: shm.size(), ..*stat }),
@@ -2732,39 +2649,17 @@ pub struct Vfork {
     pub swapped: bool,
 }
 
-/// How a stopped thread gets its new registers.
-enum Via {
-    /// The reply to the fault being handled now.
-    Reply,
-    /// A reply saved while the thread waited.
-    Saved(u32),
-    /// A register write (the thread is suspended, or blocked on a fault reply).
-    Write(sys::Regs),
-}
-
 /// Pages fork keeps free in the pool beyond the copy (4 MiB).
 const FORK_SPARE: usize = 64;
 
 /// Whether a running thread may be stopped for an asynchronous signal (a
 /// timer, kill, Go's preemption) rather than wait for its next call: the
 /// runtime's timer works and no MCS budget can run out under it. With one
-/// core nothing of an app runs while the runtime does. With more (AArch64
-/// only) a thread may be entering the kernel as it is suspended; seL4 then
-/// restarts it at its svc, which the handler returns to, so the call is
-/// made after it. An A32 or Thumb restart would not land on its svc, which
-/// is why 32-bit systems keep to one core.
+/// core nothing of an app runs while the runtime does. With more a thread
+/// may be entering the kernel as it is suspended; seL4 then restarts it at
+/// its svc, which the handler returns to, so the call is made after it.
 fn async_signals() -> bool {
-    !sys::mcs() && sys::timer_ready() && (sys::cores() == 1 || super::vma::WIDE)
-}
-
-fn ctx_of(r: &sys::Regs) -> signal::Context {
-    signal::Context {
-        r: [r.r0, r.r1, r.r2, r.r3, r.r4, r.r5, r.r6, r.r7, r.r8, r.r9, r.r10, r.r11, r.r12],
-        sp: r.sp,
-        lr: r.r14,
-        pc: r.pc,
-        cpsr: r.cpsr,
-    }
+    !sys::mcs() && sys::timer_ready()
 }
 
 /// Open files whose name an unlink or rename is about to take, with what
@@ -2922,7 +2817,7 @@ impl Runtime {
         if fd < 0 || self.apps[i].is_none() {
             return o;
         }
-        let v = vargs(m);
+        let v = vargs();
         let flag = match n {
             5 => Some(m[1]),
             322 | 358 | 366 => Some(m[if n == 366 { 3 } else { 2 }]),
@@ -3046,7 +2941,7 @@ impl Runtime {
         if let Some(s) = taker {
             if let signal::WaitFor::Set { info: ptr, .. } = app.threads[s].sig.waiting {
                 if ptr != 0 {
-                    self.wr(i, ptr, &app_siginfo(&info));
+                    self.wr(i, ptr, &super::abi64::siginfo(&info));
                 }
             }
             return self.wake(i, s, sig as i32);
@@ -3211,31 +3106,22 @@ impl Runtime {
         }
     }
 
-    /// The context of a thread stopped in a system call whose reply would set
-    /// r0 to `r0` and resume at `pc`. r8-r12 are not in the fault message:
-    /// the gate stores them in the frame itself.
-    pub(crate) fn call_context(&self, _i: usize, _slot: usize, m: &[u32; 16], r0: u32, pc: u32) -> signal::Context {
-        let mut r = [0u32; 13];
-        r[..8].copy_from_slice(&m[..8]);
-        r[0] = r0;
-        signal::Context { r, sp: m[sys::MR_SP], lr: m[sys::MR_LR], pc, cpsr: m[MR_CPSR] }
-    }
-
-    /// Thread `slot`, stopped in call `ctx.r[7]` at `ctx` (pc after the
-    /// svc, r0 its first argument), is interrupted by the signal it takes
-    /// next: the context it resumes with, set to restart the call (SA_RESTART
-    /// on a call that restarts) or to return EINTR. None if no handler is
-    /// due after all (the thread may then be gone).
-    fn interrupted(&mut self, i: usize, slot: usize, mut ctx: signal::Context) -> Option<signal::Context> {
+    /// Thread `slot`, stopped in a call whose answer would be `ctx` (its call
+    /// words r0-r7, then the pc after the svc; r0 still its first argument),
+    /// is interrupted by the signal it takes next: the answer it resumes with,
+    /// set to restart the call (SA_RESTART on a call that restarts) or to
+    /// return EINTR. None if no handler is due after all (the thread may then
+    /// be gone).
+    fn interrupted(&mut self, i: usize, slot: usize, mut ctx: [u32; 9]) -> Option<[u32; 9]> {
         let info = self.next_handled(i, slot)?;
         let app = self.apps[i].as_ref()?;
         // pause, sigsuspend and sigtimedwait end with EINTR whatever SA_RESTART says.
         let waits = matches!(app.threads[slot].sig.waiting, signal::WaitFor::Suspend | signal::WaitFor::Set { .. });
         let flags = app.sig.action(info.signo).flags;
-        if !waits && signal::restarts(ctx.r[7], flags) {
-            ctx.pc = ctx.pc.wrapping_sub(if signal::thumb(ctx.cpsr) { 2 } else { 4 });
+        if !waits && signal::restarts(ctx[7], flags) {
+            ctx[8] = ctx[8].wrapping_sub(4);
         } else {
-            ctx.r[0] = EINTR as u32;
+            ctx[0] = EINTR as u32;
         }
         Some(ctx)
     }
@@ -3248,168 +3134,75 @@ impl Runtime {
         !vfork_parent && !matches!(w, Wait::Frozen | Wait::Held { .. } | Wait::Present { .. } | Wait::Connect { .. } | Wait::Sync { .. } | Wait::File { .. } | Wait::Page | Wait::Yield)
     }
 
-    /// Resume a stopped thread at `ctx`, through the handler of the next
-    /// signal it takes if there is one.
-    fn resume(&mut self, i: usize, slot: usize, ctx: signal::Context) {
-        self.resume_via(i, slot, ctx, Via::Reply, None, &signal::Trap::default())
-    }
-    fn resume_via(&mut self, i: usize, slot: usize, ctx: signal::Context, via: Via, forced: Option<Info>, trap: &signal::Trap) {
-        let info = match forced {
-            Some(info) => Some(info),
-            None => match self.next_handled(i, slot) {
-                Some(info) => {
-                    let app = self.apps[i].as_mut().unwrap();
-                    let bit = signal::bit(info.signo);
-                    if signal::take(&mut app.threads[slot].sig.pending, bit).is_none() {
-                        signal::take(&mut app.sig.pending, bit);
-                    }
-                    Some(info)
+    /// Resume a thread stopped in a call with the answer `ctx` (r0-r7, then
+    /// the pc), through the handler of the next signal it takes if there is
+    /// one. `reply`: the saved reply it waits on (None: the call being served).
+    fn resume(&mut self, i: usize, slot: usize, ctx: [u32; 9], reply: Option<u32>) {
+        let Some(info) = self.next_handled(i, slot) else {
+            // No handler to run, or a signal ended it.
+            let alive = self.apps[i].as_ref().is_some_and(|a| a.threads[slot].alive);
+            match reply {
+                None if alive => sys::reply(&ctx),
+                None => {}
+                Some(r) if alive => {
+                    sys::send(r, &ctx);
+                    self.k.reply_done(r);
                 }
-                // Ended by a signal, or nothing to run.
-                None if self.apps[i].as_ref().map_or(true, |a| !a.threads[slot].alive) => {
-                    if let Via::Saved(r) = via {
-                        sys::delete(r);
-                        self.k.release(r);
-                    }
-                    return;
-                }
-                None => None,
-            },
-        };
-        // AArch64: the handler starts through the A64 gate with a Linux
-        // AArch64 frame (abi64.rs), the thread's registers written whole; a
-        // call or saved reply is then not answered (the write resumes it).
-        #[cfg(target_arch = "aarch64")]
-        {
-            let reply = match via { Via::Saved(r) => Some(r), _ => None };
-            let started = match (info, &via) {
-                (Some(info), Via::Reply | Via::Saved(_)) => {
-                    Some(self.call_regs64(i, slot, &ctx, reply).and_then(|regs| self.deliver64(i, slot, &regs, &info, None)).is_some())
-                }
-                // A fault's handler: fault_signal (below) delivers it itself.
-                _ => None,
-            };
-            if let Some(started) = started {
-                if let Some(r) = reply {
+                Some(r) => {
                     sys::delete(r);
                     self.k.release(r);
                 }
-                if !started {
-                    self.terminate(i, slot, signal::SIGSEGV, true);
-                }
-                return;
             }
-        }
-        let msg = match info {
-            Some(info) => match self.frame(i, slot, &ctx, &info, trap) {
-                Some(msg) => msg,
-                None => {
-                    // No room for the frame: the thread dies of SIGSEGV, as on Linux.
-                    if let Via::Saved(r) = via {
-                        sys::delete(r);
-                        self.k.release(r);
-                    }
-                    return self.terminate(i, slot, signal::SIGSEGV, true);
-                }
-            },
-            None => {
-                // Back where it was; Thumb code by its trampoline (seL4 clears the T bit).
-                let mut pc = ctx.pc;
-                if signal::thumb(ctx.cpsr) {
-                    let app = self.apps[i].as_mut().unwrap();
-                    match app.space.stub(&mut self.k, &mut self.pool, slot, ctx.pc | 1).and_then(|s| u32::try_from(s).ok()) {
-                        Some(stub) => pc = stub,
-                        None => return self.terminate(i, slot, signal::SIGSEGV, false),
-                    }
-                }
-                let r = &ctx.r;
-                [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], pc, ctx.sp, ctx.lr, signal::user_cpsr(ctx.cpsr)]
-            }
+            return;
         };
-        match via {
-            Via::Reply => sys::reply(&msg),
-            Via::Saved(r) => {
-                sys::send(r, &msg);
-                self.k.reply_done(r);
-            }
-            Via::Write(mut regs) => {
-                (regs.r0, regs.r1, regs.r2, regs.r3, regs.r4, regs.r5, regs.r6, regs.r7) = (msg[0], msg[1], msg[2], msg[3], msg[4], msg[5], msg[6], msg[7]);
-                (regs.pc, regs.sp, regs.r14, regs.cpsr) = (msg[8], msg[9], msg[10], msg[11]);
-                let tcb = self.apps[i].as_ref().unwrap().threads[slot].tcb;
-                if sys::tcb_write(tcb, true, &regs).is_err() {
-                    self.terminate(i, slot, info.map_or(signal::SIGSEGV, |s| s.signo), false);
-                }
-            }
+        let app = self.apps[i].as_mut().unwrap();
+        let bit = signal::bit(info.signo);
+        if signal::take(&mut app.threads[slot].sig.pending, bit).is_none() {
+            signal::take(&mut app.sig.pending, bit);
+        }
+        // The handler starts through the gate with a Linux frame (abi64.rs):
+        // the thread's registers are written whole, which resumes it, so the
+        // call or saved reply is not answered.
+        let started = self.call_regs64(i, slot, &ctx, reply).and_then(|regs| self.deliver64(i, slot, &regs, &info, None)).is_some();
+        if let Some(r) = reply {
+            sys::delete(r);
+            self.k.release(r);
+        }
+        if !started {
+            // No room for the frame: the thread dies of SIGSEGV, as on Linux.
+            self.terminate(i, slot, signal::SIGSEGV, true);
         }
     }
 
-    /// Write the frame for `info` and set the handler's mask. The registers
-    /// that start the handler at the gate: r0-r7, pc, sp, lr, cpsr.
-    fn frame(&mut self, i: usize, slot: usize, ctx: &signal::Context, info: &Info, trap: &signal::Trap) -> Option<[u32; 12]> {
-        let app = self.apps[i].as_ref()?;
-        let a = app.sig.action(info.signo);
-        let t = &app.threads[slot].sig;
-        // (AArch32 frames only: the frame, gate and handler are 32-bit addresses.)
-        let at = signal::place(ctx.sp.into(), &t.alt, a.flags & signal::SA_ONSTACK != 0)?;
-        // sigsuspend: the handler returns to the mask from before the call.
-        let saved_mask = t.suspend_mask.unwrap_or(t.blocked);
-        let bytes = signal::encode(ctx, info, saved_mask, &t.alt, trap);
-        let (gate, handler, at32) = (u32::try_from(app.space.gate()).ok()?, u32::try_from(a.handler).ok()?, u32::try_from(at).ok()?);
-        if !self.wr(i, at, &bytes) {
-            return None;
-        }
-        let app = self.apps[i].as_mut()?;
-        let t = &mut app.threads[slot].sig;
-        t.blocked = signal::handler_mask(t.blocked, &a, info.signo);
-        t.suspend_mask = None;
-        t.waiting = signal::WaitFor::None;
-        if a.flags & signal::SA_RESETHAND != 0 {
-            app.sig.set_action(info.signo, Default::default());
-        }
-        let r = &ctx.r;
-        Some([info.signo, at32, at32 + signal::UC as u32, handler, r[4], r[5], r[6], r[7], gate, at32, ctx.lr, signal::user_cpsr(ctx.cpsr)])
-    }
-
-    /// A thread blocked in a call takes a signal: its saved reply carries
-    /// the handler (or the restart).
+    /// A thread blocked in a call takes a signal now, not when the call
+    /// would have ended: the call returns EINTR or starts again after the
+    /// handler.
     fn interrupt(&mut self, i: usize, slot: usize) {
         let Some(t) = self.apps[i].as_ref().and_then(|a| a.threads.get(slot)) else { return };
         let (Some(w), Some(cap)) = (t.wait.clone(), t.reply) else { return };
         if !self.interruptible(i, slot, &w) {
             return;
         }
-        let (tcb, saved, deadline) = (t.tcb, t.saved, t.deadline);
+        let (saved, deadline) = (t.saved, t.deadline);
         // sigtimedwait takes a signal from its set that was already pending.
         if let signal::WaitFor::Set { set, info: ptr } = t.sig.waiting {
             let app = self.apps[i].as_mut().unwrap();
             let got = signal::take(&mut app.threads[slot].sig.pending, set).or_else(|| signal::take(&mut app.sig.pending, set));
             if let Some(info) = got {
                 if ptr != 0 {
-                    self.wr(i, ptr, &app_siginfo(&info));
+                    self.wr(i, ptr, &super::abi64::siginfo(&info));
                 }
                 return self.wake(i, slot, info.signo as i32);
             }
         }
-        let Ok(regs) = sys::tcb_read(tcb) else { return };
-        let mut ctx = ctx_of(&regs);
-        ctx.r[..8].copy_from_slice(&saved[..8]);
-        ctx.pc = saved[8];
-        let Some(ctx) = self.interrupted(i, slot, ctx) else { return };
+        let Some(ctx) = self.interrupted(i, slot, saved) else { return };
         // nanosleep and clock_nanosleep (relative) report the time left.
         let nr = saved[7];
-        if ctx.r[0] == EINTR as u32 && matches!(nr, 162 | 265 | 407) && (nr == 162 || saved[1] & 1 == 0) {
-            // The pointer, whole: on AArch64 from the call's own registers
+        if ctx[0] == EINTR as u32 && matches!(nr, 162 | 265 | 407) && (nr == 162 || saved[1] & 1 == 0) {
+            // The pointer, whole, from the call's own registers
             // (nanosleep's x1, clock_nanosleep's x3; enter64 made both 407).
-            #[cfg(target_arch = "aarch64")]
-            let rem = {
-                let w = sys::widened(Some(cap), &saved);
-                if w[sys::MR_SYSCALL] == 101 { w[1] } else { w[3] }
-            };
-            #[cfg(not(target_arch = "aarch64"))]
-            let rem = {
-                let _ = cap;
-                Va::from(if nr == 162 { saved[1] } else { saved[3] })
-            };
+            let w = sys::waiting(cap);
+            let rem = if w[sys::MR_SYSCALL] == 101 { w[1] } else { w[3] };
             let left = deadline.map_or(0, |d| d.saturating_sub(sys::now_ns()));
             if rem != 0 {
                 self.put_timespec(i, rem, left, nr == 407);
@@ -3419,58 +3212,38 @@ impl Runtime {
         let reply = t.reply.take().unwrap();
         t.wait = None;
         t.deadline = None;
-        self.resume_via(i, slot, ctx, Via::Saved(reply), None, &signal::Trap::default());
+        self.resume(i, slot, ctx, Some(reply));
     }
 
-    /// A thread running in user code takes a signal: suspended, read, and
-    /// written to start the handler. Not while it is in an IT block or has
-    /// GE flags set (a register write would lose them): later.
+    /// A thread running in user code takes a signal: suspended, its whole
+    /// context read, and written to start the handler through the gate
+    /// (abi64.rs `deliver64`, which resumes it). Not inside the trampoline
+    /// page (the gate, the fork helper): it takes the signal a moment later.
     fn preempt(&mut self, i: usize, slot: usize) {
         let app = self.apps[i].as_ref().unwrap();
         let (tcb, stubs) = (app.threads[slot].tcb, app.space.layout.stubs);
         sys::tcb_suspend(tcb);
-        // AArch64: its whole A64 context, and the handler through the A64
-        // gate (abi64.rs `deliver64`, which writes it and resumes the thread).
-        // Not inside the trampoline page (the gate, the fork helper, a
-        // thread's start): it takes the signal a moment later.
-        #[cfg(target_arch = "aarch64")]
-        {
-            let regs = match sys::tcb_read_context(tcb) {
-                Ok(c) => super::abi64::regs_of(&c),
-                Err(_) => return sys::tcb_resume(tcb),
-            };
-            if regs.pc.wrapping_sub(stubs) < super::procmgr::WINDOW {
-                return sys::tcb_resume(tcb);
-            }
-            let Some(info) = self.next_handled(i, slot) else {
-                if self.apps[i].as_ref().is_some_and(|a| a.threads[slot].alive) {
-                    sys::tcb_resume(tcb);
-                }
-                return;
-            };
-            let app = self.apps[i].as_mut().unwrap();
-            let bit = signal::bit(info.signo);
-            if signal::take(&mut app.threads[slot].sig.pending, bit).is_none() {
-                signal::take(&mut app.sig.pending, bit);
-            }
-            if self.deliver64(i, slot, &regs, &info, None).is_none() {
-                self.terminate(i, slot, signal::SIGSEGV, true);
-            }
-            return;
-        }
-        #[allow(unreachable_code)]
-        // Not on its way out of a trampoline either: a Thumb resume rewrites it.
-        let regs = match sys::tcb_read(tcb) {
-            Ok(r) if signal::async_ok(r.cpsr) && Va::from(r.pc).wrapping_sub(stubs) >= Va::from(signal::GATE_OFFSET) => r,
-            _ => return sys::tcb_resume(tcb),
+        let regs = match sys::tcb_read_context(tcb) {
+            Ok(c) => super::abi64::regs_of(&c),
+            Err(_) => return sys::tcb_resume(tcb),
         };
-        if self.next_handled(i, slot).is_none() {
+        if regs.pc.wrapping_sub(stubs) < super::procmgr::WINDOW {
+            return sys::tcb_resume(tcb);
+        }
+        let Some(info) = self.next_handled(i, slot) else {
             if self.apps[i].as_ref().is_some_and(|a| a.threads[slot].alive) {
                 sys::tcb_resume(tcb);
             }
             return;
+        };
+        let app = self.apps[i].as_mut().unwrap();
+        let bit = signal::bit(info.signo);
+        if signal::take(&mut app.threads[slot].sig.pending, bit).is_none() {
+            signal::take(&mut app.sig.pending, bit);
         }
-        self.resume_via(i, slot, ctx_of(&regs), Via::Write(regs), None, &signal::Trap::default());
+        if self.deliver64(i, slot, &regs, &info, None).is_none() {
+            self.terminate(i, slot, signal::SIGSEGV, true);
+        }
     }
 
     /// The run loop's turn (mod.rs): timers that expired raise their
@@ -3534,17 +3307,10 @@ impl Runtime {
     /// makes the call again (it waited only because its app was held).
     fn call_again(&mut self, i: usize, slot: usize) {
         let Some(t) = self.apps[i].as_mut().and_then(|a| a.threads.get_mut(slot)) else { return };
-        // (AArch64 has no Thumb, and no 32-bit register form to read.)
-        let thumb = if super::vma::WIDE {
-            false
-        } else {
-            let Ok(regs) = sys::tcb_read(t.tcb) else { return };
-            signal::thumb(regs.cpsr)
-        };
         let Some(reply) = t.reply.take() else { return };
         (t.wait, t.deadline, t.sig.held_call) = (None, None, false);
         let mut again = t.saved;
-        again[8] = again[8].wrapping_sub(if thumb { 2 } else { 4 });
+        again[8] = again[8].wrapping_sub(4);
         sys::send(reply, &again);
         self.k.reply_done(reply);
     }
@@ -3558,7 +3324,7 @@ impl Runtime {
             let Some(app) = app else { continue };
             // (Never sooner than signal::TIMER_MIN from now: a timer cannot keep the loop awake.)
             wake = wake.min(signal::soonest(&app.sig.timers, now).unwrap_or(u64::MAX));
-            // A running thread that could not take its signal yet (IT block, GE flags): again in 1 ms.
+            // A running thread that could not take its signal yet (inside the trampoline page): again in 1 ms.
             let due = |s: usize| app.threads[s].wait.is_none() && app.threads[s].sig.vfork.is_none() && self.deliverable(i, s);
             if preempt && !self.held(i) && (0..app.threads.len()).any(due) {
                 wake = wake.min(now + 1_000_000);
@@ -3578,8 +3344,8 @@ impl Runtime {
             (sys::FAULT_VM, Some(a)) => match app.space.find(addr) {
                 None => (signal::SIGSEGV, signal::SEGV_MAPERR),
                 Some(v) if !a.allowed(v.prot) => (signal::SIGSEGV, signal::SEGV_ACCERR),
-                // Allowed, yet the hardware refuses it: an unaligned access
-                // (LDRD, LDM...), or a fault mapping a page did not cure.
+                // Allowed, yet the hardware refuses it: an unaligned access,
+                // or a fault mapping a page did not cure.
                 Some(_) if signal::alignment_fault(fsr) => (signal::SIGBUS, signal::BUS_ADRALN),
                 Some(_) => (signal::SIGBUS, signal::BUS_ADRERR),
             },
@@ -3592,9 +3358,8 @@ impl Runtime {
         let t = &mut app.threads[slot];
         t.sig.faults += 1;
         let caught = a.handler > signal::SIG_IGN && t.sig.blocked & signal::bit(sig) == 0 && t.sig.faults <= signal::FAULT_LIMIT;
-        // AArch64: the thread's whole context at the fault, and a Linux
-        // AArch64 frame with the fault's address and ESR (abi64.rs).
-        #[cfg(target_arch = "aarch64")]
+        // The thread's whole context at the fault, and a Linux frame with
+        // the fault's address and ESR (abi64.rs).
         if caught {
             let tcb = t.tcb;
             let w = sys::wide();
@@ -3610,29 +3375,13 @@ impl Runtime {
             }
             return true;
         }
-        let regs = if caught { sys::tcb_read(t.tcb).ok() } else { None };
-        let Some(regs) = regs else {
-            if swapped {
-                // The vfork child dies, not its parent.
-                self.vfork_exit(i, slot, signal::signaled(sig, true));
-                return true;
-            }
-            app.sig.term = signal::signaled(sig, true);
-            return false;
-        };
-        let mut ctx = ctx_of(&regs);
-        if label == sys::FAULT_USER_EXCEPTION && signal::thumb(ctx.cpsr) {
-            ctx.pc = ctx.pc.wrapping_add(2); // seL4 reports lr - 4 in Thumb too
+        if swapped {
+            // The vfork child dies, not its parent.
+            self.vfork_exit(i, slot, signal::signaled(sig, true));
+            return true;
         }
-        // (AArch32: its fault addresses are 32-bit.)
-        let fault_addr = if label == sys::FAULT_VM { addr as u32 } else { ctx.pc };
-        let trap = signal::Trap { no: if label == sys::FAULT_VM { 14 } else { 6 }, error: fsr, addr: fault_addr };
-        let info = Info { signo: sig, code, a: fault_addr, b: 0, c: 0 };
-        self.resume_via(i, slot, ctx, Via::Write(regs), Some(info), &trap);
-        if swapped && self.apps[i].as_ref().is_some_and(|a| a.threads[slot].sig.vfork.is_some()) {
-            self.vfork_swap(i, slot);
-        }
-        true
+        app.sig.term = signal::signaled(sig, true);
+        false
     }
 
     // ---- signal system calls ----
@@ -3641,13 +3390,10 @@ impl Runtime {
         if signal::bit(sig) == 0 || size != 8 {
             return Done(EINVAL);
         }
-        // The kernel's struct sigaction in the app's ABI (../arch/compat.rs):
-        // handler, flags, restorer, mask (8 bytes). The handler and restorer
-        // are kept whole (an AArch64 app's lie above 4 GiB).
-        let abi = super::arch::NATIVE;
+        // The kernel's struct sigaction (../arch/compat.rs).
         let new = if act != 0 {
-            let Some(b) = self.rd(i, act, super::arch::compat::sigaction_bytes(abi)) else { return Done(EFAULT) };
-            let Some(a) = super::arch::compat::sigaction(abi, &b) else { return Done(EFAULT) };
+            let Some(b) = self.rd(i, act, arch::compat::SIGACTION) else { return Done(EFAULT) };
+            let Some(a) = arch::compat::sigaction(&b) else { return Done(EFAULT) };
             Some(signal::Action { handler: a.handler, flags: a.flags as u32, restorer: a.restorer, mask: a.mask })
         } else {
             None
@@ -3657,9 +3403,8 @@ impl Runtime {
         }
         if old != 0 {
             let a = self.apps[i].as_ref().unwrap().sig.action(sig);
-            let wide = super::arch::compat::Sigaction { handler: a.handler, flags: a.flags.into(), restorer: a.restorer, mask: a.mask };
-            let (b, n) = super::arch::compat::put_sigaction(abi, &wide);
-            if !self.wr(i, old, &b[..n]) {
+            let wide = arch::compat::Sigaction { handler: a.handler, flags: a.flags.into(), restorer: a.restorer, mask: a.mask };
+            if !self.wr(i, old, &arch::compat::put_sigaction(&wide)) {
                 return Done(EFAULT);
             }
         }
@@ -3678,10 +3423,8 @@ impl Runtime {
     fn sigaltstack(&mut self, i: usize, slot: usize, new: Va, old: Va, sp: Va) -> Outcome {
         let alt = self.apps[i].as_ref().unwrap().threads[slot].sig.alt;
         let next = if new != 0 {
-            // stack_t in the app's ABI: sp, flags (int), size.
-            let abi = super::arch::NATIVE;
-            let Some(b) = self.rd(i, new, 3 * abi.word_bytes()) else { return Done(EFAULT) };
-            let Some((ss_sp, flags, size)) = super::arch::compat::stack_t(abi, &b) else { return Done(EFAULT) };
+            let Some(b) = self.rd(i, new, arch::compat::STACK_T) else { return Done(EFAULT) };
+            let Some((ss_sp, flags, size)) = arch::compat::stack_t(&b) else { return Done(EFAULT) };
             match signal::alt_change(alt, sp, ss_sp, flags, size) {
                 Ok(next) => Some(next),
                 Err(e) => return Done(e),
@@ -3690,8 +3433,7 @@ impl Runtime {
             None
         };
         if old != 0 {
-            let (b, n) = super::arch::compat::put_stack_t(super::arch::NATIVE, alt.sp, alt.report(sp), alt.size);
-            if !self.wr(i, old, &b[..n]) {
+            if !self.wr(i, old, &arch::compat::put_stack_t(alt.sp, alt.report(sp), alt.size)) {
                 return Done(EFAULT);
             }
         }
@@ -3711,7 +3453,7 @@ impl Runtime {
         let app = self.apps[i].as_mut().unwrap();
         let got = signal::take(&mut app.threads[slot].sig.pending, set).or_else(|| signal::take(&mut app.sig.pending, set));
         if let Some(info) = got {
-            if v[1] != 0 && !self.wr(i, v[1], &app_siginfo(&info)) {
+            if v[1] != 0 && !self.wr(i, v[1], &super::abi64::siginfo(&info)) {
                 return Done(EFAULT);
             }
             return Done(info.signo as i32);
@@ -3727,26 +3469,6 @@ impl Runtime {
         };
         self.apps[i].as_mut().unwrap().threads[slot].sig.waiting = signal::WaitFor::Set { set, info: v[1] };
         Block(Wait::Signal, deadline)
-    }
-
-    /// rt_sigreturn, from the gate: the context in the frame at sp, as the
-    /// handler left it, and the mask from before the handler.
-    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-    fn sigreturn(&mut self, i: usize, slot: usize, m: &[u32; 16]) -> Outcome {
-        let uc = self.rd(i, Va::from(m[sys::MR_SP].wrapping_add(signal::UC as u32)), (signal::FRAME as usize) - signal::UC);
-        let Some((ctx, mask, alt)) = uc.as_deref().and_then(signal::decode) else {
-            self.terminate(i, slot, signal::SIGSEGV, true);
-            return Gone;
-        };
-        let t = &mut self.apps[i].as_mut().unwrap().threads[slot].sig;
-        t.blocked = mask;
-        // uc_stack, as Linux's restore_altstack: sigaltstack's rules at the
-        // frame's sp, and a change they refuse is left unmade.
-        if let Ok(next) = signal::alt_change(t.alt, m[sys::MR_SP].into(), alt.sp, alt.flags, alt.size) {
-            t.alt = next;
-        }
-        self.resume(i, slot, ctx);
-        Gone
     }
 
     // ---- timers ----
@@ -3932,12 +3654,9 @@ impl Runtime {
         // registers (d8-d15 are kept across calls, FPSCR holds its modes):
         // the call goes round the fork gate first, which stores them where
         // the copy takes them. (A clone with a child stack forks here, without them.)
-        let child_stack = if m[7] == 120 { vargs(m)[1] } else { 0 };
+        let child_stack = if m[7] == 120 { vargs()[1] } else { 0 };
         if m[7] != signal::FORK_NR && child_stack == 0 {
-            #[cfg(target_arch = "aarch64")]
             let gated = self.fork_gate64(i, slot, [Va::from(exit_signal), Va::from(flags), ptid, ctid], m);
-            #[cfg(not(target_arch = "aarch64"))]
-            let gated = self.fork_gate(i, slot, [exit_signal, flags, ptid as u32, ctid as u32], m);
             if let Some(o) = gated {
                 return o;
             }
@@ -3947,25 +3666,16 @@ impl Runtime {
         // AArch64: the caller's whole context, its call registers as the svc
         // saw them, x0 = 0, after the svc (in the fork helper, for a gated
         // fork), on the child stack of a clone that names one.
-        #[cfg(target_arch = "aarch64")]
         let start = {
             let Ok(mut c) = sys::tcb_read_context(tcb) else { return Done(EAGAIN) };
-            let (abi, w) = (super::arch::NATIVE, sys::wide());
+            let w = sys::wide();
             for k in 1..8 {
-                c.words[abi.context_arg0 + k] = w[k];
+                c.words[arch::CONTEXT_ARG0 + k] = w[k];
             }
-            c.words[abi.context_arg0] = 0;
-            c.words[abi.context_pc] = w[MR_FAULT_IP] + 4;
-            c.words[abi.context_sp] = if child_stack != 0 { child_stack } else { w[sys::MR_SP] };
+            c.words[arch::CONTEXT_ARG0] = 0;
+            c.words[arch::CONTEXT_PC] = w[MR_FAULT_IP] + 4;
+            c.words[arch::CONTEXT_SP] = if child_stack != 0 { child_stack } else { w[sys::MR_SP] };
             c
-        };
-        #[cfg(not(target_arch = "aarch64"))]
-        let (regs, target) = {
-            let Ok(mut regs) = sys::tcb_read(tcb) else { return Done(EAGAIN) };
-            (regs.r0, regs.r1, regs.r2, regs.r3, regs.r4, regs.r5, regs.r6, regs.r7) = (0, m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
-            regs.r14 = m[sys::MR_LR];
-            regs.sp = if child_stack != 0 { m[1] } else { m[sys::MR_SP] };
-            (regs, m[MR_FAULT_IP].wrapping_add(4) | (m[MR_CPSR] >> 5) & 1)
         };
         let mut space = match super::procmgr::Space::new(&mut self.k, self.untypeds[j]) {
             Ok(s) => s,
@@ -4000,10 +3710,7 @@ impl Runtime {
         // (Its memory is a copy of the parent's, mappings of files included.)
         child.shared_files = p.shared_files.clone();
         self.apps[j] = Some(child);
-        #[cfg(target_arch = "aarch64")]
         let started = self.spawn64(j, pid, start);
-        #[cfg(not(target_arch = "aarch64"))]
-        let started = self.spawn(j, pid, regs, target);
         let Ok(s) = started else {
             self.reap(j);
             return Done(EAGAIN);
@@ -4023,42 +3730,18 @@ impl Runtime {
         Done(pid as i32)
     }
 
-    /// Send the caller of fork through the fork gate: a signal frame with its
-    /// context goes below its stack, and it resumes at the signal gate with
-    /// the fork helper as the "handler". The gate stores r8-r12 and the VFP
-    /// registers in the frame, the helper calls FORK_NR (`fork_done`), and
-    /// parent and child each leave through the gate's rt_sigreturn with
-    /// fork's result in the frame's r0. None if the frame does not fit.
-    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-    fn fork_gate(&mut self, i: usize, slot: usize, req: [u32; 4], m: &[u32; 16]) -> Option<Outcome> {
-        let ctx = self.call_context(i, slot, m, m[0], m[MR_FAULT_IP].wrapping_add(4));
-        let app = self.apps[i].as_ref()?;
-        let t = &app.threads[slot].sig;
-        let at = signal::place(ctx.sp.into(), &t.alt, false)?;
-        let bytes = signal::encode(&ctx, &Info::default(), t.blocked, &t.alt, &signal::Trap::default());
-        let (gate, at32) = (u32::try_from(app.space.gate()).ok()?, u32::try_from(at).ok()?);
-        if !self.wr(i, at, &bytes) {
-            return None;
-        }
-        let helper = gate - signal::GATE_OFFSET + signal::FORK_HELPER;
-        self.apps[i].as_mut()?.threads[slot].sig.forking = Some([at, req[0].into(), req[1].into(), req[2].into(), req[3].into()]);
-        let r = &ctx.r;
-        sys::reply(&[0, at32, at32 + signal::UC as u32, helper, r[4], r[5], r[6], r[7], gate, at32, ctx.lr, signal::user_cpsr(ctx.cpsr)]);
-        Some(Gone)
-    }
     /// FORK_NR, from the fork helper: the fork itself. The child is the
     /// helper's thread at this call, so it returns into the gate too; each
-    /// side's frame gets its result (the child's 0, in the child's copy):
-    /// r0 of an AArch32 frame, x0 (a whole 64-bit word) of an AArch64 one.
+    /// side's frame gets its result in x0, a whole 64-bit word (the child's 0,
+    /// in the child's copy).
     fn fork_done(&mut self, i: usize, slot: usize, m: &[u32; 16]) -> Outcome {
         let Some([at, es, flags, ptid, ctid]) = self.apps[i].as_mut().unwrap().threads[slot].sig.forking.take() else { return Done(ENOSYS) };
         let Done(pid) = self.fork(i, slot, es as u32, flags as u32, ptid, ctid, m) else { return Done(EAGAIN) };
-        let (r0, word) = if super::vma::WIDE { (super::arch::signal64::REGS, 8) } else { (signal::R0, 4) };
-        let r0 = at + r0 as Va;
-        self.wr(i, r0, &(pid as i64).to_le_bytes()[..word]);
+        let x0 = at + arch::signal64::REGS as Va;
+        self.wr(i, x0, &(pid as i64).to_le_bytes());
         if pid > 0 {
             if let Some((j, None)) = self.find_pid(pid as u32) {
-                self.wr(j, r0, &[0u8; 8][..word]);
+                self.wr(j, x0, &[0u8; 8]);
             }
         }
         Done(0)
@@ -4106,27 +3789,17 @@ impl Runtime {
         let (tcb, blocked) = (parent.tcb, parent.sig.blocked);
         // AArch64: the parent's whole context, its call registers as the svc
         // saw them, x0 = 0, after the svc on the child's stack (as clone).
-        #[cfg(target_arch = "aarch64")]
         let start = {
             let Ok(mut c) = sys::tcb_read_context(tcb) else { return Done(EAGAIN) };
-            let (abi, w) = (super::arch::NATIVE, sys::wide());
+            let w = sys::wide();
             for k in 1..8 {
-                c.words[abi.context_arg0 + k] = w[k];
+                c.words[arch::CONTEXT_ARG0 + k] = w[k];
             }
-            c.words[abi.context_arg0] = 0;
-            c.words[abi.context_pc] = w[MR_FAULT_IP] + 4;
-            c.words[abi.context_sp] = if stack != 0 { stack } else { w[sys::MR_SP] };
+            c.words[arch::CONTEXT_ARG0] = 0;
+            c.words[arch::CONTEXT_PC] = w[MR_FAULT_IP] + 4;
+            c.words[arch::CONTEXT_SP] = if stack != 0 { stack } else { w[sys::MR_SP] };
             let _ = m;
             c
-        };
-        #[cfg(not(target_arch = "aarch64"))]
-        let (regs, target) = {
-            let Ok(mut regs) = sys::tcb_read(tcb) else { return Done(EAGAIN) };
-            (regs.r0, regs.r1, regs.r2, regs.r3, regs.r4, regs.r5, regs.r6, regs.r7) = (0, m[1], m[2], m[3], m[4], m[5], m[6], m[7]);
-            regs.r14 = m[sys::MR_LR];
-            // (AArch32: its stack is a 32-bit address.)
-            regs.sp = if stack != 0 { stack as u32 } else { m[sys::MR_SP] };
-            (regs, m[MR_FAULT_IP].wrapping_add(4) | (m[MR_CPSR] >> 5) & 1)
         };
         let v = Vfork {
             pid,
@@ -4144,10 +3817,7 @@ impl Runtime {
         if !signal::room_for_child(&app.sig.children) {
             return Done(EAGAIN);
         }
-        #[cfg(target_arch = "aarch64")]
         let started = self.spawn64(i, pid, start);
-        #[cfg(not(target_arch = "aarch64"))]
-        let started = self.spawn(i, pid, regs, target);
         let Ok(s) = started else { return Done(EAGAIN) };
         let app = self.apps[i].as_mut().unwrap();
         app.threads[s].sig.blocked = blocked;
@@ -4267,13 +3937,13 @@ impl Runtime {
         // The app ABI's struct rusage, all zero: a wait that blocked ends
         // here, past abi64's conversion of the call.
         if rusage != 0 {
-            self.wr(i, rusage, &[0u8; super::arch::compat::RUSAGE64][..rusage_bytes()]);
+            self.wr(i, rusage, &[0u8; arch::compat::RUSAGE64]);
         }
         match infop {
             Some(ptr) => {
                 let (code, value) = signal::child_code(st);
                 let info = Info { signo: signal::SIGCHLD, code, a: c.pid, b: 0, c: value };
-                let ok = ptr == 0 || self.wr(i, ptr, &app_siginfo(&info));
+                let ok = ptr == 0 || self.wr(i, ptr, &super::abi64::siginfo(&info));
                 if ok { 0 } else { EFAULT }
             }
             None => {
@@ -4335,7 +4005,7 @@ impl Runtime {
             if out.len() > signal::ARG_STRINGS || bytes > signal::ARG_BYTES {
                 return Err(E2BIG);
             }
-            ptr = ptr.checked_add(if super::vma::WIDE { 8 } else { 4 }).ok_or(EFAULT)?;
+            ptr = ptr.checked_add(8).ok_or(EFAULT)?;
         }
         Ok(out)
     }
@@ -4357,7 +4027,7 @@ impl Runtime {
         // AArch64 position-independent programs naming the system loader
         // (plan_head refuses any other PT_INTERP) whose headers fit here.
         let plan = super::procmgr::elf::plan_head(&head, u64::from(b.len)).ok()?;
-        if !super::vma::WIDE || !plan.pie || !plan.interp || self.loader().is_none() {
+        if !plan.pie || !plan.interp || self.loader().is_none() {
             return None;
         }
         let mut id = head;
@@ -4392,7 +4062,6 @@ impl Runtime {
         let loaded = cnode.and_then(|_| super::procmgr::load(&mut space, k, &mut self.pool, image, ld, argv, envp, random, layout));
         let stubs = loaded.and_then(|l| {
             space.add(layout.stubs, layout.stubs + super::procmgr::WINDOW, super::procmgr::PROT_READ | super::procmgr::PROT_EXEC);
-            #[cfg(target_arch = "aarch64")]
             if !super::abi64::install_gate(&mut space, k, &mut self.pool) {
                 return Err("out of memory");
             }
@@ -4549,8 +4218,8 @@ impl Runtime {
         }
         let mut random = [0u8; 16];
         random.copy_from_slice(&drawn[..16]);
-        // A fresh random layout of the ABI: vma::Layout64 for an AArch64 app.
-        let layout = super::procmgr::Layout::native_random(&drawn[16..]);
+        // A fresh random layout.
+        let layout = super::procmgr::Layout::random(&drawn[16..]);
         // Everything the loader would refuse (segment places, code sharing a
         // 64 KiB page with data, the loader's room), refused while the caller
         // is still there: after this only running out of memory can fail.
@@ -4616,7 +4285,6 @@ impl Runtime {
         let t = &mut app.threads[slot];
         let (blocked, pending) = (t.sig.blocked, core::mem::take(&mut t.sig.pending));
         // Its memory goes: what it wrote into shared file mappings is the files'.
-        #[cfg(target_arch = "aarch64")]
         self.sync_shared(i, 0, Va::MAX, true);
         let mut app = self.retire(i);
         let pid = app.pid;
@@ -4646,13 +4314,7 @@ impl Runtime {
     /// The first thread of an execve'd program, with the caller's mask and
     /// pending signals.
     fn exec_start(&mut self, j: usize, pid: u32, loaded: super::procmgr::Loaded, blocked: u64, pending: Vec<Info>, program: &str) {
-        #[cfg(not(target_arch = "aarch64"))]
-        let started = match (u32::try_from(loaded.sp), u32::try_from(loaded.entry)) {
-            (Ok(sp), Ok(entry)) => self.spawn(j, pid, sys::Regs { sp, ..Default::default() }, entry),
-            _ => Err(EINVAL),
-        };
-        #[cfg(target_arch = "aarch64")]
-        let started = self.spawn64(j, pid, super::arch::NATIVE.start_context(loaded.entry, loaded.sp, 0, 0));
+        let started = self.spawn64(j, pid, arch::start_context(loaded.entry, loaded.sp, 0, 0));
         match started {
             Ok(s) => {
                 let app = self.apps[j].as_mut().unwrap();
@@ -4669,28 +4331,13 @@ impl Runtime {
     }
 }
 
-/// A siginfo_t in the app's ABI: AArch64's union starts at 16, AArch32's at 12.
-fn app_siginfo(info: &Info) -> [u8; 128] {
-    #[cfg(target_arch = "aarch64")]
-    return super::abi64::siginfo(info);
-    #[cfg(not(target_arch = "aarch64"))]
-    return signal::siginfo(info);
-}
-
 fn app_digest(rt: &Runtime, j: usize) -> [u8; 32] {
     rt.apps[j].as_ref().map_or([0; 32], |a| a.digest)
 }
 
-/// Bytes of the app ABI's struct rusage (AArch32 72, AArch64 144).
-pub fn rusage_bytes() -> usize {
-    if super::vma::WIDE { super::arch::compat::RUSAGE64 } else { super::arch::compat::RUSAGE32 }
-}
-
 /// mapsync.rs's edges in the runtime: the apps' memory by app slot, and the
 /// files by Storage's handle.
-#[cfg(target_arch = "aarch64")]
 struct AppMemory<'a>(&'a mut Runtime);
-#[cfg(target_arch = "aarch64")]
 impl super::mapsync::Mem for AppMemory<'_> {
     fn read(&mut self, who: usize, va: Va, len: usize) -> Option<Vec<u8>> {
         self.0.rd(who, va, len)
@@ -4704,12 +4351,10 @@ impl super::mapsync::Mem for AppMemory<'_> {
         }
     }
 }
-#[cfg(target_arch = "aarch64")]
 struct StoredFiles {
     now: u32,
     wrote: bool,
 }
-#[cfg(target_arch = "aarch64")]
 impl super::mapsync::Store for StoredFiles {
     fn size(&mut self, handle: u64) -> u64 {
         super::data::hstat(handle).map_or(0, |s| s.size)

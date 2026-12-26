@@ -2,9 +2,8 @@
 //! apps at once (hcimux.rs decides who sees and may do what), through two
 //! pages shared with Radio on the handset (targets/moto-g-pure/bt.rs); in
 //! QEMU the pages are plain guest memory and the controller is never on.
-//! The layout is described in bt.rs. On AArch64 this runs in the Bluetooth
-//! service (component 23, services/bluetooth/process.rs), which maps the
-//! pages; on AArch32 in the Open Runtime.
+//! The layout is described in bt.rs. This runs in the Bluetooth service
+//! (component 23, services/bluetooth/process.rs), which maps the pages.
 //!
 //! Each write is one H4 packet, type byte first: a command (0x01) or ACL
 //! data (0x02). Each read returns one H4 packet for this app: an event

@@ -1,4 +1,4 @@
-// The watch words (platform/sel4/include/watch.h) for the AArch64 handset's
+// The watch words (platform/sel4/include/watch.h) for the handset's
 // processes: linked into every package there (targets/moto-g-pure/build64.py),
 // in place of transport.c's weak notes, which do nothing.
 #include <stdint.h>
@@ -8,15 +8,11 @@
 extern unsigned watch_identity, watch_on;
 
 static unsigned watch_ms(void) {
-#if defined(__aarch64__)
     uint64_t count, freq;
     __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(count));
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     freq /= 1000;
     return freq ? (unsigned)(count / freq) : 0;
-#else
-    return 0;
-#endif
 }
 
 void watch_slot(unsigned slot, unsigned kind, unsigned arg, unsigned detail) {

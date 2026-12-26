@@ -30,11 +30,11 @@ use std::alloc::{GlobalAlloc, Layout as Block, System};
 use std::cell::Cell;
 use vma::{Layout, Vma, HW_NONE, HW_R, HW_RW, HW_RX, PROT_EXEC, PROT_READ, PROT_WRITE};
 
-/// The Open Runtime's heap is 48 MiB: a request it cannot hold comes back
+/// The Open Runtime's heap is 64 MiB: a request it cannot hold comes back
 /// null. This allocator does the same for the test's threads (LIMIT), and
 /// counts each thread's large requests so a test can say "nothing was allocated".
 struct Small;
-const LIMIT: usize = 48 << 20;
+const LIMIT: usize = 64 << 20;
 /// Requests at least this large are counted (the tests' own vectors are smaller).
 const COUNTED: usize = 1 << 20;
 thread_local! {
@@ -304,31 +304,34 @@ fn random_layout_reads_its_bytes_as_six_words() {
         let len = if round < 40 { round as usize % 33 } else { 24 };
         let word = |i: usize| bytes[..len].get(i * 4..i * 4 + 4).map_or(0, |b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
         let l = Layout::random(&bytes[..len]);
-        assert_eq!(l.pie_base, 0x40_0000 + (word(0) & 0xfff) * 0x1_0000);
-        assert_eq!(l.brk_gap, (word(1) & 0xff) * 0x1_0000);
-        assert_eq!(l.mmap_top, vma::MMAP_TOP - (word(2) & 0xfff) * 0x1_0000);
-        assert_eq!(l.stack_top, vma::STACK_TOP - (word(3) & 0x7ff) * 0x1_0000);
+        assert_eq!(l.pie_base, vma::PIE_BASE + (word(0) & 0xff_ffff) * 0x1_0000);
+        assert_eq!(l.brk_gap, (word(1) & 0xfff) * 0x1_0000);
+        assert_eq!(l.mmap_top, vma::MMAP_TOP - (word(2) & 0xfff_ffff) * 0x1_0000);
+        assert_eq!(l.stack_top, vma::STACK_TOP - (word(3) & 0x3f_ffff) * 0x1_0000);
         assert_eq!(l.stack_pad, (word(4) & 0xff) * 16);
         assert_eq!(l.stubs, vma::STUBS_BASE + (word(5) % vma::STUBS_PAGES) * 0x1_0000);
         // A position-independent program (every shipped one) lands in the
-        // first 256 MiB above 4 MiB, on a 64 KiB boundary, below the mmap area.
-        assert!(l.pie_base % 0x1_0000 == 0 && l.pie_base >= 0x40_0000 && l.pie_base < 0x1040_0000 && l.pie_base < vma::MMAP_BASE);
+        // first TiB of its band, on a 64 KiB boundary, below the mmap area.
+        assert!(l.pie_base % 0x1_0000 == 0 && l.pie_base >= vma::PIE_BASE && l.pie_base < vma::PIE_BASE + (1 << 40) && l.pie_base < vma::MMAP_BASE);
     }
     assert_eq!(Layout::random(&[]), Layout::fixed());
 }
 
 #[test]
-fn a_pie_gets_twelve_bits_of_base() {
-    // Every one of the 4096 bases is reachable, and each word steers only its own part.
-    let mut seen = std::collections::BTreeSet::new();
-    for n in 0u32..4096 {
+fn a_pie_gets_twenty_four_bits_of_base() {
+    // Each of the first word's low 24 bits moves the base by its own step,
+    // the others do nothing, and the word steers only its own part.
+    let base = |n: u32| {
         let mut bytes = [0u8; 24];
         bytes[..4].copy_from_slice(&n.to_le_bytes());
         let l = Layout::random(&bytes);
-        seen.insert(l.pie_base);
         assert_eq!(Layout { pie_base: Layout::fixed().pie_base, ..l }, Layout::fixed());
+        l.pie_base - vma::PIE_BASE
+    };
+    for bit in 0..32 {
+        assert_eq!(base(1 << bit), if bit < 24 { 0x1_0000u64 << bit } else { 0 }, "bit {bit}");
     }
-    assert_eq!(seen.len(), 4096);
+    assert_eq!(base(u32::MAX), 0xff_ffff * 0x1_0000);
 }
 
 // ---- resize_file: a write or ftruncate at the app's offset ----

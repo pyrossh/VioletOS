@@ -1,8 +1,7 @@
 //! Signed Personal `/apps/*` Overlay Runtime + Probation Watchdog.
 //!
 //! Lets the user promote verified personal edits to built-in `/apps/*` PIE
-//! binaries onto physical handsets (both Fogona AArch64 and slot-A-only
-//! Moto G Pure ARMv7) and QEMU without flashing `boot.img`:
+//! binaries onto physical handsets and QEMU without flashing `boot.img`:
 //! - Uses VioletOS's native `Fs::layer` backed by `/data/.overlays/` so
 //!   stock `initfs` stays untouched.
 //! - Verifies a P-256 signature from an explicitly enrolled LocalMac key
@@ -35,7 +34,6 @@ pub const MAX_OVERLAY_BYTES: usize = 16 * 1024 * 1024;
 pub const FIRST_FRAME_TIMEOUT_NS: u64 = 3_500_000_000;
 pub const PROBATION_NS: u64 = 10_000_000_000;
 pub const SIGNING_DOMAIN: &[u8] = b"VOVL1\0";
-const EM_ARM: u32 = 40;
 
 const SYSTEM_SERVICES: &[&str] = &[
     "supervisor",
@@ -62,32 +60,22 @@ const SYSTEM_SERVICES: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
     Aarch64,
-    Armv7,
 }
 
 impl Arch {
     pub const fn current() -> Self {
-        #[cfg(target_arch = "aarch64")]
-        {
-            Self::Aarch64
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            Self::Armv7
-        }
+        Self::Aarch64
     }
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Aarch64 => "aarch64",
-            Self::Armv7 => "armv7",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "aarch64" | "arm64" => Some(Self::Aarch64),
-            "armv7" | "arm" | "armhf" => Some(Self::Armv7),
             _ => None,
         }
     }
@@ -279,7 +267,7 @@ pub fn validate_pie_elf(bytes: &[u8], arch: Arch) -> Result<(), OverlayError> {
             if e_type != 3 {
                 return Err(OverlayError::InvalidElf("not a PIE ELF64 executable (ET_DYN required)"));
             }
-            let plan = elf::plan64(bytes, vma::USER_TOP64).map_err(OverlayError::InvalidElf)?;
+            let plan = elf::plan(bytes).map_err(OverlayError::InvalidElf)?;
             if !plan.pie {
                 return Err(OverlayError::UnsupportedElf("non-PIE executable"));
             }
@@ -288,42 +276,7 @@ pub fn validate_pie_elf(bytes: &[u8], arch: Arch) -> Result<(), OverlayError> {
             }
             let mut vmas = Vec::new();
             for s in &plan.segs {
-                elf::region(&mut vmas, s, vma::PIE_BASE64, vma::MMAP_BASE64)
-                    .map_err(OverlayError::InvalidElf)?;
-            }
-            if vma::mixed(&vmas) {
-                return Err(OverlayError::InvalidElf("code shares a 64 KiB page with data"));
-            }
-            Ok(())
-        }
-        Arch::Armv7 => {
-            if bytes[4] != 1 || bytes[5] != 1 {
-                return Err(OverlayError::InvalidElf("not a 32-bit little-endian ELF"));
-            }
-            let e_type = u16::from_le_bytes([bytes[16], bytes[17]]);
-            let e_machine = u16::from_le_bytes([bytes[18], bytes[19]]);
-            if u32::from(e_machine) != EM_ARM {
-                return Err(OverlayError::InvalidElf("not an ARMv7 executable"));
-            }
-            if e_type == 2 {
-                return Err(OverlayError::UnsupportedElf(
-                    "ET_EXEC fixed-address binary cannot be overlaid (static PIE ET_DYN required)",
-                ));
-            }
-            if e_type != 3 {
-                return Err(OverlayError::InvalidElf("not a PIE ELF32 executable (ET_DYN required)"));
-            }
-            let plan = elf::plan32(bytes).map_err(OverlayError::InvalidElf)?;
-            if !plan.pie {
-                return Err(OverlayError::UnsupportedElf("non-PIE executable"));
-            }
-            if plan.interp {
-                return Err(OverlayError::UnsupportedElf("dynamic PT_INTERP not allowed (static PIE required)"));
-            }
-            let mut vmas = Vec::new();
-            let pie_base = vma::Layout::fixed().pie_base;
-            for s in &plan.segs {
-                elf::region(&mut vmas, s, pie_base, vma::MMAP_BASE)
+                elf::region(&mut vmas, s, vma::PIE_BASE, vma::MMAP_BASE)
                     .map_err(OverlayError::InvalidElf)?;
             }
             if vma::mixed(&vmas) {

@@ -383,14 +383,9 @@ pub fn unpack_rx_words(words: &[u32], out: &mut [u8]) {
 
 /// Read the AArch64 virtual counter (`cntvct_el0`) in platform ticks.
 pub fn ticks() -> u64 {
-    #[cfg(target_arch = "aarch64")]
     {
         let value: u64;
         unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) value, options(nostack, nomem)) };
         value
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        0
     }
 }

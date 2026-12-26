@@ -1,17 +1,14 @@
-//! The Open Runtime's side of the Bluetooth host (services/bluetooth): it
-//! keeps the host fed and joins it to the rest of the runtime. Pure, behind
-//! the `Edge` trait, so tests/integration builds it unchanged:
+//! The Bluetooth host's pass (services/bluetooth): it keeps the host fed and
+//! joins it to the phone. The Bluetooth service runs it. Pure, behind the
+//! `Edge` trait, so tests/integration builds it unchanged:
 //!
 //! - The host is one client of the HCI multiplexer (hcimux.rs), held while
 //!   anything needs Bluetooth: an open /dev/violet/bluetooth, or a bonded
 //!   keyboard or mouse to wait for.
-//! - Its bond store is /data/.bluetooth (a runtime dot file: no app can
-//!   open, list or rename it; Storage keeps /data encrypted). Nothing
-//!   starts until /data is open, so a store is never written over unread.
-//! - Pairing asks the user on Display's trusted UI (`PairPrompt`): never
-//!   while the phone is locked, asleep or the passcode pad is up (refused at
-//!   once), not over another prompt (it waits), only over the app on
-//!   screen, and the answer comes back from Display alone.
+//! - Its bond store is a runtime dot file in /data (server.rs `seal`; no app
+//!   can open, list or rename it). Nothing starts until /data is open, so a
+//!   store is never written over unread.
+//! - Pairing asks the user on Display's trusted UI (server.rs `Prompt`).
 //! - A HID keyboard's or mouse's input goes to the app in front, as events
 //!   on /dev/violet/events (`input_events`), and never while system UI
 //!   covers the screen: a Bluetooth keyboard cannot type on the lock
@@ -24,8 +21,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use bt::host::{Host, State};
 use bt::smp::Method;
-
-pub const BONDS_FILE: &str = "/data/.bluetooth";
 
 /// What the host needs of the phone.
 pub trait Edge {
@@ -58,12 +53,11 @@ pub struct Service {
     pub host: Host,
     place: Option<u8>,
     loaded: bool,
-    pub prompt: PairPrompt,
 }
 
 impl Service {
     pub fn new() -> Service {
-        Service { host: Host::new(), place: None, loaded: false, prompt: PairPrompt::default() }
+        Service { host: Host::new(), place: None, loaded: false }
     }
     /// The bond store is read: clients may open.
     pub fn loaded(&self) -> bool {
@@ -132,25 +126,6 @@ impl Service {
     }
 }
 
-/// The pairing prompt: which one Display should show, for whom.
-#[derive(Default)]
-pub struct PairPrompt {
-    /// Shown: (link, pid it was shown over, the digits it showed).
-    shown: Option<(u16, u32, Option<u32>)>,
-    /// Answered (a passkey's OK): not shown again for this link and digits.
-    answered: Option<(u16, Option<u32>)>,
-}
-
-/// What Display should be asked now.
-#[derive(Debug, PartialEq)]
-pub enum PromptAct {
-    Nothing,
-    /// SCREEN_PROMPT with CAP_PAIR over app `pid`; `text` is the message text.
-    Show { pid: u32, text: [u8; 40] },
-    /// SCREEN_PROMPT 0 for `pid`.
-    Withdraw { pid: u32 },
-}
-
 /// PAIR_* in data[30] of the prompt (system/compositor/trusted.rs).
 pub const PAIR_NUMERIC: u8 = 1;
 pub const PAIR_JUST_WORKS: u8 = 2;
@@ -175,72 +150,6 @@ pub fn prompt_text(name: &str, method: Method, digits: Option<u32>) -> [u8; 40] 
         Method::Passkey => PAIR_PASSKEY,
     };
     t
-}
-
-/// What trusted_ui.rs `bt_prompt` tells `PairPrompt::step`, from Display's
-/// state word (protocol.rs ST_*) and the runtime's own state: `blocked`
-/// (the pairing is refused at once) while the phone is locked, the passcode
-/// pad is up or the screen is off; `busy` (the pairing waits, at most until
-/// SMP's 30 s timeout) while a consent prompt is up or asked for.
-pub fn prompt_gate(word: u32, asleep: bool, consent_up: bool, consent_asked: bool) -> (bool, bool) {
-    use crate::protocol::{ST_ENTRY, ST_LOCKED};
-    (word & (ST_LOCKED | ST_ENTRY) != 0 || asleep, consent_up || consent_asked)
-}
-
-impl PairPrompt {
-    /// `front`: the pid on screen (0 none); `blocked`, `busy`: `prompt_gate`.
-    pub fn step(&mut self, host: &mut Host, front: u32, blocked: bool, busy: bool) -> PromptAct {
-        let want = host.ask.as_ref().map(|a| (a.link, a.digits));
-        if let Some((link, pid, digits)) = self.shown {
-            if want != Some((link, digits)) || front != pid || blocked {
-                self.shown = None;
-                if want == Some((link, digits)) {
-                    // The app went or the phone locked: no pairing without the user.
-                    host.answer(link, false);
-                }
-                return PromptAct::Withdraw { pid };
-            }
-            return PromptAct::Nothing;
-        }
-        let Some(a) = host.ask.clone() else {
-            self.answered = None;
-            return PromptAct::Nothing;
-        };
-        if self.answered == Some((a.link, a.digits)) {
-            return PromptAct::Nothing;
-        }
-        if blocked || front == 0 {
-            host.answer(a.link, false);
-            return PromptAct::Nothing;
-        }
-        if busy {
-            return PromptAct::Nothing;
-        }
-        self.shown = Some((a.link, front, a.digits));
-        PromptAct::Show { pid: front, text: prompt_text(&a.name, a.method, a.digits) }
-    }
-    /// Display refused the prompt (locked, another app's up): no pairing.
-    pub fn refused(&mut self, host: &mut Host) {
-        if let Some((link, _, _)) = self.shown.take() {
-            host.answer(link, false);
-        }
-    }
-    /// Whether a pairing prompt is up over `pid`.
-    pub fn up(&self, pid: u32) -> bool {
-        self.shown.is_some_and(|s| s.1 == pid)
-    }
-    /// The user answered the prompt over `pid` (EV_ANSWER).
-    pub fn answer(&mut self, host: &mut Host, pid: u32, allow: bool) -> bool {
-        match self.shown {
-            Some((link, p, digits)) if p == pid => {
-                self.shown = None;
-                self.answered = Some((link, digits));
-                host.answer(link, allow);
-                true
-            }
-            _ => false,
-        }
-    }
 }
 
 /// /dev/violet/events codes for a HID keyboard: KEY_HID | usage of the

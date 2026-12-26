@@ -145,7 +145,7 @@ fn files_go_through_the_bridge_and_come_back_after_a_restart() {
     };
     assert_eq!(answer.take(), Some(0));
     // An fsync of a file or folder outside /data has nothing to store and
-    // answers 0 at once, as on 32-bit (data.rs), without asking the bridge.
+    // answers 0 at once, without asking the bridge.
     for p in ["/tmp/out", "/tmp", "/apps/home", "/", "/datax"] {
         assert!(matches!(fb::data::fsync(&mut rt.fs, &me, Some(p), 0, 1), fb::data::Sync::Now(0)), "{p}");
     }
@@ -240,7 +240,7 @@ fn a_read_of_the_app_extent_is_sent_and_taken_later() {
 
 #[test]
 fn the_open_runtime_holds_no_storage_capability() {
-    // On AArch64 /data is the bridge's: data is datalink.rs, which (with
+    // /data is the bridge's: data is datalink.rs, which (with
     // volume.rs and update.rs, which it serves) names neither Runtime's
     // endpoint nor Storage's window; the supervisor maps that window into
     // the bridge instead of the Open Runtime whenever the bridge runs, gives
@@ -248,7 +248,7 @@ fn the_open_runtime_holds_no_storage_capability() {
     // refuses that lane to the Open Runtime while the bridge runs
     // (runtime/process.rs `the_file_bridge_asks_for_storage_only`).
     let runtime = include_str!("../../../runtime/open/mod.rs");
-    assert!(runtime.contains("#[cfg_attr(target_arch = \"aarch64\", path = \"datalink.rs\")]\npub mod data;"));
+    assert!(runtime.contains("#[path = \"datalink.rs\"]\npub mod data;"));
     for (name, src) in [
         ("datalink.rs", include_str!("../../../runtime/open/datalink.rs")),
         ("volume.rs", include_str!("../../../runtime/open/volume.rs")),
@@ -262,11 +262,11 @@ fn the_open_runtime_holds_no_storage_capability() {
         "      if (files_run())\n        map_shared(frame, &procs[FILES].task, FILES_STORAGE_WINDOW + i * PAGE, seL4_AllRights);\n      else\n        map_shared(frame, t, 0x09130000 + i * PAGE, seL4_AllRights);"
     ));
     assert!(supervisor.contains("grant(&procs[FILES].task, FILES_SLOT_RUNTIME, procs[RUNTIME].ep, FILES_RUNTIME_BADGE, false);"));
-    assert!(supervisor.contains("if (VM_AARCH64 && found[OPEN_RT] && !found[FILES])"));
+    assert!(supervisor.contains("if (found[OPEN_RT] && !found[FILES])"));
     let broker = include_str!("../../../runtime/router.rs");
     assert!(broker.contains("if who == FILES_BRIDGE || (who == OPEN_APPS && self.inventory & (1 << FILES_COMPONENT) == 0) =>"));
     // Every path under /data is the bridge's (vfs.rs `bridged`), and the
-    // AArch64 runtime's own file layer refuses to lend one out.
+    // runtime's own file layer refuses to lend one out.
     let mut fs = fb::Files::new(&[]);
     assert!(fs.contents("/data/notes").is_none() && fs.writable("/data/notes", true, true, 0).is_none());
     assert!(fs.local_mut().replace("/tmp/t", b"t", 0) && fs.contents("/tmp/t").is_some());

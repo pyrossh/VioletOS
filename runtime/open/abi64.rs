@@ -1,7 +1,7 @@
-//! AArch64 programs' system calls at the edge of the one dispatcher
-//! (syscall.rs): each call is translated into the AArch32 call of the same
-//! meaning (../arch/enter64.rs) before the dispatcher sees it, and the
-//! structures it wrote are made into the AArch64 ones after. The registers
+//! Programs' system calls at the edge of the dispatcher (syscall.rs): each
+//! call gets the dispatcher's own number for it (../arch/enter64.rs) before
+//! the dispatcher sees it, and the structures it wrote in its own layout are
+//! made into the ones a program expects after. The registers
 //! the thread gets back are its own 64-bit ones (sys.rs `calls`).
 use super::arch::enter64::{self, After, Entry};
 use super::syscall::Outcome;
@@ -13,14 +13,14 @@ static mut AFTER: After = After::None;
 // dispatcher reads them (enter64 `wide`): its addresses and lengths of app memory.
 static mut ARGS: [u64; 6] = [0; 6];
 
-/// The arguments of the AArch64 call being dispatched, whole (syscall.rs `vargs`).
+/// The arguments of the call being dispatched, whole (syscall.rs `vargs`).
 pub fn args() -> [u64; 6] {
     unsafe { *core::ptr::addr_of!(ARGS) }
 }
 
 impl Runtime {
-    /// The 32-bit fault message the dispatcher takes for an AArch64 thread's
-    /// call, or None if it was answered here (a call with no AArch32 meaning:
+    /// The message of 32-bit words the dispatcher takes for a thread's call,
+    /// or None if it was answered here (a call the dispatcher does not have:
     /// ENOSYS; mmap's unaligned offset, lseek's offset beyond an int...).
     pub fn enter64(&mut self, i: usize, r: &sys::Received) -> Option<[u32; 16]> {
         let wide = sys::wide();
@@ -28,7 +28,7 @@ impl Runtime {
         args.copy_from_slice(&wide[..6]);
         let number = wide[sys::MR_SYSCALL];
         // The fork helper's own call (signal64::FORK_NR): the runtime's
-        // private number, as the AArch32 helper makes it (syscall.rs `fork_done`).
+        // private number (syscall.rs `fork_done`).
         let entry = if number == signal64::FORK_NR {
             Entry::Call { number: super::signal::FORK_NR, args: [0; 6], wide: [0; 6], after: After::None }
         } else {
@@ -63,8 +63,8 @@ impl Runtime {
         }
     }
 
-    /// The call has run: what it wrote in the AArch32 layout is rewritten in
-    /// the AArch64 one, in the app's own buffer (which is the AArch64
+    /// The call has run: what it wrote in the dispatcher's layout is
+    /// rewritten in the program's, in the app's own buffer (which is that
     /// structure's size, so larger than what was written). Any result that
     /// is not an error counts: wait4 answers a pid, times a tick count.
     pub fn after64(&mut self, i: usize, o: Outcome) -> Outcome {
@@ -156,22 +156,21 @@ impl Runtime {
     }
 }
 
-/// A 64-bit siginfo for `info` (the union at 16, not AArch32's 12).
+/// The siginfo for `info` (its union at 16).
 pub fn siginfo(info: &Info) -> [u8; 128] {
     signal64::siginfo(info.signo, info.code, &[info.a, info.b, info.c])
 }
 
 impl Runtime {
     /// The registers of thread `slot` as a call left them, answered as the
-    /// 32-bit `ctx` says (x0, pc), its other call registers its own 64-bit
-    /// ones (`reply`: the saved reply it waits on, or the call being served).
-    pub fn call_regs64(&self, i: usize, slot: usize, ctx: &signal::Context, reply: Option<u32>) -> Option<signal64::Regs> {
+    /// 32-bit `ctx` says (x0-x7, then the pc), its other registers its own
+    /// (`reply`: the saved reply it waits on, or None: the call being served).
+    pub fn call_regs64(&self, i: usize, slot: usize, ctx: &[u32; 9], reply: Option<u32>) -> Option<signal64::Regs> {
         let tcb = self.apps[i].as_ref()?.threads.get(slot)?.tcb;
         let mut r = regs_of(&sys::tcb_read_context(tcb).ok()?);
-        let w = sys::widened(reply, &[ctx.r[0], ctx.r[1], ctx.r[2], ctx.r[3], ctx.r[4], ctx.r[5], ctx.r[6], ctx.r[7], ctx.pc, ctx.sp, ctx.lr, ctx.cpsr]);
+        let w = sys::widened(reply, ctx);
         r.x[..8].copy_from_slice(&w[..8]);
-        // (Message word 10 is ELR_EL1 on AArch64, not x30: x30 is the context's.)
-        (r.pc, r.sp, r.pstate) = (w[8], w[9], w[11]);
+        r.pc = w[8];
         Some(r)
     }
 
@@ -242,8 +241,7 @@ impl Runtime {
         Outcome::Gone
     }
 
-    /// fork of an AArch64 thread, through the fork gate as on AArch32
-    /// (syscall.rs `fork_gate`): a signal frame with the caller's registers
+    /// fork, through the signal gate: a signal frame with the caller's registers
     /// returning from its call goes below its stack, and the thread restarts
     /// at the A64 gate with the fork helper (signal64::FORK_HELPER) as the
     /// handler. The gate stores q0-q31, FPSR and FPCR in the frame, the
@@ -252,7 +250,9 @@ impl Runtime {
     /// with fork's result as x0 in their frame. `req`: exit signal, flags,
     /// ptid, ctid. None if the frame does not fit: fork goes on without it.
     pub fn fork_gate64(&mut self, i: usize, slot: usize, req: [super::vma::Va; 4], m: &[u32; 16]) -> Option<Outcome> {
-        let ctx = self.call_context(i, slot, m, m[0], m[sys::MR_FAULT_IP].wrapping_add(4));
+        let mut ctx = [0; 9];
+        ctx[..8].copy_from_slice(&m[..8]);
+        ctx[8] = m[sys::MR_FAULT_IP].wrapping_add(4);
         let regs = self.call_regs64(i, slot, &ctx, None)?;
         let app = self.apps[i].as_ref()?;
         let t = &app.threads[slot];

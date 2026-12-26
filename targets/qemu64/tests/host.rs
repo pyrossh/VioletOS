@@ -445,7 +445,7 @@ fn hello() -> Vec<u8> {
 }
 /// One program's life the way root.rs runs it: an address space, its image, and back.
 fn run(kernel: &mut Fake, image: &[u8], args: &[&[u8]], layout: &Layout) -> Result<space::Start, &'static str> {
-    let elf = arch::Elf::parse(arch::NATIVE, image).map_err(|_| "not a program")?;
+    let elf = arch::Elf::parse(image).map_err(|_| "not a program")?;
     space::contained(kernel, |kernel| {
         let mut space = Space::new(kernel, PROGRAM);
         space::load(&mut space, &elf, args, layout)
@@ -473,10 +473,10 @@ fn a_program_that_fails_to_load_leaves_nothing_behind() {
     // Without `contained`, the first failure's aliases block the next program,
     // which is the fault this test exists to catch.
     let mut leaky = Fake::new(4096, 2048);
-    let elf = arch::Elf::parse(arch::NATIVE, &clash).unwrap();
+    let elf = arch::Elf::parse(&clash).unwrap();
     assert!(space::load(&mut Space::new(&mut leaky, PROGRAM), &elf, &[b"one"], &layout()).is_err());
     let second = hello();
-    let elf = arch::Elf::parse(arch::NATIVE, &second).unwrap();
+    let elf = arch::Elf::parse(&second).unwrap();
     assert_eq!(space::load(&mut Space::new(&mut leaky, PROGRAM), &elf, &[b"two"], &layout()), Err("cannot map the program"));
 }
 
@@ -487,7 +487,7 @@ fn programs_never_wear_down_the_kernel_for_later_ones() {
     for _ in 0..10 {
         let start = space::contained(&mut kernel, |kernel| {
             let image = hello();
-            let elf = arch::Elf::parse(arch::NATIVE, &image).unwrap();
+            let elf = arch::Elf::parse(&image).unwrap();
             let mut space = Space::new(kernel, PROGRAM);
             let start = space::load(&mut space, &elf, &[b"hello"], &layout()).unwrap();
             // brk(cur + 4096); brk(cur) in a loop: the same frame each time.
@@ -547,7 +547,7 @@ fn a_mapping_that_fails_halfway_is_undone() {
 fn code_is_made_visible_to_instruction_fetch() {
     let mut kernel = Fake::new(4096, 2048);
     let elf_image = hello();
-    let elf = arch::Elf::parse(arch::NATIVE, &elf_image).unwrap();
+    let elf = arch::Elf::parse(&elf_image).unwrap();
     let mut space = Space::new(&mut kernel, PROGRAM);
     space::load(&mut space, &elf, &[b"hello"], &layout()).unwrap();
     // The code page (and only executable pages) went through the cache maintenance call.
@@ -592,7 +592,7 @@ fn the_initial_stack_carries_at_random_and_a_complete_header_table() {
     let mut kernel = Fake::new(4096, 2048);
     let layout = Layout::from_random(&[0x5a; 32]);
     let image = hello();
-    let elf = arch::Elf::parse(arch::NATIVE, &image).unwrap();
+    let elf = arch::Elf::parse(&image).unwrap();
     let mut space = Space::new(&mut kernel, PROGRAM);
     let start = space::load(&mut space, &elf, &[b"hello", b"x"], &layout).unwrap();
     let (argc, aux) = auxv(&space, start.sp);
@@ -613,7 +613,7 @@ fn the_initial_stack_carries_at_random_and_a_complete_header_table() {
     // so a C library never reads entries that are not mapped.
     let cut = elf64(0x40_0078, &[(0x40_0000, 5, Vec::new(), 0x1000), (0x41_0000, 6, b"data".to_vec(), 0x10)], Some(64 + 56));
     let mut kernel = Fake::new(4096, 2048);
-    let elf = arch::Elf::parse(arch::NATIVE, &cut).unwrap();
+    let elf = arch::Elf::parse(&cut).unwrap();
     let mut space = Space::new(&mut kernel, PROGRAM);
     let start = space::load(&mut space, &elf, &[b"cut"], &layout).unwrap();
     let (_, aux) = auxv(&space, start.sp);

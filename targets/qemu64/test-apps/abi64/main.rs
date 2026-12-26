@@ -34,6 +34,7 @@ extern "C" {
     fn pthread_kill(t: RawPthread, sig: i32) -> i32;
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn nanosleep(want: *const [i64; 2], left: *mut [i64; 2]) -> i32;
     fn _exit(code: i32) -> !;
 }
 static HITS: AtomicU64 = AtomicU64::new(0);
@@ -220,6 +221,7 @@ fn main() {
     file_progress().expect("file progress and open readers");
     println!("abi64: short writes and open readers passed");
     spinner();
+    blocked();
     fork_while_writing();
     sync_beside();
     let refused = |mode: &str, alive: &str| {
@@ -271,6 +273,37 @@ fn spinner() {
     }
     let took = start.elapsed().as_millis();
     println!("abi64: a thread spinning in user code took its signal {} ({} ms)", t.is_finished(), took);
+}
+
+/// A thread blocked in a call takes a signal sent to it at once (syscall.rs
+/// `interrupt`), as on Linux, rather than when the call would have ended: a
+/// sleep ends with EINTR and the time left, and a read of an empty pipe runs
+/// the handler and waits on (signal(3)'s SA_RESTART) for the byte.
+fn blocked() {
+    let sleeper = std::thread::spawn(|| {
+        let (want, mut left, start) = ([3i64, 0], [0i64; 2], Instant::now());
+        let r = unsafe { nanosleep(&want, &mut left) };
+        let cut = r == -1 && std::io::Error::last_os_error().raw_os_error() == Some(4);
+        (cut && left[0] == 2, start.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    unsafe { pthread_kill(sleeper.as_pthread_t(), 10) };
+    let (cut, took) = sleeper.join().unwrap_or_default();
+    println!("abi64: a signal ended a 3 s sleep with the time left {} ({} ms)", cut && took < Duration::from_secs(1), took.as_millis());
+
+    let Ok((mut from, mut to)) = std::io::pipe() else { return println!("abi64: no pipe") };
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut b = [0u8; 1];
+        from.read(&mut b).is_ok_and(|n| n == 1 && b[0] == 7)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let before = HITS.load(Ordering::SeqCst);
+    unsafe { pthread_kill(reader.as_pthread_t(), 10) };
+    std::thread::sleep(Duration::from_millis(200));
+    let (ran, waits) = (HITS.load(Ordering::SeqCst) == before + 1, !reader.is_finished());
+    let _ = std::io::Write::write_all(&mut to, &[7]);
+    println!("abi64: a blocked read ran the handler and went on waiting {}", ran && waits && reader.join().unwrap_or(false));
 }
 
 /// fork while another thread writes two words a megabyte apart, the first

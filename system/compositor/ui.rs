@@ -20,8 +20,7 @@ pub const AMBER: u32 = 0xffeeb264;
 mod status_band;
 #[path = "prompt_type.rs"]
 // (9 Dec) Studio's prompts in Inter (the type and the apps' pictures, ~43 KB) only where the band is drawn over
-// the app: the phone, and QEMU built as the phone. The 32-bit QEMU image has one 1 MiB catalog window and
-// keeps the plain prompts (CI: "catalog exceeds boot window").
+// the app: the phone, and QEMU built as the phone. The plain QEMU image keeps the plain prompts.
 #[cfg(band_over_app)]
 mod prompt_type;
 pub use status_band::{paint_header, header_colors, HeaderColors, VoiceStyle, CORNER_ROWS};

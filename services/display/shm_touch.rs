@@ -6,7 +6,7 @@
 //! `OPEN_RT` has NO mapping of these three pages, confining lock-screen and
 //! passcode touches strictly inside Display.
 
-#[cfg(all(qemu_board, target_arch = "aarch64"))]
+#[cfg(qemu_board)]
 mod imp {
     use core::sync::atomic::{fence, Ordering};
     use crate::process::TOUCH_SLOTS;
@@ -321,7 +321,7 @@ mod imp {
     }
 }
 
-#[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+#[cfg(not(qemu_board))]
 mod imp {
     use crate::process::server;
     pub struct ShmTouch;

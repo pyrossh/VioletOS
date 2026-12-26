@@ -53,9 +53,9 @@ fn a_new_boot_starts_with_every_page_free() {
     let mut w = World::boot(image.clone());
     let fresh = w.rt.pool.available();
     let hog = w.open_app("hog");
-    let base = w.app(hog).mmap(0, 64 * crate::kernel::sys::PAGE as u32, 3, 0x22, -1).unwrap();
+    let base = w.app(hog).mmap(0, 64 * crate::kernel::sys::PAGE as u64, 3, 0x22, -1).unwrap();
     for k in 0..64 {
-        let _ = w.app(hog).touch(base + k * crate::kernel::sys::PAGE as u32, crate::open::vma::Access::Write);
+        let _ = w.app(hog).touch(base + k * crate::kernel::sys::PAGE as u64, crate::open::vma::Access::Write);
     }
     assert!(w.rt.pool.available() < fresh - 32);
     for boot in 0..3 {
@@ -63,10 +63,10 @@ fn a_new_boot_starts_with_every_page_free() {
         // Home's own pages differ a little with its layout; the hog's 64 are back.
         assert!(w2.rt.pool.available() + 4 >= fresh, "boot {boot}: {} of {fresh} pages free", w2.rt.pool.available());
         let i = w2.open_app("hog");
-        let all = (w2.rt.pool.available() / 2) as u32;
-        let base = w2.app(i).mmap(0, all * crate::kernel::sys::PAGE as u32, 3, 0x22, -1).unwrap();
+        let all = (w2.rt.pool.available() / 2) as u64;
+        let base = w2.app(i).mmap(0, all * crate::kernel::sys::PAGE as u64, 3, 0x22, -1).unwrap();
         for k in 0..all {
-            assert_eq!(w2.app(i).touch(base + k * crate::kernel::sys::PAGE as u32, crate::open::vma::Access::Write), crate::open::front::Touched::Ok, "page {k} of boot {boot}");
+            assert_eq!(w2.app(i).touch(base + k * crate::kernel::sys::PAGE as u64, crate::open::vma::Access::Write), crate::open::front::Touched::Ok, "page {k} of boot {boot}");
         }
     }
     drop(w);

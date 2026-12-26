@@ -6,13 +6,13 @@
 //!
 //!   - runtime/open/mod.rs, syscall.rs, device.rs, sockets.rs, net.rs,
 //!     trusted_ui.rs, data.rs and guard.rs reach
-//!     memory at fixed 32-bit addresses (the pool at 0x2000_0000, the
+//!     memory at fixed addresses (the pool at 0x2000_0000, the
 //!     framebuffer, the shared pages) or seL4 directly, so they are not
 //!     here. `Runtime` below is the stand-in for mod.rs's: it has the fields
 //!     the shipped `impl Runtime` blocks use (manifest.rs is one, built
 //!     unchanged against it).
-//!   - `front.rs` is the stand-in for syscall.rs's dispatch: the same Linux
-//!     system call numbers, calling the same shipped decisions in the same
+//!   - `front.rs` is the stand-in for syscall.rs's dispatch: the same system
+//!     call numbers, calling the same shipped decisions in the same
 //!     order. Its glue is copied from the shipped files, and it is the part
 //!     a host test cannot vouch for: targets/qemu/test_system.py runs the
 //!     real dispatch.
@@ -90,16 +90,16 @@ shipped! {
     // World below keeps its own stand-in `Store` for the policy's tests.
     appstore = "../../../runtime/open/appstore.rs";
     bundle = "../../../runtime/open/bundle.rs";
-    // The `update` commands (its steps into the slot are the file bridge's, as on AArch64).
+    // The `update` commands (its steps into the slot are the file bridge's).
     update = "../../../runtime/open/update.rs";
     cmsg = "../../../runtime/open/cmsg.rs";
-    // runtime/open/mod.rs includes it the same way: the AArch64 call translation.
+    // runtime/open/mod.rs includes it the same way: the call translation.
     arch = "../../../runtime/arch/mod.rs";
 }
 
 /// The files the shipped code names (runtime/open/vfs.rs): here the
-/// in-memory file system itself, /data included (the AArch32 form; the
-/// file bridge's is tested in tests/integration/filebridge).
+/// in-memory file system itself, /data included (the file bridge's is
+/// tested in tests/integration/filebridge).
 pub type Files = fs::Fs;
 
 /// What server.rs and proto.rs name beside them.
@@ -206,15 +206,15 @@ pub struct App {
     pub sig: signal::Proc<()>,
     pub thread: signal::Thread<()>,
     /// Signals delivered to handlers, in order: (signal, handler address).
-    pub delivered: Vec<(u32, u32)>,
+    pub delivered: Vec<(u32, vma::Va)>,
     /// LIFECYCLE_LOW_MEMORY events the app was sent.
     pub low_memory: u32,
     /// Scratch memory in the app for the arguments of scripted calls.
-    pub scratch: u32,
+    pub scratch: vma::Va,
     /// AT_RANDOM, the entry point and the first stack pointer, as loaded.
     pub random: [u8; 16],
-    pub entry: u32,
-    pub sp: u32,
+    pub entry: vma::Va,
+    pub sp: vma::Va,
     /// Last color this app presented into its own Surface (World::present).
     pub frame_color: Option<u32>,
 }

@@ -1,4 +1,4 @@
-// The XT2163DL loader's AArch64 entry (loader.S is the AArch32 one; the C,
+// The XT2163DL loader's AArch64 entry (the C,
 // loader.c, is shared). MediaTek LK starts the kernel of a boot image whose
 // command line says bootopt=...,64N2 in AArch64, at EL2, with the MMU off,
 // x0 the device tree, and the Image (decompressed from Image.gz) at the

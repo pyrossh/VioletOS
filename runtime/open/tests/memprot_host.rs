@@ -15,12 +15,15 @@ mod vma;
 mod entropy;
 #[path = "../../../system/procmgr/procmgr.rs"]
 mod procmgr;
-// The signal gate's words, which procmgr writes into the trampoline page.
-#[path = "../signal.rs"]
-mod signal;
-// Where AT_SYSINFO_EHDR points in an AArch64 app (procmgr.rs `vdso_ehdr`).
+// The signal gate's words, which the process manager writes into the trampoline page (server.rs `gate64`).
+#[path = "../../arch/signal64.rs"]
+mod signal64;
+// Where AT_SYSINFO_EHDR points in an app (procmgr.rs `vdso_ehdr`).
 #[path = "../../arch/vdso64.rs"]
 mod vdso64;
+// The programs these tests load.
+mod elf64;
+use elf64::{elf, with_loader, EHDR, PHDR};
 
 mod syscall {
     pub const ENOMEM: i32 = -12;
@@ -170,30 +173,6 @@ const RX: u32 = PROT_READ | PROT_EXEC;
 const RWX: u32 = 7;
 const EACCES: i32 = syscall::EACCES;
 
-/// A 32-bit ARM ELF with the given PT_LOAD segments: (vaddr, file bytes, memsz, PF_* flags).
-fn elf(kind: u16, entry: u32, segments: &[(u32, Vec<u8>, u32, u32)]) -> Vec<u8> {
-    let phnum = segments.len();
-    let mut image = vec![0u8; 52 + 32 * phnum];
-    image[..4].copy_from_slice(b"\x7fELF");
-    image[4] = 1;
-    image[5] = 1;
-    image[16..18].copy_from_slice(&kind.to_le_bytes());
-    image[18..20].copy_from_slice(&40u16.to_le_bytes());
-    image[24..28].copy_from_slice(&entry.to_le_bytes());
-    image[28..32].copy_from_slice(&52u32.to_le_bytes());
-    image[42..44].copy_from_slice(&32u16.to_le_bytes());
-    image[44..46].copy_from_slice(&(phnum as u16).to_le_bytes());
-    for (i, (vaddr, bytes, memsz, flags)) in segments.iter().enumerate() {
-        let offset = image.len() as u32;
-        image.extend_from_slice(bytes);
-        let h = 52 + 32 * i;
-        for (k, w) in [1, offset, *vaddr, *vaddr, bytes.len() as u32, *memsz, *flags, 0x10000].iter().enumerate() {
-            image[h + 4 * k..h + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
-        }
-    }
-    image
-}
-
 /// Like the shipped apps: constants, code, data + bss, each in its own 64 KiB pages.
 fn program(kind: u16) -> Vec<u8> {
     elf(
@@ -228,8 +207,25 @@ const SHELLCODE: u8 = 0xcc;
 const STUBS: u64 = vma::STUBS_BASE;
 
 impl World {
+    /// The runtime's words in the trampoline page, written as server.rs
+    /// `gate64` writes them. False (nothing written) without its region.
+    fn gate(&mut self) -> bool {
+        let stubs = self.space.layout.stubs;
+        let Some(at) = self.space.resolve(&mut self.k, &mut self.pool, stubs + signal64::GATE_OFFSET) else { return false };
+        for (n, word) in signal64::GATE.iter().enumerate() {
+            unsafe { ((at + 4 * n) as *mut u32).write_volatile(*word) };
+        }
+        self.space.sync_code(stubs, stubs + 0x10000);
+        true
+    }
+    /// The gate's words as the app reads them.
+    fn gate_words(&mut self) -> Vec<u32> {
+        let at = self.space.layout.stubs + signal64::GATE_OFFSET;
+        let bytes = self.read(at, 4 * signal64::GATE.len()).expect("the gate is readable");
+        bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+    }
     /// No page the hardware would run holds a byte the app chose: every
-    /// executable page is the program's code as loaded, or trampolines.
+    /// executable page is the program's code as loaded, or the trampoline page.
     fn no_app_bytes_in_executable_pages(&self) {
         sys::HW.with(|h| {
             let h = h.borrow();
@@ -283,13 +279,15 @@ fn hardware_mapping_is_never_writable_and_executable() {
 
 #[test]
 fn fault_status_decodes_to_the_access() {
-    // Translation fault on a read, permission fault on a write (WnR, bit 11),
-    // and a prefetch abort whatever its status says.
-    assert_eq!(vma::access(0, 0x007), Access::Read);
-    assert_eq!(vma::access(0, 0x80f), Access::Write);
-    assert_eq!(vma::access(0, 0x807), Access::Write);
-    assert_eq!(vma::access(1, 0x00f), Access::Exec);
-    assert_eq!(vma::access(1, 0x80f), Access::Exec);
+    // ESR_EL1 of a translation fault on a read, a permission fault and a
+    // translation fault on a write (WnR, bit 6), and an instruction abort
+    // whatever its status says. No other bit makes a write.
+    assert_eq!(vma::access(0, 0x9200_0007), Access::Read);
+    assert_eq!(vma::access(0, 0x9200_004f), Access::Write);
+    assert_eq!(vma::access(0, 0x9200_0047), Access::Write);
+    assert_eq!(vma::access(1, 0x8200_000f), Access::Exec);
+    assert_eq!(vma::access(1, 0x8200_004f), Access::Exec);
+    assert_eq!(vma::access(0, !(1 << 6)), Access::Read);
     assert!(Access::Read.allowed(PROT_WRITE) && !Access::Read.allowed(0));
     assert!(Access::Write.allowed(RW) && !Access::Write.allowed(RX));
     assert!(Access::Exec.allowed(RX) && !Access::Exec.allowed(RW));
@@ -318,7 +316,7 @@ fn region_queries() {
     assert!(!vma::permits(&v, 0xfff, 2, vma::ANY), "starts before any region");
     assert!(vma::permits(&v, 0x5000, 0x3000, PROT_WRITE) && !vma::permits(&v, 0x4fff, 2, PROT_WRITE));
     assert!(vma::permits(&v, 0xdead_0000, 0, PROT_WRITE), "nothing to copy");
-    assert!(!vma::permits(&v, 0xffff_f000, 0x2000, vma::ANY), "wraps");
+    assert!(!vma::permits(&v, u64::MAX - 0xfff, 0x2000, vma::ANY), "wraps");
     // Carving the middle of a region leaves both sides.
     vma::insert(&mut v, 0x6000, 0x7000, R);
     assert_eq!(v.len(), 5);
@@ -443,71 +441,43 @@ fn random_bytes(seed: &mut u64) -> [u8; 24] {
 }
 
 #[test]
-fn random_layouts_stay_apart_and_vary() {
-    let mut seed = 0x9e3779b97f4a7c15u64;
-    let (mut pies, mut mmaps, mut stacks, mut stubs) = (
-        std::collections::BTreeSet::new(),
-        std::collections::BTreeSet::new(),
-        std::collections::BTreeSet::new(),
-        std::collections::BTreeSet::new(),
-    );
+fn random_layouts_are_sparse_wide_and_apart() {
+    use vma::*;
+    let mut seed = 0x2545f4914f6cdd1du64;
+    let set = std::collections::BTreeSet::new;
+    let (mut pies, mut mmaps, mut stacks, mut stubs) = (set(), set(), set(), set());
+    let (mut min_mmap, mut max_pie, mut max_stack) = (u64::MAX, 0, 0);
     for _ in 0..100_000 {
         let l = Layout::random(&random_bytes(&mut seed));
         for a in [l.pie_base, l.brk_gap, l.mmap_top, l.stack_top, l.stubs] {
-            assert_eq!(a & 0xffff, 0);
-        }
-        assert_eq!(l.stack_pad & 15, 0);
-        assert!(l.stack_pad < 4096);
-        // A 512 MiB program still ends below the mmap area.
-        assert!(l.pie_base >= 0x40_0000 && l.pie_base + (512 << 20) <= vma::MMAP_BASE);
-        assert!(l.mmap_top > vma::MMAP_BASE + (1 << 30) && l.mmap_top <= vma::MMAP_TOP);
-        let stack_bottom = l.stack_top - vma::STACK_SIZE;
-        assert!(stack_bottom >= vma::MMAP_TOP && l.stack_top <= vma::STACK_TOP);
-        assert!(l.stubs >= vma::STACK_TOP + 0x10000 && l.stubs + 0x10000 <= vma::USER_TOP);
-        pies.insert(l.pie_base);
-        mmaps.insert(l.mmap_top);
-        stacks.insert(l.stack_top);
-        stubs.insert(l.stubs);
-    }
-    assert_eq!((pies.len(), mmaps.len(), stacks.len(), stubs.len()), (4096, 4096, 2048, 224));
-    // All zero or too few bytes fall back to the fixed layout, never out of bounds.
-    assert_eq!(Layout::random(&[0; 24]), Layout::fixed());
-    assert_eq!(Layout::random(&[]), Layout::fixed());
-}
-
-#[test]
-fn aarch64_layouts_are_sparse_wide_and_random() {
-    use vma::*;
-    let mut seed = 0x2545f4914f6cdd1du64;
-    let (mut pies, mut mmaps, mut stacks) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-    let (mut min_mmap, mut max_pie, mut max_stack) = (u64::MAX, 0, 0);
-    for _ in 0..100_000 {
-        let l = Layout64::random(&random_bytes(&mut seed));
-        for a in [l.pie_base, l.brk_gap, l.mmap_top, l.stack_top, l.stubs] {
-            assert_eq!(a & 0xffff, 0, "64 KiB windows, as AArch32");
+            assert_eq!(a & 0xffff, 0, "64 KiB windows");
         }
         assert!(l.stack_pad % 16 == 0 && l.stack_pad < 4096);
         // Nothing in the low 4 GiB: an address cut to 32 bits faults.
         assert!(l.pie_base >= 1 << 32);
         // A 4 GiB program and its 256 MiB heap gap still end below mmap.
-        assert!(l.pie_base + (4 << 30) + l.brk_gap <= MMAP_BASE64);
+        assert!(l.pie_base + (4 << 30) + l.brk_gap <= MMAP_BASE);
         // Room for TiB-scale PROT_NONE reservations below every mmap top.
-        assert!(l.mmap_top - MMAP_BASE64 >= 40 << 40);
-        assert!(l.stack_top - (8 << 20) >= MMAP_TOP64 && l.stack_top <= STACK_TOP64);
-        assert!(l.stubs >= STACK_TOP64 + 0x10000 && l.stubs + 0x10000 <= USER_TOP64);
+        assert!(l.mmap_top - MMAP_BASE >= 40 << 40);
+        assert!(l.stack_top - STACK_SIZE >= MMAP_TOP && l.stack_top <= STACK_TOP);
+        assert!(l.stubs >= STACK_TOP + 0x10000 && l.stubs + 0x10000 <= USER_TOP);
+        assert_eq!((l.mmap_base, l.user_top), (MMAP_BASE, USER_TOP));
         min_mmap = min_mmap.min(l.mmap_top);
         max_pie = max_pie.max(l.pie_base);
         max_stack = max_stack.max(l.stack_top);
         pies.insert(l.pie_base);
         mmaps.insert(l.mmap_top);
         stacks.insert(l.stack_top);
+        stubs.insert(l.stubs);
     }
-    // Far more distinct placements than AArch32's 4096: about every draw differs.
+    // About every draw differs, and the trampoline page takes every place it has.
     assert!(pies.len() > 99_000 && mmaps.len() > 99_000 && stacks.len() > 98_000, "{} {} {}", pies.len(), mmaps.len(), stacks.len());
-    assert!(max_pie > PIE_BASE64 + (1 << 39) && min_mmap < MMAP_TOP64 - (1 << 43) && max_stack < STACK_TOP64);
-    assert_eq!(USER_TOP64, 0x8000_0000_0000, "runtime/arch AARCH64.user_top");
-    assert_eq!(Layout64::random(&[0; 24]), Layout64::fixed());
-    assert_eq!(Layout64::random(&[]), Layout64::fixed());
+    assert_eq!(stubs.len() as u64, STUBS_PAGES);
+    assert!(max_pie > PIE_BASE + (1 << 39) && min_mmap < MMAP_TOP - (1 << 43) && max_stack < STACK_TOP);
+    assert_eq!(USER_TOP, 0x8000_0000_0000, "runtime/arch AARCH64.user_top");
+    // All zero or too few bytes fall back to the fixed layout, never out of bounds.
+    assert_eq!(Layout::random(&[0; 24]), Layout::fixed());
+    assert_eq!(Layout::random(&[]), Layout::fixed());
 }
 
 // ---- procmgr.rs: the loader ----
@@ -537,21 +507,8 @@ fn loader_maps_segments_with_their_own_rights() {
         assert!(h.unifies.contains(&code));
     });
     // argc, argv[0], AT_RANDOM on the stack.
-    let sp = loaded.sp;
-    assert_eq!(w.read(sp, 4).unwrap(), 1u32.to_le_bytes());
-    let mut at = sp + 4 * 4; // argc, argv[0], NULL, envp NULL
-    let mut random = 0;
-    loop {
-        let pair = w.read(at, 8).unwrap();
-        let (key, value) = (u32::from_le_bytes(pair[..4].try_into().unwrap()), u64::from(u32::from_le_bytes(pair[4..].try_into().unwrap())));
-        if key == 0 {
-            break;
-        }
-        if key == 25 {
-            random = value;
-        }
-        at += 8;
-    }
+    assert_eq!(w.read(loaded.sp, 8).unwrap(), 1u64.to_le_bytes());
+    let random = aux(&mut w, loaded.sp).iter().find(|(k, _)| *k == 25).map(|(_, v)| *v).expect("AT_RANDOM");
     assert_eq!(w.read(random, 16).unwrap(), [7; 16]);
     w.check();
 }
@@ -622,32 +579,40 @@ fn loader_refuses_programs_that_break_wx() {
 #[test]
 fn loader_survives_hostile_headers() {
     let try_load = |image: &[u8]| {
+        sys::HW.with(|h| *h.borrow_mut() = Default::default());
         let mut w = world();
         load(&mut w.space, &mut w.k, &mut w.pool, image, None, &[], &[], [0; 16], Layout::fixed()).map(|_| ()).err()
     };
     let good = elf(2, 0x10000, &[(0x10000, vec![0; 64], 64, 5)]);
     assert_eq!(try_load(&good), None);
-    let patch = |at: usize, v: u32| {
+    let patch = |at: usize, v: u64| {
         let mut image = good.clone();
-        image[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        image[at..at + 8].copy_from_slice(&v.to_le_bytes());
         image
     };
-    // p_offset + p_filesz wraps a 32-bit sum (it used to pass the check and panic).
-    assert_eq!(try_load(&patch(52 + 4, 0xffff_fff0)), Some("bad segment"));
-    assert_eq!(try_load(&patch(52 + 16, 0xffff_ffff)), Some("bad segment"));
-    assert_eq!(try_load(&patch(52 + 20, 8)), Some("bad segment"), "file size above memory size");
-    assert_eq!(try_load(&patch(52 + 8, 0xffff_0000)), Some("segment too high"));
-    assert_eq!(try_load(&patch(52 + 20, 0xffff_0000)), Some("segment too high"));
-    assert_eq!(try_load(&patch(28, 0xffff_fff0)), Some("bad program headers"));
+    let (offset, vaddr, filesz, memsz) = (EHDR + 8, EHDR + 16, EHDR + 32, EHDR + 40);
+    // p_offset + p_filesz wraps the sum.
+    assert_eq!(try_load(&patch(offset, u64::MAX - 0xf)), Some("bad segment"));
+    assert_eq!(try_load(&patch(filesz, u64::MAX)), Some("bad segment"));
+    assert_eq!(try_load(&patch(memsz, 8)), Some("bad segment"), "file size above memory size");
+    assert_eq!(try_load(&patch(vaddr, u64::MAX - 0xf)), Some("segment too high"), "the end wraps");
+    assert_eq!(try_load(&patch(vaddr, vma::USER_TOP)), Some("segment too high"));
+    assert_eq!(try_load(&patch(vaddr, vma::MMAP_BASE)), Some("segment too high"), "past the program area");
+    assert_eq!(try_load(&patch(memsz, u64::MAX - 0xffff)), Some("segment too high"));
+    assert_eq!(try_load(&patch(32, u64::MAX - 0xf)), Some("bad program headers"), "e_phoff");
     let mut many = good.clone();
-    many[44..46].copy_from_slice(&0xffffu16.to_le_bytes());
+    many[56..58].copy_from_slice(&0xffffu16.to_le_bytes());
     assert_eq!(try_load(&many), Some("bad program headers"));
-    let mut pie_high = good.clone();
-    pie_high[16] = 3;
-    pie_high[52 + 8..52 + 12].copy_from_slice(&0xfff0_0000u32.to_le_bytes());
-    // (Addresses are 64-bit sums now: past the program area, not a wrapped one.)
-    assert_eq!(try_load(&pie_high), Some("segment too high"));
-    assert_eq!(try_load(&good[..40]), Some("not a 32-bit little-endian ELF file"));
+    // A position-independent one: its addresses are checked where it is placed.
+    let pie = |va: u64| {
+        let mut image = patch(vaddr, va);
+        image[16] = 3;
+        image
+    };
+    assert_eq!(try_load(&pie(0x10000)), None);
+    assert_eq!(try_load(&pie(vma::MMAP_BASE - vma::PIE_BASE)), Some("segment too high"));
+    assert_eq!(try_load(&pie(u64::MAX - 0xffff)), Some("bad segment address"), "base + address wraps");
+    assert_eq!(try_load(&good[..40]), Some("not a 64-bit little-endian ELF file"));
 }
 
 // ---- procmgr.rs: faults ----
@@ -860,7 +825,7 @@ fn random_operations_keep_every_invariant() {
         seed ^= seed << 17;
         (seed >> 20) % n
     };
-    let (mut refused, mut executable_faults, mut file_maps, mut threads) = (0, 0, 0, 0);
+    let (mut refused, mut executable_faults, mut file_maps, mut gates) = (0, 0, 0, 0);
     // Code that loses execute never gets it back, so start over now and then.
     for round in 0..200 {
     sys::HW.with(|h| *h.borrow_mut() = Default::default());
@@ -892,11 +857,9 @@ fn random_operations_keep_every_invariant() {
                 }
             }
             7 => {
-                // clone: the trampoline is written, in the runtime's page only.
-                let slot = threads % 8192;
-                let stub = w.space.stub(&mut w.k, &mut w.pool, slot, 0x20d91).expect("the trampoline page is the runtime's");
-                assert_eq!(stub, w.space.layout.stubs + 8 * slot as u64);
-                threads += 1;
+                // The signal gate is written, in the runtime's page only.
+                assert!(w.gate(), "the trampoline page is the runtime's");
+                gates += 1;
             }
             1 | 2 => {
                 if w.space.protect(start, end, prot) == Err(EACCES) {
@@ -941,7 +904,7 @@ fn random_operations_keep_every_invariant() {
     }
     assert!(refused > 500, "the policy was exercised ({refused} refusals)");
     assert!(executable_faults > 5, "code was run ({executable_faults} fetch faults served)");
-    assert!(file_maps > 200 && threads > 1000, "file mappings ({file_maps}) and threads ({threads}) were exercised");
+    assert!(file_maps > 200 && gates > 1000, "file mappings ({file_maps}) and the gate ({gates}) were exercised");
 }
 
 /// The bypass the first version of the policy allowed: a read-only file
@@ -951,7 +914,7 @@ fn random_operations_keep_every_invariant() {
 fn nothing_an_app_maps_lands_in_an_executable_page() {
     let (mut w, _) = started(2, Layout::fixed());
     w.space.add(STUBS, STUBS + 0x10000, RX);
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, 0, 0x20d91), Some(STUBS));
+    assert!(w.gate());
     // The code is 0x20000..0x2a000; its page runs to 0x30000. Every way in:
     // beside the code, over part of it, over the trampoline page, any protection.
     let attempts = [
@@ -983,20 +946,20 @@ fn nothing_an_app_maps_lands_in_an_executable_page() {
     w.no_app_bytes_in_executable_pages();
 }
 
-/// The trampoline page stays the runtime's: an app that unmaps or replaces
-/// it would get its pool page freed and handed to another app while the
-/// runtime kept writing thread trampolines into it.
+/// The trampoline page stays the runtime's: an app that could unmap or
+/// replace it would choose what its signal gate, fork helper and vDSO run,
+/// and the runtime's writes would go to a page the app no longer holds.
 #[test]
 fn the_trampoline_page_cannot_be_freed_or_replaced() {
     let mut seed = 7;
     let layout = Layout::random(&random_bytes(&mut seed));
     let stubs = layout.stubs;
     let (mut w, _) = started(2, layout);
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, 0, 0x20d91), None, "no region yet: nothing is written");
+    assert!(!w.gate(), "no region yet: nothing is written");
     w.space.add(stubs, stubs + 0x10000, RX);
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, 0, 0x20d91), Some(stubs));
+    assert!(w.gate());
     assert_eq!(sys::at(stubs), Some((false, true)));
-    assert_eq!(w.read(stubs, 8).unwrap(), [0x04, 0xf0, 0x1f, 0xe5, 0x91, 0x0d, 0x02, 0x00]);
+    assert_eq!(w.gate_words(), signal64::GATE);
     let (free, used) = (w.pool.available(), w.space.usage().0);
     assert!(used > 4);
     // munmap of every candidate page (the system call refuses; `remove`
@@ -1015,22 +978,12 @@ fn the_trampoline_page_cannot_be_freed_or_replaced() {
         assert_eq!(w.space.protect(stubs, stubs + 0x10000, prot), Err(EACCES));
         assert_eq!(w.space.protect(stubs + 0x1000, stubs + 0x2000, prot), Err(EACCES));
     }
-    // System calls cannot write it either, and the next thread still works.
+    // System calls cannot write it either, and the runtime's words are as it wrote them.
+    let gate = stubs + signal64::GATE_OFFSET;
     assert!(!w.write(stubs, b"x") && !w.space.writable(stubs, 1));
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, 1, 0x30001), Some(stubs + 8));
-    assert_eq!(w.read(stubs + 8, 8).unwrap(), [0x04, 0xf0, 0x1f, 0xe5, 0x01, 0x00, 0x03, 0x00]);
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, 8192, 0), None, "past the end of the page");
-    // Were the region ever not the runtime's (the unchecked `add` is the only
-    // way), no trampoline is written: the page another app may hold stays untouched.
-    let mut other = world();
-    other.space.layout = layout;
-    for region in [(stubs, stubs + 0x10000, R), (stubs, stubs + 0x10000, RW), (stubs, stubs + 0x8000, RX), (stubs - 0x10000, stubs + 0x10000, RX)] {
-        other.space.vmas.clear();
-        other.space.vmas.push(Vma { start: region.0, end: region.1, prot: region.2 });
-        let before = other.pool.available();
-        assert_eq!(other.space.stub(&mut other.k, &mut other.pool, 3, 0xdead_beef), None, "{region:x?}");
-        assert_eq!(other.pool.available(), before, "no page was even taken");
-    }
+    assert!(!w.write(gate, &[SHELLCODE; 4]) && !w.space.poke(&mut w.k, &mut w.pool, gate, &[SHELLCODE; 4]));
+    assert_eq!(w.gate_words(), signal64::GATE);
+    w.no_app_bytes_in_executable_pages();
     w.check();
 }
 
@@ -1042,7 +995,7 @@ fn writable_checks_the_whole_range() {
     w.space.add(0x6000_1000, 0x6000_2000, R);
     assert!(w.space.writable(0x6000_0000, 4096) && w.space.writable(0x6000_0ff0, 16) && w.space.writable(0x1234, 0));
     assert!(!w.space.writable(0x6000_0000, 8192) && !w.space.writable(0x6000_0ff0, 17));
-    assert!(!w.space.writable(0x6000_1000, 1) && !w.space.writable(0x5fff_ffff, 2) && !w.space.writable(0xffff_fff0, 32));
+    assert!(!w.space.writable(0x6000_1000, 1) && !w.space.writable(0x5fff_ffff, 2) && !w.space.writable(u64::MAX - 0xf, 32));
 }
 
 // ---- entropy.rs ----
@@ -1273,61 +1226,32 @@ fn seed_needs_enough_credited_jitter() {
 
 // ---- the Linux ABI cluster: PT_INTERP, fork, the signal gate (procmgr.rs) ----
 
-/// `elf` with PT_PHDR and a PT_INTERP naming `interp` placed after the headers.
-fn dynamic_elf(kind: u16, entry: u32, segments: &[(u32, Vec<u8>, u32, u32)], interp: &str) -> Vec<u8> {
-    let mut image = elf(kind, entry, segments);
-    // Two more program headers go after the existing ones: move the segment data along.
-    let phnum = segments.len();
-    let extra = 64;
-    let mut out = image[..52 + 32 * phnum].to_vec();
-    out.extend(vec![0u8; extra]);
-    out.extend_from_slice(&image[52 + 32 * phnum..]);
-    for i in 0..phnum {
-        let at = 52 + 32 * i + 4;
-        let off = u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) + extra as u32;
-        out[at..at + 4].copy_from_slice(&off.to_le_bytes());
-    }
-    let path_at = out.len() as u32;
-    out.extend_from_slice(interp.as_bytes());
-    out.push(0);
-    let n = interp.len() as u32 + 1;
-    let headers = [[6, 52, 52, 52, 32 * (phnum as u32 + 2), 32 * (phnum as u32 + 2), 4, 4], [3, path_at, 0, 0, n, n, 4, 1]];
-    for (k, h) in headers.iter().enumerate() {
-        let at = 52 + 32 * (phnum + k);
-        for (j, w) in h.iter().enumerate() {
-            out[at + 4 * j..at + 4 * j + 4].copy_from_slice(&w.to_le_bytes());
-        }
-    }
-    out[44..46].copy_from_slice(&((phnum + 2) as u16).to_le_bytes());
-    image.clear();
-    out
-}
 fn musl_like_loader(code_with_data: bool) -> Vec<u8> {
     let code_at = if code_with_data { 0x1000 } else { 0x10000 };
     elf(3, code_at + 0x100, &[(0, vec![0x41; 0x200], 0x200, 4), (code_at, vec![0x42; 0x400], 0x400, 5), (0x20000, vec![0x43; 0x40], 0x2000, 6)])
 }
-fn aux(w: &mut World, sp: u64) -> Vec<(u32, u64)> {
-    let argc = w.read(sp, 4).map(|b| u64::from(u32::from_le_bytes(b[..4].try_into().unwrap()))).unwrap();
-    let mut at = sp + 4 + 4 * (argc + 1);
-    while w.read(at, 4).unwrap() != [0, 0, 0, 0] {
-        at += 4;
+/// The auxiliary vector of the initial stack at `sp`: past argc, argv and envp.
+fn aux(w: &mut World, sp: u64) -> Vec<(u64, u64)> {
+    let word = |w: &mut World, at: u64| u64::from_le_bytes(w.read(at, 8).unwrap().try_into().unwrap());
+    let mut at = sp + 8 + 8 * (word(w, sp) + 1);
+    while word(w, at) != 0 {
+        at += 8;
     }
-    at += 4;
+    at += 8;
     let mut out = Vec::new();
     loop {
-        let b = w.read(at, 8).unwrap();
-        let (k, v) = (u32::from_le_bytes(b[..4].try_into().unwrap()), u64::from(u32::from_le_bytes(b[4..].try_into().unwrap())));
+        let (k, v) = (word(w, at), word(w, at + 8));
         if k == 0 {
             return out;
         }
         out.push((k, v));
-        at += 8;
+        at += 16;
     }
 }
 
 #[test]
 fn a_dynamic_program_starts_in_musls_loader() {
-    let main = dynamic_elf(3, 0x10010, &[(0, vec![0x11; 0x100], 0x100, 4), (0x10000, vec![0x22; 0x100], 0x100, 5), (0x20000, vec![0x33; 0x10], 0x1000, 6)], "/lib/ld-musl-armhf.so.1");
+    let main = with_loader(3, 0x10010, &[(0, vec![0x11; 0x100], 0x100, 4), (0x10000, vec![0x22; 0x100], 0x100, 5), (0x20000, vec![0x33; 0x10], 0x1000, 6)], Some("/lib/ld-musl-aarch64.so.1"));
     let ld = musl_like_loader(false);
     let layout = Layout::random(&[0x5a; 24]);
     let mut w = world();
@@ -1339,7 +1263,7 @@ fn a_dynamic_program_starts_in_musls_loader() {
     assert!(ld_base >= vma::MMAP_BASE && ld_base < layout.mmap_top && ld_base & 0xffff == 0, "AT_BASE {ld_base:#x} in the mmap area");
     assert_eq!(loaded.entry, ld_base + 0x10100, "the thread starts in the loader");
     assert_eq!(get(9), layout.pie_base + 0x10010, "AT_ENTRY is the program's");
-    assert_eq!(get(3), layout.pie_base + 52, "AT_PHDR is the program's");
+    assert_eq!((get(3), get(4), get(5)), (layout.pie_base + EHDR as u64, PHDR as u64, 5), "AT_PHDR is the program's");
     // Both images' code is read-execute, their data read-write, nothing both.
     assert_eq!(sys::at(ld_base + 0x10000), Some((false, true)));
     assert_eq!(sys::at(ld_base + 0x20000), Some((true, false)));
@@ -1358,18 +1282,20 @@ fn a_static_program_keeps_at_base_zero() {
 
 #[test]
 fn a_dynamic_program_needs_a_proper_loader() {
-    let main = dynamic_elf(3, 0x10010, &[(0, vec![0x11; 0x100], 0x100, 4), (0x10000, vec![0x22; 0x100], 0x100, 5)], "/lib/ld-musl-armhf.so.1");
+    let main = with_loader(3, 0x10010, &[(0, vec![0x11; 0x100], 0x100, 4), (0x10000, vec![0x22; 0x100], 0x100, 5)], Some("/lib/ld-musl-aarch64.so.1"));
     let try_load = |ld: Option<&[u8]>| {
         let mut w = world();
         load(&mut w.space, &mut w.k, &mut w.pool, &main, ld, &[], &[], [0; 16], Layout::fixed()).map(|_| ()).err()
     };
     assert!(try_load(None).unwrap().contains("dynamic loader"));
     assert_eq!(try_load(Some(&musl_like_loader(true))), Some("code shares a 64 KiB page with data"), "the loader obeys W^X too");
-    assert_eq!(try_load(Some(&program(2))), Some("/lib/ld-musl-armhf.so.1 is not a dynamic loader"), "not position-independent");
-    assert_eq!(try_load(Some(&main)), Some("/lib/ld-musl-armhf.so.1 is not a dynamic loader"), "a loader with an interpreter");
-    let other = dynamic_elf(3, 0x10010, &[(0x10000, vec![0x22; 0x100], 0x100, 5)], "/lib/ld-linux-armhf.so.3");
-    let mut w = world();
-    assert!(load(&mut w.space, &mut w.k, &mut w.pool, &other, Some(&musl_like_loader(false)), &[], &[], [0; 16], Layout::fixed()).is_err());
+    assert_eq!(try_load(Some(&program(2))), Some("/lib/ld-musl-aarch64.so.1 is not a dynamic loader"), "not position-independent");
+    assert_eq!(try_load(Some(&main)), Some("/lib/ld-musl-aarch64.so.1 is not a dynamic loader"), "a loader with an interpreter");
+    for other in ["/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-armhf.so.1"] {
+        let main = with_loader(3, 0x10010, &[(0x10000, vec![0x22; 0x100], 0x100, 5)], Some(other));
+        let mut w = world();
+        assert!(load(&mut w.space, &mut w.k, &mut w.pool, &main, Some(&musl_like_loader(false)), &[], &[], [0; 16], Layout::fixed()).is_err(), "{other}");
+    }
 }
 
 #[test]
@@ -1410,25 +1336,6 @@ fn fork_without_pool_room_fails_cleanly() {
     let mut c2 = Space::new(&mut w2.k, 3).unwrap();
     assert!(w2.space.fork_into(&mut c2, &mut w2.k, &mut w2.pool).is_err());
     c2.destroy(&mut w2.k, &mut w2.pool);
-}
-
-#[test]
-fn the_trampoline_page_holds_the_signal_gate() {
-    let (mut w, _) = started(2, Layout::fixed());
-    w.space.add(STUBS, STUBS + 0x10000, RX);
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, 3, 0x20d91), Some(STUBS + 24));
-    assert_eq!(w.space.gate(), STUBS + u64::from(signal::GATE_OFFSET));
-    let words: Vec<u32> = (0..signal::GATE.len() as u64)
-        .map(|k| {
-            let mut b = [0u8; 4];
-            w.space.read(&mut w.k, &mut w.pool, STUBS + u64::from(signal::GATE_OFFSET) + 4 * k, &mut b);
-            u32::from_le_bytes(b)
-        })
-        .collect();
-    assert_eq!(words, signal::GATE.to_vec());
-    // No trampoline reaches the gate.
-    assert_eq!(w.space.stub(&mut w.k, &mut w.pool, (signal::GATE_OFFSET / 8) as usize, 0x20d91), None);
-    w.no_app_bytes_in_executable_pages();
 }
 
 // ---- the frame ledger (system/procmgr/frames.rs): one address space per pool page ----
@@ -1488,7 +1395,7 @@ fn only_the_apps_pages_and_app_addresses_can_be_mapped() {
     w.space.map(&mut w.k, &w.pool, SHARED + sys::PAGE as u64, 63, false).unwrap();
     // Nothing is mapped at or above the top of app memory, whatever the regions say.
     assert_eq!(w.space.map(&mut w.k, &w.pool, vma::USER_TOP, 9, false), Err(EACCES));
-    assert_eq!(w.space.map(&mut w.k, &w.pool, 0xffff_0000, 9, false), Err(EACCES));
+    assert_eq!(w.space.map(&mut w.k, &w.pool, u64::MAX - 0xffff, 9, false), Err(EACCES));
     assert_eq!(procmgr::ledger().owner(9), 0, "a refused mapping holds nothing");
     // A mapping that fails after the ledger agreed gives the page up again.
     assert_eq!(w.space.map(&mut w.k, &w.pool, SHARED, 10, false), Err(syscall::EEXIST));
@@ -1593,27 +1500,11 @@ fn the_ledger_follows_fork_and_exit() {
 /// headers and constants at 0 (in the first segment's file range, so the
 /// start code finds its program headers), code at 0x10000, data and bss at 0x20000.
 fn static_pie() -> Vec<u8> {
-    let segments: [(u32, u32, u32, u32, u32); 3] = [(0, 0, 0x200, 0x200, 4), (0x200, 0x10000, 0x400, 0x400, 5), (0x600, 0x20000, 0x100, 0x3000, 6)];
-    let mut image = vec![0x11u8; 0x200];
-    image.extend(vec![0x22u8; 0x400]);
-    image.extend(vec![0x33u8; 0x100]);
-    image[..52].fill(0);
-    image[..4].copy_from_slice(b"\x7fELF");
-    image[4] = 1;
-    image[5] = 1;
-    image[16..18].copy_from_slice(&3u16.to_le_bytes());
-    image[18..20].copy_from_slice(&40u16.to_le_bytes());
-    image[24..28].copy_from_slice(&0x10010u32.to_le_bytes());
-    image[28..32].copy_from_slice(&52u32.to_le_bytes());
-    image[42..44].copy_from_slice(&32u16.to_le_bytes());
-    image[44..46].copy_from_slice(&3u16.to_le_bytes());
-    for (i, (offset, vaddr, filesz, memsz, flags)) in segments.iter().enumerate() {
-        for (k, w) in [1, *offset, *vaddr, *vaddr, *filesz, *memsz, *flags, 0x10000].iter().enumerate() {
-            let at = 52 + 32 * i + 4 * k;
-            image[at..at + 4].copy_from_slice(&w.to_le_bytes());
-        }
-    }
-    image
+    let segments = [(1, 4, 0, 0, 0x200, 0x200), (1, 5, 0x200, 0x10000, 0x400, 0x400), (1, 6, 0x600, 0x20000, 0x100, 0x3000)];
+    let mut tail = vec![0x11u8; 0x200 - EHDR - 3 * PHDR];
+    tail.extend(vec![0x22u8; 0x400]);
+    tail.extend(vec![0x33u8; 0x100]);
+    elf64::file(3, 0x10010, &segments, &tail)
 }
 
 #[test]
@@ -1633,10 +1524,11 @@ fn a_static_pie_can_relocate_itself_wherever_it_lands() {
         let a = aux(&mut w, loaded.sp);
         let get = |key| a.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap();
         assert_eq!(get(7), 0, "AT_BASE");
-        assert_eq!((get(3), get(4), get(5)), (base + 52, 32, 3), "AT_PHDR, AT_PHENT, AT_PHNUM");
+        let table = EHDR..EHDR + 3 * PHDR;
+        assert_eq!((get(3), get(4), get(5)), (base + EHDR as u64, PHDR as u64, 3), "AT_PHDR, AT_PHENT, AT_PHNUM");
         assert_eq!(get(9), base + 0x10010, "AT_ENTRY");
         assert_eq!(loaded.entry, base + 0x10010);
-        assert_eq!(w.read(base + 52, 96).unwrap(), image[52..148].to_vec());
+        assert_eq!(w.read(base + EHDR as u64, table.len()).unwrap(), image[table].to_vec());
         // It then patches its data (relative relocations: the image's own
         // words and bss), which the app may write...
         for target in [base + 0x20010, base + 0x200fc, base + 0x22ff0] {
@@ -1660,16 +1552,15 @@ fn a_static_pie_can_relocate_itself_wherever_it_lands() {
     assert!(bases.len() >= 20, "the base did not move: {bases:x?}");
 }
 
-// ---- the AArch64 layout in an address space: whole 64-bit addresses ----
+// ---- whole 64-bit addresses ----
 
-/// A space with an AArch64 app's layout (vma::Layout64): regions, pages,
-/// copies and the W^X rules work on whole 64-bit addresses. A region far
+/// Regions, pages, copies and the W^X rules work on whole 64-bit addresses. A region far
 /// above 4 GiB and another at its low 32 bits are different memory, a copy
 /// is checked over its whole 64-bit range, and nothing wraps.
 #[test]
-fn layout64_addresses_are_never_cut_to_32_bits() {
+fn addresses_are_never_cut_to_32_bits() {
     let mut w = world();
-    let layout: Layout = vma::Layout64::random(&[0x5a; 24]).into();
+    let layout = Layout::random(&[0x5a; 24]);
     w.space.layout = layout;
     let high: u64 = 0x1234_4000_0000; // its low word is 0x4000_0000
     let alias = high & 0xffff_ffff;
@@ -1703,15 +1594,14 @@ fn layout64_addresses_are_never_cut_to_32_bits() {
     assert!(!w.fault(code, Access::Write) && w.fault(code, Access::Exec));
     w.check();
     // Mapping: below the layout's top only.
-    assert_eq!(w.space.map(&mut w.k, &w.pool, vma::USER_TOP64, 9, false), Err(EACCES));
-    assert!(vma::USER_TOP < layout.user_top && layout.mmap_base == vma::MMAP_BASE64);
+    assert_eq!(w.space.map(&mut w.k, &w.pool, vma::USER_TOP, 9, false), Err(EACCES));
     // mmap's search stays in the 64-bit mmap band, with room for 64 GiB.
     let at = w.space.free_range(64 << 30).unwrap();
-    assert!(at >= vma::MMAP_BASE64 && at + (64 << 30) <= layout.mmap_top);
-    // The heap stops at the program band's top, not at the AArch32 one.
+    assert!(at >= vma::MMAP_BASE && at + (64 << 30) <= layout.mmap_top);
+    // The heap stops at the program band's top.
     w.space.brk_start = code + 0x20000;
     w.space.brk = w.space.brk_start;
     let want = w.space.brk_start + 0x30000;
     assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, want), want);
-    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, vma::MMAP_BASE64 + 1), want, "past the program band");
+    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, vma::MMAP_BASE + 1), want, "past the program band");
 }

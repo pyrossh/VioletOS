@@ -1,6 +1,6 @@
-//! The Open Runtime's side of the file bridge (component 29, services/files),
-//! on AArch64: what data.rs is on AArch32, as requests (services/files/
-//! proto.rs) to the process that runs data.rs and holds /data.
+//! The Open Runtime's side of the file bridge (component 29, services/files):
+//! requests (services/files/proto.rs) to the process that runs data.rs and
+//! holds /data.
 //!
 //! This process holds no Storage capability: it maps neither Storage's
 //! window nor /data's files, and Runtime takes no Storage request from it.
@@ -15,8 +15,8 @@
 //! Full-system updates (update.rs) are the bridge's own work: it writes the
 //! staged pieces it holds into the inactive boot slot (`update`).
 //!
-//! The names are data.rs's, so mod.rs, syscall.rs, device.rs, power.rs,
-//! guard.rs, appstore.rs and update.rs call them as they do on AArch32.
+//! The names are data.rs's: mod.rs, syscall.rs, device.rs, power.rs,
+//! guard.rs, appstore.rs and update.rs call them.
 use super::fileops::Written;
 use super::fs::{Stat, S_IFDIR, S_IFMT};
 use super::{Files, Who};

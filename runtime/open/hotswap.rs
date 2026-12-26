@@ -1,12 +1,12 @@
-//! Live RAM hot-swap ("VHSP") for QEMU AArch64 built-in `/apps/*` PIE binaries.
+//! Live RAM hot-swap ("VHSP") for QEMU's built-in `/apps/*` PIE binaries.
 //!
 //! Layout at `VA 0x1800_0000..0x1900_0000` (PA `0x5900_0000..0x5A00_0000` in
 //! shared `guest.ram`, `supervisor.c:open_runtime`):
 //!   - Page 0 (`+0x0000`, 4096 B): little-endian `VHSP` control/telemetry header.
 //!   - Pages 1..4095 (`+0x1000..`): contiguous single-shot ELF payload buffer.
 //!
-//! Strictly inactive on physical phones (`moto_board`, `fogona_board`) and on
-//! 32-bit QEMU builds; generic `fs.from_layer` / `usb_installs` paths never gain
+//! Strictly inactive on physical phones (`moto_board`, `fogona_board`);
+//! generic `fs.from_layer` / `usb_installs` paths never gain
 //! `hotswap_authentic` trust.
 #![allow(dead_code)]
 
@@ -294,13 +294,13 @@ pub fn validate_pie_elf(bytes: &[u8]) -> Result<(), (u32, &'static str)> {
     if e_type != 3 {
         return Err((STATUS_INVALID_ELF, "not a PIE ELF64 executable (ET_DYN required)"));
     }
-    let plan = elf::plan64(bytes, vma::USER_TOP64).map_err(|e| (STATUS_INVALID_ELF, e))?;
+    let plan = elf::plan(bytes).map_err(|e| (STATUS_INVALID_ELF, e))?;
     if !plan.pie {
         return Err((STATUS_UNSUPPORTED_APP, "non-PIE executable"));
     }
     let mut vmas = Vec::new();
     for s in &plan.segs {
-        elf::region(&mut vmas, s, vma::PIE_BASE64, vma::MMAP_BASE64)
+        elf::region(&mut vmas, s, vma::PIE_BASE, vma::MMAP_BASE)
             .map_err(|e| (STATUS_INVALID_ELF, e))?;
     }
     if vma::mixed(&vmas) {
@@ -632,7 +632,7 @@ pub fn app_path(name: &str) -> String {
     format!("/apps/{}", name)
 }
 
-#[cfg(all(qemu_board, target_arch = "aarch64"))]
+#[cfg(qemu_board)]
 pub mod hw {
     use super::*;
     use super::super::sys;
@@ -655,7 +655,7 @@ pub mod hw {
     }
 }
 
-#[cfg(all(qemu_board, target_arch = "aarch64"))]
+#[cfg(qemu_board)]
 mod runtime_impl {
     use super::*;
     use super::super::abi::PresentRect;

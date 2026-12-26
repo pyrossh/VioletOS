@@ -159,23 +159,17 @@ pub mod cpufreq;
 #[path = "sensors.rs"]
 pub mod sensors;
 /// Suspend to RAM (the 64-bit image; the 32-bit catalog has no room).
-#[cfg(target_arch = "aarch64")]
 #[path = "suspend.rs"]
 pub mod suspend;
 /// The external bq25601 charger's policy (tested on the host by
 /// targets/moto-g-pure/test_charger.rs).
-#[cfg(target_arch = "aarch64")]
 #[path = "charger.rs"]
 pub mod charger;
-#[cfg(target_arch = "aarch64")]
 static mut CHARGER: charger::Charger = charger::Charger::new();
 /// When the charger was last held to its rule (ticks), 0 never.
-#[cfg(target_arch = "aarch64")]
 static mut CHARGER_AT: u32 = 0;
 /// I2C5 as the bq25601 sees it.
-#[cfg(target_arch = "aarch64")]
 struct I2c5;
-#[cfg(target_arch = "aarch64")]
 impl charger::Regs for I2c5 {
     fn read(&mut self, reg: u8) -> Option<u8> {
         let mut b = [0u8];
@@ -186,7 +180,6 @@ impl charger::Regs for I2c5 {
     }
 }
 /// Hold the charger to its rule, at most every ten seconds.
-#[cfg(target_arch = "aarch64")]
 fn charger_pass(temp_mc: Option<i32>) {
     let now = unsafe { ticks() };
     unsafe {
@@ -197,19 +190,9 @@ fn charger_pass(temp_mc: Option<i32>) {
         (*core::ptr::addr_of_mut!(CHARGER)).maintain(&mut I2c5, temp_mc);
     }
 }
-#[cfg(target_arch = "aarch64")]
 pub use suspend::{execute as suspend_execute, page as suspend_page, tick as suspend_tick};
-#[cfg(not(target_arch = "aarch64"))]
-pub fn suspend_page(_: u32) -> Message { Message::error(EMPTY) }
-#[cfg(not(target_arch = "aarch64"))]
-pub fn suspend_execute(_: u32, _: u32, _: u64) -> Message { Message::error(OFFLINE) }
 /// Presses the board latched: key wakes from suspend to RAM.
-#[cfg(target_arch = "aarch64")]
 fn key_presses() -> u32 { suspend::key_wakes() }
-#[cfg(not(target_arch = "aarch64"))]
-fn key_presses() -> u32 { 0 }
-#[cfg(not(target_arch = "aarch64"))]
-pub fn suspend_tick(_: u64, _: fn() -> u64, _: bool, _: Option<u64>) -> Option<u64> { None }
 /// The factory tree's tables (tools/power_tables.py): its idle states. Its
 /// operating points are the MT6765's (bin 3), not this phone's; cpufreq.rs
 /// uses the vendor kernel's for the bin the eFuse names.
@@ -285,7 +268,6 @@ pub const NO_DEVINFO: u32 = 1;
 pub const REFUSED: u32 = 0x10; // + cpufreq::Refusal as u32
 pub const LL_NOT_PARKED: u32 = 2;
 pub const START_FAILED: u32 = 3;
-pub const NOT_IN_THIS_IMAGE: u32 = 4;
 /// The eFuse words name no bin, or one whose tables have not run on hardware.
 pub const UNCHECKED_BIN: u32 = 5;
 
@@ -325,12 +307,6 @@ impl Hardware {
     /// clocks and supply to the slowest point; the governor goes from there.
     pub fn start() -> Self {
         let mut hw = Hardware { dvfs: None, why: 0, level: 0, meter: core::array::from_fn(|_| sensors::Meter::new()), last_temp_sample: 0, residency: [0; 16], changes: 0, entered: 0 };
-        // The 32-bit image does not scale: its catalog has no room for the
-        // tables (and it has not been run with them).
-        if cfg!(target_arch = "arm") {
-            hw.why = NOT_IN_THIS_IMAGE;
-            return hw;
-        }
         let Some((segment, ly)) = bin_words() else {
             hw.why = NO_DEVINFO;
             return hw;
@@ -367,7 +343,6 @@ impl Hardware {
             USABLE = c.top() + 1;
         }
         hw.dvfs = Some(c);
-        #[cfg(target_arch = "aarch64")]
         suspend::start();
         hw
     }
@@ -401,7 +376,6 @@ impl Board for Hardware {
         let sample = auxadc(3);
         self.last_temp_sample = sample;
         let mc = sensors::battery_mc(sample as u16);
-        #[cfg(target_arch = "aarch64")]
         charger_pass(mc);
         match mc {
             Some(mc) => Reading::Ok(mc),
@@ -421,9 +395,6 @@ impl Board for Hardware {
         }
     }
     fn apply(&mut self, step: DvfsStep) -> bool {
-        if cfg!(target_arch = "arm") {
-            return false;
-        }
         let Some(c) = self.dvfs.as_mut() else { return false };
         match step {
             DvfsStep::Voltage(uv) => c.set_supply(&mut Soc, uv),
@@ -442,9 +413,6 @@ impl Board for Hardware {
         }
     }
     fn dvfs_off(&mut self) -> bool {
-        if cfg!(target_arch = "arm") {
-            return true;
-        }
         match self.dvfs.as_mut() {
             Some(c) => held(|| c.restore(&mut Soc)),
             None => true,
@@ -498,12 +466,10 @@ fn auxadc(channel: u16) -> u32 {
     0
 }
 /// I2C5, the bq25601 charger's bus, as the supervisor maps it into Power.
-#[cfg(target_arch = "aarch64")]
 const I2C5: usize = 0x09005000;
 /// One polled MediaTek I2C transaction (i2c-mtk.c, register map version 2, as
 /// audio.rs drives I2C0): write `out`, then, if `input` is not empty, with a
 /// repeated start read `input`.
-#[cfg(target_arch = "aarch64")]
 fn i2c_xfer(base: usize, addr: u8, out: &[u8], input: &mut [u8]) -> bool {
     let read = !input.is_empty();
     let w = |off: usize, v: u32| unsafe {
@@ -559,7 +525,6 @@ fn i2c_xfer(base: usize, addr: u8, out: &[u8], input: &mut [u8]) -> bool {
 }
 /// The fuel gauge's latched current and charge (MT6357 FGADC, as Linux's
 /// mt6357_gauge.c reads them): raw words.
-#[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 fn gauge_raw() -> [u32; 3] {
     let mut out = [0; 3];
     if pmic_write(0xd0a, 1).is_none() {
@@ -599,7 +564,6 @@ fn gauge_raw() -> [u32; 3] {
 pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
     let words: [u32; 12] = match page {
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         0 => [
             mmio(APMIXED, 0x21c), mmio(APMIXED, 0x220), mmio(APMIXED, 0x228),
             mmio(APMIXED, 0x20c), mmio(APMIXED, 0x210), mmio(APMIXED, 0x218),
@@ -607,7 +571,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             mmio(MCUCFG, 0x7a0), mmio(MCUCFG, 0x7a4), mmio(MCUCFG, 0x7c0),
         ],
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         1 if ready() => {
             let mut w = [0; 12];
             for (i, a) in [0x1488u16, 0x14aa, 0x14a2, 0x14a4, 0x1490, 0x1496, 0x19b2, 0x19fa, 0x19cc, 0x19ce, 0x19ba, 0x19c0].into_iter().enumerate() {
@@ -616,14 +579,12 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             w
         }
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         2 => [
             mmio(EFUSE, 0x78), mmio(EFUSE, 0x210), mmio(EFUSE, 0x1c), mmio(EFUSE, 0x190),
             mmio(EFUSE, 0x194), mmio(EFUSE, 0x198), mmio(APMIXED, 0x23c), mmio(APMIXED, 0x240),
             mmio(APMIXED, 0x44), mmio(SPM, 0x180), mmio(SPM, 0x184), measure_khz(8),
         ],
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         3 if ready() => {
             let g = gauge_raw();
             [
@@ -633,7 +594,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             ]
         }
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         4 if ready() => {
             // Which supplies are on: bit 15 of each LDO's status word, bit 0 of each buck's.
             const LDOS: [u16; 24] = [0x1a16, 0x1916, 0x1a2a, 0x1a3e, 0x1a52, 0x1b2c, 0x1b96, 0x1a66, 0x1a7a, 0x1a96, 0x1aaa, 0x1b42, 0x192a,
@@ -655,7 +615,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             [board.level, board.why, index, vproc, vsram, b.l_khz, b.cci_khz, b.ll_khz, b.vproc_uv, measure_khz(4),
              sensors::busiest(&board.meter.each_ref().map(|m| m.last())).unwrap_or(u32::MAX), board.last_temp_sample]
         }
-        #[cfg(target_arch = "aarch64")]
         8 | 9 => {
             // Time at each point (ms; the current one up to now) and the changes made.
             let mut r = board.residency;
@@ -687,7 +646,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             w
         }
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         7 if ready() => {
             // The charger's control words, ISENSE and BATSNS.
             let mut w = [0; 12];
@@ -700,7 +658,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
         }
         // The bq25601 charger: 17 its registers 0x00-0x0b (0xffffffff where
         // the bus did not answer), 18 Power's hold on it (charger.rs).
-        #[cfg(target_arch = "aarch64")]
         17 => {
             let mut w = [u32::MAX; 12];
             for (reg, v) in w.iter_mut().enumerate() {
@@ -710,13 +667,11 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             }
             w
         }
-        #[cfg(target_arch = "aarch64")]
         18 => {
             let c = unsafe { &*core::ptr::addr_of!(CHARGER) };
             [c.state as u32, c.writes, c.failures, u32::from(c.reg01), u32::from(c.reg04), 0, 0, 0, 0, 0, 0, 0]
         }
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         12..=16 => {
             // The loader's list of LK's I2C devices (boot/loader/loader.c i2c_handoff).
             let mut w = [0; 12];
@@ -727,7 +682,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             w
         }
         // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
-        #[cfg(target_arch = "aarch64")]
         10 | 11 => {
             // The loader's devinfo words, in two pages of twelve and four.
             let mut w = [0; 12];

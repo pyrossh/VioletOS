@@ -207,8 +207,6 @@ def crates(target, out, with_open):
             flags += ["--cfg", "moto_board"]
         if name == "open":
             flags += ["--cfg", "open_runtime"]
-        if name == "files":
-            flags += ["--cfg", "files_bridge"]
         if target == "qemu" and name == "audio":
             flags += ["--cfg", "qemu_vaud"]
         if name == "procmgr":

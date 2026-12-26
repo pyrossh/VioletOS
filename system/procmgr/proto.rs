@@ -66,8 +66,6 @@ pub fn fault_sender(badge: u32) -> Option<(usize, usize)> {
 /// answer them, and may not grant, which would hand the Open Runtime
 /// capabilities.
 pub const FAULT_EP_RIGHTS: u32 = 1 | 8;
-/// Thread `value`'s trampoline to words[0]: answered with words [address].
-pub const STUB: u32 = 8;
 /// A page fault: `value` the access (0 read, 1 write, 2 execute), words
 /// [address]. Answered `value` 1 if the page is mapped to serve it.
 pub const FAULT: u32 = 9;
@@ -98,7 +96,7 @@ pub const FORK: u32 = 20;
 pub const JOIN: u32 = 21;
 /// Loading a program, in steps (`value`): see LOAD_*.
 pub const LOAD: u32 = 22;
-/// The AArch64 signal gate written into the trampoline page, with the vDSO
+/// The signal gate written into the trampoline page, with the vDSO
 /// and its clock data (runtime/arch/vdso64.rs): words [counter frequency,
 /// wall-clock base in ns].
 pub const GATE64: u32 = 23;

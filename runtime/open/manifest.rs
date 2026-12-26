@@ -333,9 +333,9 @@ impl Runtime {
     }
 
     fn erase_list(&self, path: &str) -> Option<Vec<(String, bool)>> {
-        #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+        #[cfg(target_os = "none")]
         { super::data::list_checked(&super::vfs::Who::RUNTIME, path) }
-        #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+        #[cfg(not(target_os = "none"))]
         { self.fs.is_dir(path).then(|| self.fs.list(path)) }
     }
 

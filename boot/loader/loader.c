@@ -4,24 +4,19 @@
 
 extern char kernel[], kernel_end[], root[], root_end[], trampoline[], trampoline_end[];
 enum { ram = 0x40000000, ram_end = 0x44000000, fb = 0x79450000, pool = 0xfb0000 };
-#ifdef __aarch64__
 #include "../../platform/sel4/board/moto_pool.h"
-#endif
 static int overlaps(uint64_t base, uint64_t size, uint64_t lo, uint64_t hi)
 {
     return size && base < hi && base + size > lo;
 }
-// A reservation the kernel's RAM must not hold: the loader's own window and,
-// on AArch64, the kernel's 224 MiB at 0x80000000 (moto64-memory.dts).
+// A reservation the kernel's RAM must not hold: the loader's own window and
+// the kernel's 224 MiB at 0x80000000 (moto64-memory.dts).
 static int conflicts(uint64_t base, uint64_t size)
 {
     if (size > UINT64_MAX - base || overlaps(base, size, ram, ram_end)) return 1;
-#ifdef __aarch64__
     if (overlaps(base, size, MOTO64_KERNEL_EXTRA, (uint64_t)MOTO64_KERNEL_EXTRA + MOTO64_KERNEL_EXTRA_SIZE)) return 1;
-#endif
     return 0;
 }
-#ifdef __aarch64__
 // The pool pieces no live reservation touches (bit i for moto_pool[i]).
 static uint32_t pool_free = (1u << MOTO_POOL_PIECES) - 1;
 static void check_pool(uint64_t base, uint64_t size)
@@ -30,9 +25,6 @@ static void check_pool(uint64_t base, uint64_t size)
         if (overlaps(base, size, moto_pool[i].pa, (uint64_t)moto_pool[i].pa + (1ull << moto_pool[i].bits)))
             pool_free &= ~(1u << i);
 }
-#else
-static void check_pool(uint64_t base, uint64_t size) { (void)base; (void)size; }
-#endif
 
 // Index into panels[] of the panel the bootloader lit; passed on for touch firmware.
 static unsigned panel_index;
@@ -153,29 +145,18 @@ static int layout_ok(const void *dt)
     return match ? 1 : refuse(11);
 }
 
-#ifdef VIOLET_MOTO
-// Boot history stages (targets/moto-g-pure/README.md): 1-3 from the AArch32
-// loader, 21-23 from the AArch64 one; the supervisor and Storage add 4-6.
-#ifdef __aarch64__
+// Boot history stages (targets/moto-g-pure/README.md): 21-23 from this
+// loader; the supervisor and Storage add 4-6.
 #define LOADER_STAGE(n) (20 + (n))
-#else
-#define LOADER_STAGE(n) (n)
-#endif
 // The inherited watchdog remains armed while caches are off and the boot
 // image is being staged. Reload it between bounded copies; keep its policy.
 extern unsigned volume_load(void *destination);
 extern unsigned record_boot_stage(unsigned char stage);
 unsigned ticks_per_ms;
 unsigned ticks(void) {
-#ifdef __aarch64__
     unsigned long count;
     __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(count));
     return (unsigned)count;
-#else
-    unsigned lo, hi;
-    __asm__ volatile("isb; mrrc p15,1,%0,%1,c14" : "=r"(lo), "=r"(hi));
-    return lo;
-#endif
 }
 static void show_previous(unsigned stage) {
     // LAST and a large seven-segment digit, visible before any app or USB starts.
@@ -337,7 +318,6 @@ static unsigned radio_profile(const void *dt) {
     }
     return 0;
 }
-#ifdef __aarch64__
 // The boot slot LK started, from androidboot.slot_suffix in the handoff's
 // bootargs (or Motorola's mmi,bootconfig): "SL" and 1 for _a, 2 for _b, or 0
 // when no property names one or two disagree. The supervisor hands it to
@@ -416,8 +396,6 @@ static void probe_stage(unsigned stage) {
     (void)stage;
 #endif
 }
-#endif
-#endif
 #ifdef VIOLET_VERIFIED_BOOT
 // Verified boot (verified.rs): nothing is copied or started unless the boot
 // manifest, signed by a key pinned in this loader, matches the kernel, the
@@ -431,10 +409,8 @@ struct images {
 };
 extern unsigned verified_boot(const struct images *images, unsigned *version);
 extern char boot_manifest[], boot_manifest_end[];
-#ifdef VIOLET_MOTO
-// The AArch64 handset (loader64.S, targets/moto-g-pure/build64.py; the
-// AArch32 handset loader carries no manifest). No console: a refusal is the
-// red band and boot stage 90 + its reason (prepare()). LK keeps and hands over
+// The handset (loader64.S, targets/moto-g-pure/build64.py). No console: a
+// refusal is the red band and boot stage 90 + its reason (prepare()). LK keeps and hands over
 // no rollback floor, so the handset's check has none (version 0 is still
 // refused). The /apps image is the ramdisk where LK put it (layout_ok()).
 static unsigned verified_refused;
@@ -442,40 +418,19 @@ static unsigned verified_refused;
 static unsigned verified_version;
 static void say(const char *s) { (void)s; }
 static void say_number(unsigned v) { (void)v; }
-#else
-static void say(const char *s) {
-    volatile uint32_t *uart = (void *)0x09000000;  // QEMU's PL011
-    while (*s) *uart = (unsigned char)*s++;
-}
-static void say_number(unsigned v) {
-    char text[11], *p = text + 10;
-    *p = 0;
-    do *--p = '0' + v % 10; while (v /= 10);
-    say(p);
-}
-#endif
 static int verified(void) {
-#ifdef VIOLET_MOTO
     const unsigned floor[3] = {0, 0, 0};
     const void *apps = (const void *)(uintptr_t)initrd_start;
     size_t apps_room = initrd_end > initrd_start ? initrd_end - initrd_start : 0;
     // Hashing with the data cache off, under the inherited watchdog.
     boot_progress();
-#else
-    // The bootloader's stored rollback floor (tools/boot_manifest.py FLOOR_ADDRESS).
-    const volatile unsigned *floor = (void *)0x47870000;
-    const void *apps = (void *)0x4a000000;
-    size_t apps_room = 0x06000000;
-#endif
     const struct images images = {
         boot_manifest, boot_manifest_end - boot_manifest, kernel, kernel_end - kernel,
         root, root_end - root, apps, apps_room, {floor[0], floor[1], floor[2]}};
     unsigned version = 0, why = verified_boot(&images, &version);
-#ifdef VIOLET_MOTO
     boot_progress();
     verified_refused = why;
     verified_version = why ? 0 : version;
-#endif
     if (!why) {
         say("VioletOS loader: verified boot, system version ");
         say_number(version);
@@ -491,14 +446,11 @@ static int verified(void) {
     return 0;
 }
 #endif
-#ifdef __aarch64__
 // loader64.S: the trampoline, and the exception level LK entered at (CurrentEL).
 extern char trampoline64[], trampoline64_end[], boot_tables[], boot_tables_end[];
 extern unsigned entry_el;
-#endif
 void prepare(const void *dt)
 {
-#ifdef __aarch64__
     unsigned long hz0;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz0));
     ticks_per_ms = (unsigned)hz0 / 1000;
@@ -509,7 +461,7 @@ void prepare(const void *dt)
     if (fdt_magic(dt) != FDT_MAGIC) dt = (const void *)0x47880000, dt_fallback = 0x100;
     if (!layout_ok(dt)) {
         // Say which check refused, as boot stage 40 + n, before halting (the
-        // watchdog ends the try): the next 32-bit boot reports it over USB.
+        // watchdog ends the try): the next boot reports it over USB.
         *(volatile uint32_t *)0x1000108c = 1u << 2;
         *(volatile uint32_t *)0x100010c4 = 1u << 9;
         __asm__ volatile("dsb sy" ::: "memory");
@@ -517,41 +469,28 @@ void prepare(const void *dt)
         return;
     }
     probe_stage(2);
-#else
-    if (!layout_ok(dt)) return;
-#endif
 #ifdef VIOLET_VERIFIED_BOOT
     if (!verified()) {
-#ifdef VIOLET_MOTO
         // As a refused handoff: the eMMC clock on, then the stage.
         *(volatile uint32_t *)0x1000108c = 1u << 2;
         *(volatile uint32_t *)0x100010c4 = 1u << 9;
         __asm__ volatile("dsb sy" ::: "memory");
         record_boot_stage(90 + verified_refused);
-#endif
         return;
     }
 #endif
-#ifdef VIOLET_MOTO
-#ifdef __aarch64__
     unsigned long hz;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
-#else
-    unsigned hz;
-    __asm__ volatile("mrc p15,0,%0,c14,c0,0" : "=r"(hz));
-#endif
     ticks_per_ms=hz/1000;
     // Resume the inherited eMMC clock before opening the validated history area.
     *(volatile uint32_t *)0x1000108c = 1u << 2;
     *(volatile uint32_t *)0x100010c4 = 1u << 9;
     __asm__ volatile("dsb sy" ::: "memory");
     boot_progress();
-    // The AArch64 loader records its own stages (21-23): a 32-bit boot that
-    // follows (slot A, after B's tries) reports the last as previous_boot_stage.
+    // This loader's stages are 21-23: the boot that follows (slot A, after B's
+    // tries) reports the last as previous_boot_stage.
     unsigned previous=record_boot_stage(LOADER_STAGE(1));
-#ifdef __aarch64__
     probe_stage(3);
-#endif
     if (previous >= 1 && previous <= 5) {
         // Make a failed boot's disk record readable even in a rapid reboot loop.
         show_previous(previous);
@@ -561,7 +500,6 @@ void prepare(const void *dt)
     extern char radio_firmware[], radio_firmware_end[];
     unsigned length = radio_firmware_end - radio_firmware;
     if (length > 0x1ffe00) return;
-#ifdef __aarch64__
     // Suspend to RAM's breadcrumbs (kernel/sel4/aarch64/power_invoke.h,
     // 32 words at 0x43fffa00) are kept across the staging below, so after
     // a sleep that ended in a reset `power spm 14` shows how far it got (the
@@ -575,16 +513,13 @@ void prepare(const void *dt)
     uint32_t watch[256];
     for (unsigned i = 0; i < 128; i++) watch[i] = ((volatile uint32_t *)0x43ffe000)[i];
     for (unsigned i = 0; i < 128; i++) watch[128 + i] = ((volatile uint32_t *)0x43ffe400)[i];
-#endif
     stage_ram((void *)0x43e00000, 0, 0x200000);
     stage_ram((void *)0x43e00000, (const void *)radio_firmware, length);
-#ifdef __aarch64__
     // (Not if the firmware reaches that far.)
     for (unsigned i = 0; length <= 0x1ffa00 && i < 32; i++) ((volatile uint32_t *)0x43fffa00)[i] = crumbs[i];
     for (unsigned i = 0; length <= 0x1fe000 && i < 128; i++) ((volatile uint32_t *)0x43ffe200)[i] = watch[i];
     for (unsigned i = 0; length <= 0x1fe000 && i < 128; i++) ((volatile uint32_t *)0x43ffe600)[i] = watch[128 + i];
     if (length <= 0x1ff800) reserved_handoff();
-#endif
     devinfo_handoff(dt);
     serial_handoff(dt);
     i2c_handoff(dt);
@@ -593,13 +528,11 @@ void prepare(const void *dt)
     *(volatile unsigned *)0x43fffff8 = profile;
     // "PAN" tag plus the panel index, so touch can tell a missing value from panel 0.
     *(volatile unsigned *)0x43fffff0 = 0x50414e00u | panel_index;
-#ifdef __aarch64__
     // Why the history is unreadable, for USB Diagnostics (request 0x59).
     if (previous == UINT32_MAX) {
         extern void boot_disk_status(unsigned char *out);
         boot_disk_status((unsigned char *)0x43ffffc0);
     }
-#endif
     if (previous != UINT32_MAX) record_boot_stage(LOADER_STAGE(2));
     *(volatile unsigned *)0x43fffff4 = previous;
     // The open apps' file system image, then "OPEN" for the supervisor if the
@@ -617,7 +550,6 @@ void prepare(const void *dt)
     }
     *(volatile unsigned *)0x43ffffd4 = camera_memory_ok ? 0x4d4d4143u : 0; // "CAMM"
     *(volatile unsigned *)0x43ffffac = storage_dma_ok ? 0x414d4453u : 0; // "SDMA"
-#ifdef __aarch64__
     // "ISAR" and ID_AA64ISAR0_EL1's low word, which EL0 cannot read: Storage
     // uses the AES instructions for XTS when its AES field says they are
     // there (services/storage/crypt/aes.rs).
@@ -627,8 +559,6 @@ void prepare(const void *dt)
         *(volatile unsigned *)0x43ffffa8 = (uint32_t)isar0;
         *(volatile unsigned *)0x43ffffa4 = 0x52415349u;
     }
-#endif
-#ifdef __aarch64__
     // "POOL" and the pool pieces no reservation touches (moto_pool.h); the
     // first and last are the open apps' window's, so only with "OPEN".
     *(volatile unsigned *)MOTO_POOL_MASK_PA = open_memory_ok ? pool_free : 0;
@@ -643,7 +573,6 @@ void prepare(const void *dt)
 #else
     *(volatile unsigned *)0x43ffffbc = 0;
 #endif
-#endif
     *(volatile unsigned *)0x43dffffc = volume_load((void *)0x43c00000);
     // Resume the bootloader's USB peripheral clock for the diagnostic device.
     *(volatile uint32_t *)0x10000098 = (1u << 23) | (1u << 16);
@@ -651,9 +580,7 @@ void prepare(const void *dt)
     *(volatile uint32_t *)0x10000004 = 1u << 22;
     *(volatile uint32_t *)0x10001084 = 1u << 8;
     __asm__ volatile("dsb sy" ::: "memory");
-#endif
     // Keep logo_a's clean Violet OS splash intact across loader handoff.
-#if defined(VIOLET_MOTO) && defined(__aarch64__)
     // AArch64 (loader64.S): the kernel is staged and moved into place by the
     // trampoline (its destination, 0x40000000 to the end of its zeroed data,
     // covers this image); the root task goes straight to its own window.
@@ -667,30 +594,3 @@ void prepare(const void *dt)
     probe_stage(4);
     ((void (*)(void))0x43000000)();
 }
-#else
-#if defined(VIOLET_MOTO)
-    stage_ram((void *)0x43100000,(const void *)kernel,kernel_end-kernel);
-    stage_ram((void *)0x40200000,0,ROOT_BYTES);
-    stage_ram((void *)0x40200000,(const void *)root,root_end-root);
-    boot_progress();
-#else
-    memcpy((void *)0x43100000,kernel,kernel_end-kernel);
-    memset((void *)0x40200000,0,ROOT_BYTES);
-    memcpy((void *)0x40200000,root,root_end-root);
-#endif
-    memcpy((void *)0x43000000,trampoline,trampoline_end-trampoline);
-    uint32_t *pd=(uint32_t *)0x43004000;
-    memset(pd,0,16384);
-    for (unsigned i=0; i<64; ++i) {
-        uint32_t section=(ram+i*0x100000) | 0x1402; // privileged, normal noncacheable
-        pd[0x400+i]=section;
-        pd[0xe00+i]=section;
-    }
-    __asm__ volatile("dsb sy\n mov r0,#0\n mcr p15,0,r0,c7,c5,0\n dsb sy\n isb" ::: "r0","memory");
-#ifdef VIOLET_MOTO
-    if (previous != UINT32_MAX) record_boot_stage(LOADER_STAGE(3));
-    boot_progress();
-#endif
-    ((void (*)(void))0x43000000)();
-}
-#endif

@@ -54,20 +54,13 @@ use sys::{Object, PAGE, PAGE_OBJECT, POOL_BITS, POOL_PAGES};
 pub const HEAP_PAGES: usize = sys::HEAP_PAGES;
 /// The Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME: u32 = 9;
-/// 512 KiB of kernel objects per app (the slices the Open Runtime made before);
-/// 4 MiB on the 64-bit handset, whose apps may map up to about 2 GiB (an
-/// app's page tables alone take 4 KiB per 2 MiB; supervisor.c
-/// OPEN_KERNEL_BITS); 2 MiB on 64-bit QEMU (`large_slices`: about 1 GiB
-/// mapped, for twelve apps from the 32 MiB its kernel memory gives).
+/// Kernel objects per app: 4 MiB on the handsets, whose apps may map up to
+/// about 2 GiB (an app's page tables alone take 4 KiB per 2 MiB;
+/// supervisor.c OPEN_KERNEL_BITS); 2 MiB on QEMU (about 1 GiB mapped, for
+/// twelve apps from the 32 MiB its kernel memory gives).
 /// (Not 2 MiB there for more processes: with it a browser's render process
 /// ran out of page tables at 250 MiB resident, its layout being sparse.)
-const APP_KERNEL_BITS: u32 = if cfg!(all(any(moto_board, fogona_board), target_arch = "aarch64")) {
-    22
-} else if cfg!(all(large_slices, target_arch = "aarch64")) {
-    21
-} else {
-    19
-};
+const APP_KERNEL_BITS: u32 = if cfg!(any(moto_board, fogona_board)) { 22 } else { 21 };
 /// Its own boot heap, before the pool is cut: nothing is allocated until
 /// its pool heap is there, but a failed step may log or free a slot.
 static mut BOOT_HEAP: [u64; 128] = [0; 128];
@@ -88,7 +81,6 @@ macro_rules! log {
 /// them: past the panic machinery's own (core::panicking, alloc's error
 /// handler), the first is where it panicked.
 pub fn panicked() -> ! {
-    #[cfg(target_arch = "aarch64")]
     unsafe {
         extern "C" {
             static image_end: u8;

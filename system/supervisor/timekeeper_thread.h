@@ -14,8 +14,8 @@
 //
 // VIOLET_TIMEKEEPER=0 at build time turns it off the same way.
 //
-// The AArch32 kernels export this timer to every user thread, open apps
-// included, so an app can stop or move it. A guard thread (timekeeper.h, tk_watch)
+// A kernel that exports this timer to every user thread
+// (KernelArmExportPTMRUser) lets an app stop or move it. A guard thread (timekeeper.h, tk_watch)
 // notices when the timer is overdue and kicks the timekeeper, so that costs
 // sleepers a time slice, not a hang. The timekeeper runs only with its
 // guard. What the guard cannot undo: an app that keeps re-arming the timer
@@ -23,7 +23,7 @@
 // share of the CPU. The fix that removes the exposure is in the kernel
 // (export the timer to the supervisor's threads only); see services/power/README.md.
 //
-// The AArch64 kernels make that change (kernel/sel4/aarch64/ellis-timer.patch,
+// VioletOS's kernels make that change (kernel/sel4/aarch64/ellis-timer.patch,
 // vm.h VM_TIMER_EVERYONE 0): the timer is programmable only while a thread
 // with seL4_TCBFlag_ellisTimer runs, which the root thread has from boot and
 // the timekeeper is given (vm_timer_grant). No app can touch it, so there is
@@ -64,7 +64,7 @@ static volatile unsigned tk_ready;
 static char tk_stack[4096] __attribute__((aligned(16)));
 static char tk_guard_stack[1024] __attribute__((aligned(16)));
 
-// The generic timer, CP15 on AArch32 and system registers on AArch64 (vm.h).
+// The generic timer (vm.h).
 static unsigned long long tk_now(void) { return vm_counter(); }
 static unsigned tk_ticks_per_ms(void) { return vm_counter_frequency() / 1000; }
 // Register-only system calls for the timekeeper thread.
@@ -88,7 +88,7 @@ static void tk_program(unsigned ticks) { vm_ptimer_program(ticks); }
 static void tk_main(void) {
   for (;;) {
     seL4_Word badge = tk_wait(tk_ntfn);
-#if defined(VIOLET_MOTO) && VM_AARCH64
+#if defined(VIOLET_MOTO)
     // Its passes, in the watch words' header (supervisor.c watch_map), and
     // when it last woke (slot 14).
     if (watch_root) {
@@ -206,7 +206,6 @@ static bool tk_attach(unsigned id, seL4_CPtr notify) {
                         seL4_ARM_Default_VMAttributes | seL4_ARM_ExecuteNever))
     return false;
   unsigned va = TK_ROOT_VA + id * PAGE;
-  ensure_table(&bootstrap, va);
   if (seL4_ARM_Page_Map(copy, bootstrap.pd, va, seL4_AllRights,
                         seL4_ARM_Default_VMAttributes | seL4_ARM_ExecuteNever))
     return false;

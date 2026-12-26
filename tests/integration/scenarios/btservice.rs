@@ -38,13 +38,11 @@ fn first(heard: &[String], head: &str) -> Option<String> {
     heard.iter().find(|l| l.starts_with(head)).cloned()
 }
 
-/// A phone whose Display takes the pairing prompt from the Bluetooth
-/// service (as the AArch64 build's, cfg bt_service), Settings in front, and
-/// the service with a computer advertising on its air. The service has
+/// A phone with Settings in front, and the Bluetooth
+/// service with a computer advertising on its air. The service has
 /// read the (empty) bond store.
 fn phone() -> (World, usize, Rc<RefCell<Svc>>, Disk) {
     let mut w = World::boot(Image::new());
-    crate::display::with(|d, _| d.pair_by = crate::display::server::BLUETOOTH);
     let settings = w.open_app("settings");
     w.settle();
     let mut air = Air::new();
@@ -70,25 +68,24 @@ fn settings_pairs(w: &mut World, settings: usize, s: &Rc<RefCell<Svc>>, disk: &m
 }
 
 #[test]
-fn the_open_runtime_maps_no_hci_page_and_runs_no_host_on_aarch64() {
+fn the_open_runtime_maps_no_hci_page_and_runs_no_host() {
     let read = |p: &str| std::fs::read_to_string(p).unwrap();
     let m = read("runtime/open/mod.rs");
-    // The HCI transport, the multiplexer and the host are compiled into the
-    // Open Runtime on AArch32 only; on AArch64 btremote.rs stands in their names.
-    for module in ["pub mod hci;", "pub mod bluetooth;", "pub mod btlink;"] {
-        let at = m.find(module).unwrap_or_else(|| panic!("{module}"));
-        assert!(m[..at].trim_end().ends_with("#[cfg(not(target_arch = \"aarch64\"))]"), "{module} is AArch32's");
+    // The HCI transport, the multiplexer and the host are not compiled into
+    // the Open Runtime; btremote.rs stands in their names.
+    for module in ["mod hci;", "mod bluetooth;", "mod btlink;"] {
+        assert!(!m.contains(module), "{module}");
     }
-    assert!(m.contains("#[cfg(target_arch = \"aarch64\")]\npub use btremote::{btlink, hci};"));
+    assert!(m.contains("pub use btremote::{btlink, hci};"));
     let remote = read("runtime/open/btremote.rs");
     assert!(!remote.contains("0x0944") && !remote.contains("hcimux") && !remote.contains("services/bluetooth/mod.rs"), "btremote.rs reaches no HCI page and holds no host");
-    // The supervisor maps the HCI pages to the Bluetooth service, and on
-    // AArch64 to nobody else, on the handset (open_runtime) and in QEMU (the rows).
+    // The supervisor maps the HCI pages to the Bluetooth service and to
+    // nobody else, on the handset (open_runtime) and in QEMU (the rows).
     let sup = read("system/supervisor/supervisor.c");
-    assert!(sup.contains("return procs[BT].task.pd ? &procs[BT].task : VM_AARCH64 ? 0 : open;"));
+    assert!(sup.contains("return procs[BT].task.pd ? &procs[BT].task : 0;"));
     assert!(sup.contains("if (i < 2 && hci) map_shared(frame, hci, BT_HCI + i * PAGE, seL4_AllRights);"));
-    assert!(sup.contains("if (d.id == OPEN_RT && bt_page(d.va)) t = bt_task(t);"));
-    assert!(sup.contains("if (VM_AARCH64 && found[OPEN_RT] && !found[BT])"));
+    assert!(sup.contains("if (d.id == OPEN_RT && bt_page(d.va)) t = bt_task();"));
+    assert!(sup.contains("if (found[OPEN_RT] && !found[BT])"));
     // The service's Display capability is its own badge's.
     assert!(sup.contains("grant(&procs[BT].task, BT_SLOT_DISPLAY, procs[DISPLAY].ep, BT, false);"));
     assert_eq!(proto::CAP_PAIR, CAP_PAIR, "proto.rs names Display's pairing prompt");
@@ -165,7 +162,6 @@ fn ask_raw(op: u32, owner: u32, value: u32) -> Message {
 #[test]
 fn bitchat_style_gatt_and_raw_hci_go_through_the_forwarded_calls() {
     let mut w = World::boot(Image::new().app("bitchat", "caps: hci net bluetooth"));
-    crate::display::with(|d, _| d.pair_by = crate::display::server::BLUETOOTH);
     let chat = w.open_app("bitchat");
     w.settle();
     let mut air = Air::new();
@@ -292,6 +288,31 @@ fn the_services_prompt_follows_displays_rules() {
     assert!(first(&lines(c), "pair-failed").is_some());
     w.settle();
     assert_eq!(w.mode(), Mode::App);
+
+    // The passcode pad up (Settings setting a passcode): refused at once.
+    assert_eq!(w.app(settings).sys("passcode set"), "ok");
+    w.settle();
+    assert_eq!(w.mode(), Mode::Entry);
+    s.borrow_mut().server.b.air.remote_line(0, "advertise Mac");
+    btlink::write(c, format!("pair {MAC}\n").as_bytes());
+    run_ms(&s, &mut disk, 300);
+    assert!(first(&lines(c), "pair-failed").is_some());
+    assert_eq!(w.logged("bluetooth: pairing refused: the trusted UI cannot ask now"), 2);
+    w.enter("2468");
+    w.enter("2468");
+    // Locked: refused, and no prompt over the lock screen.
+    crate::open::trusted_ui::screen_off();
+    crate::open::trusted_ui::screen_on();
+    w.settle();
+    assert!(w.locked());
+    s.borrow_mut().server.b.air.remote_line(0, "advertise Mac");
+    btlink::write(c, format!("pair {MAC}\n").as_bytes());
+    run_ms(&s, &mut disk, 300);
+    assert!(first(&lines(c), "pair-failed").is_some() && s.borrow().server.svc.host.ask.is_none());
+    assert_eq!(w.logged("bluetooth: pairing refused: the trusted UI cannot ask now"), 3);
+    assert_eq!(w.logged("bluetooth: pairing prompt on the trusted UI"), 1);
+    assert!(crate::display::with(|d, _| d.ui.prompt).is_none());
+    assert_eq!(w.mode(), Mode::Lock);
 }
 
 #[test]

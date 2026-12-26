@@ -21,14 +21,9 @@ extern "C" {
     fn open_cores() -> u32;
     fn open_tcb_configure(tcb: u32, fault_ep: u32, cspace: u32, cspace_bits: u32, vspace: u32) -> i32;
     fn open_tcb_priority(tcb: u32, authority: u32, priority: u32) -> i32;
-    fn open_tcb_write(tcb: u32, resume: i32, regs: *const u32) -> i32;
-    fn open_tcb_read(tcb: u32, regs: *mut u32) -> i32;
     fn open_tcb_set_tls(tcb: u32, base: usize) -> i32;
     fn open_tcb_suspend(tcb: u32) -> i32;
     fn open_tcb_resume(tcb: u32) -> i32;
-    fn open_receive(ep: u32, block: i32, badge: *mut u32, mrs: *mut u32) -> u32;
-    fn open_reply(mrs: *const u32, length: u32);
-    fn open_send(cap: u32, mrs: *const u32, length: u32);
     fn open_yield();
     fn open_copy(dst: *mut u8, src: *const u8, n: u32);
     fn open_timer_arm(ticks: u32);
@@ -209,10 +204,8 @@ pub use pages::*;
 pub const FRAMEBUFFER: usize = 0x0800_0000;
 pub const FRAMEBUFFER1: usize = 0x0880_0000;
 pub const LOG_PAGE: usize = 0x0900_0000;
-/// The 64 KiB window shared with Storage (data.rs): AArch32 only. On
-/// AArch64 the file bridge (services/files) maps it, not this process, and
-/// its own window with this process is FILES_WINDOW (datalink.rs).
-pub const STORAGE_WINDOW: usize = 0x0913_0000;
+/// The 64 KiB window shared with the file bridge (services/files;
+/// datalink.rs). Storage's own is the bridge's, not this process's.
 pub const FILES_WINDOW: usize = 0x091b_0000;
 pub const GPU_WINDOW: usize = 0x091d_0000;
 pub const INITFS: usize = 0x1000_0000;
@@ -270,8 +263,7 @@ pub fn device_map(frame: u32, pd: u32, va: u64) -> Result<(), i32> {
 }
 /// seL4_RangeError.
 pub const RANGE_ERROR: i32 = 4;
-/// An app address as the kernel's word: an address a 32-bit kernel cannot
-/// name is refused, never cut.
+/// An app address as the kernel's word (refused, never cut).
 fn word(va: u64) -> Result<usize, i32> {
     usize::try_from(va).map_err(|_| RANGE_ERROR)
 }
@@ -307,7 +299,6 @@ pub fn revoke(slot: u32) {
 pub fn save_caller(slot: u32) -> Result<(), i32> {
     check(unsafe { open_save_caller(SLOT_CNODE, slot, CNODE_BITS) })?;
     // AArch64: the caller's whole registers go with its reply (`send`).
-    #[cfg(target_arch = "aarch64")]
     calls::keep(slot);
     Ok(())
 }
@@ -410,38 +401,6 @@ pub fn move_cap(dest: u32, src: u32) -> Result<(), i32> {
 /// Where the next receive's Reply object lives (MCS; see sel4.c).
 pub const SLOT_REPLY: u32 = 31;
 
-/// seL4_UserContext on AArch32.
-#[repr(C)]
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Regs {
-    pub pc: u32,
-    pub sp: u32,
-    pub cpsr: u32,
-    pub r0: u32,
-    pub r1: u32,
-    pub r8: u32,
-    pub r9: u32,
-    pub r10: u32,
-    pub r11: u32,
-    pub r12: u32,
-    pub r2: u32,
-    pub r3: u32,
-    pub r4: u32,
-    pub r5: u32,
-    pub r6: u32,
-    pub r7: u32,
-    pub r14: u32,
-    pub tpidrurw: u32,
-    pub tpidruro: u32,
-}
-pub fn tcb_write(tcb: u32, resume: bool, regs: &Regs) -> Result<(), i32> {
-    check(unsafe { open_tcb_write(tcb, resume as i32, regs as *const Regs as *const u32) })
-}
-pub fn tcb_read(tcb: u32) -> Result<Regs, i32> {
-    let mut r = Regs::default();
-    check(unsafe { open_tcb_read(tcb, &mut r as *mut Regs as *mut u32) })?;
-    Ok(r)
-}
 pub fn tcb_set_tls(tcb: u32, base: u64) -> Result<(), i32> {
     check(unsafe { open_tcb_set_tls(tcb, word(base)?) })
 }
@@ -457,10 +416,9 @@ pub const FAULT_USER_EXCEPTION: u32 = 3;
 pub const FAULT_VM: u32 = 5;
 /// MCS: a thread ran out of budget with a timeout handler (none are set).
 pub const FAULT_TIMEOUT: u32 = 0x105;
-/// MR layout of an unknown-syscall fault: r0..r7, FaultIP, SP, LR, CPSR, number.
+/// MR layout of an unknown-syscall fault: x0..x7, FaultIP, SP_EL0, ELR_EL1, SPSR_EL1, number.
 pub const MR_FAULT_IP: usize = 8;
 pub const MR_SP: usize = 9;
-pub const MR_LR: usize = 10;
 pub const MR_CPSR: usize = 11;
 pub const MR_SYSCALL: usize = 12;
 
@@ -470,39 +428,12 @@ pub struct Received {
     pub badge: u32,
     pub mrs: [u32; 16],
 }
-#[cfg(target_arch = "aarch64")]
 pub fn receive(block: bool) -> Received {
     calls::receive(block)
 }
-#[cfg(not(target_arch = "aarch64"))]
-pub fn receive(block: bool) -> Received {
-    let mut r = Received { label: 0, length: 0, badge: 0, mrs: [0; 16] };
-    let info = unsafe { open_receive(SLOT_FAULT_EP, block as i32, &mut r.badge, r.mrs.as_mut_ptr()) };
-    r.label = info >> 16;
-    // MCS adds a Timeout fault (5) before VMFault, which becomes 6; keep the
-    // labels this file names (FAULT_VM is the VMFault of the kernel without MCS).
-    if r.badge != 0 && mcs() {
-        r.label = match r.label {
-            6 => FAULT_VM,
-            5 => FAULT_TIMEOUT,
-            l => l,
-        };
-    }
-    r.length = info & 0xffff;
-    r
-}
-#[cfg(not(target_arch = "aarch64"))]
-pub fn reply(mrs: &[u32]) {
-    unsafe { open_reply(mrs.as_ptr(), mrs.len() as u32) }
-}
-#[cfg(not(target_arch = "aarch64"))]
-pub fn send(cap: u32, mrs: &[u32]) {
-    unsafe { open_send(cap, mrs.as_ptr(), mrs.len() as u32) }
-}
-#[cfg(target_arch = "aarch64")]
-pub use calls::{reply, send, set_result, show, wide, widened};
+pub use calls::{reply, send, set_result, show, waiting, wide, widened};
 
-/// AArch64: the runtime answers calls in 32-bit words, but a thread's
+/// The runtime answers calls in 32-bit words, but a thread's
 /// registers are 64-bit, and Linux returns from a call with every register
 /// but x0 as it was. So each fault is received whole and kept: what the
 /// dispatcher was shown (`show`, the call translated by ../arch/enter64.rs)
@@ -512,7 +443,6 @@ pub use calls::{reply, send, set_result, show, wide, widened};
 /// (enter64::widen): the whole address for a call that answers one
 /// (`set_result`: mmap, brk). A saved reply keeps its call's words until it
 /// is sent.
-#[cfg(target_arch = "aarch64")]
 mod calls {
     use super::{receive64, reply64, send64, Received, SLOT_FAULT_EP};
     use alloc::collections::BTreeMap;
@@ -582,6 +512,10 @@ mod calls {
         widen(&call, mrs, &mut out);
         out
     }
+    /// The words of the call waiting on saved reply `cap`, as it made it.
+    pub fn waiting(cap: u32) -> [u64; WORDS] {
+        saved().get(&cap).map_or([0; WORDS], |c| c.wide)
+    }
     pub fn send(cap: u32, mrs: &[u32]) {
         let call = saved().remove(&cap).unwrap_or(NONE);
         let mut out = [0u64; WORDS];
@@ -589,11 +523,8 @@ mod calls {
         send64(cap, &out[..n]);
     }
 }
-/// AArch64: the kernel's whole thread context (runtime/arch `Context`, 36
-/// words) and fault messages in full 64-bit words (sel4.c). The 32-bit
-/// `Regs`, `receive` and `reply` forms cut addresses there, and sel4.c
-/// refuses the `Regs` ones.
-#[cfg(target_arch = "aarch64")]
+/// The kernel's whole thread context (runtime/arch `Context`, 36 words) and
+/// fault messages, in full 64-bit words (sel4.c).
 mod wide {
     extern "C" {
         fn open_tcb_write64(tcb: u32, resume: i32, regs: *const u64) -> i32;
@@ -602,10 +533,10 @@ mod wide {
         fn open_reply64(mrs: *const u64, length: u32);
         fn open_send64(cap: u32, mrs: *const u64, length: u32);
     }
-    use super::super::arch::{Context, MAX_CONTEXT};
+    use super::super::arch::{Context, CONTEXT_WORDS};
     use super::{check, mcs, FAULT_TIMEOUT, FAULT_VM, SLOT_FAULT_EP};
     pub fn tcb_read_context(tcb: u32) -> Result<Context, i32> {
-        let mut c = Context { words: [0; MAX_CONTEXT] };
+        let mut c = Context { words: [0; CONTEXT_WORDS] };
         check(unsafe { open_tcb_read64(tcb, c.words.as_mut_ptr()) })?;
         Ok(c)
     }
@@ -623,7 +554,7 @@ mod wide {
         let mut r = Received64 { label: 0, length: 0, badge: 0, mrs: [0; 16] };
         let info = unsafe { open_receive64(SLOT_FAULT_EP, block as i32, &mut r.badge, r.mrs.as_mut_ptr()) };
         r.label = info >> 16;
-        // The same MCS label renumbering as `receive`.
+        // MCS adds a timeout fault before the VM fault, which moves its label.
         if r.badge != 0 && mcs() {
             r.label = match r.label {
                 6 => FAULT_VM,
@@ -641,7 +572,6 @@ mod wide {
         unsafe { open_send64(cap, mrs.as_ptr(), mrs.len() as u32) }
     }
 }
-#[cfg(target_arch = "aarch64")]
 #[allow(unused_imports)]
 pub use wide::*;
 pub fn yield_now() {
@@ -649,27 +579,11 @@ pub fn yield_now() {
 }
 
 /// The generic timer, which user mode may read directly.
-#[cfg(target_arch = "aarch64")]
 pub fn counter() -> u64 {
     super::arch::counter()
 }
-#[cfg(target_arch = "aarch64")]
 pub fn counter_hz() -> u64 {
     super::arch::counter_frequency().max(1)
-}
-#[cfg(target_arch = "arm")]
-pub fn counter() -> u64 {
-    let (lo, hi): (u32, u32);
-    unsafe {
-        core::arch::asm!("isb", "mrrc p15, 1, {lo}, {hi}, c14", lo = out(reg) lo, hi = out(reg) hi);
-    }
-    (u64::from(hi) << 32) | u64::from(lo)
-}
-#[cfg(target_arch = "arm")]
-pub fn counter_hz() -> u64 {
-    let f: u32;
-    unsafe { core::arch::asm!("mrc p15, 0, {f}, c14, c0, 0", f = out(reg) f) };
-    u64::from(f.max(1))
 }
 /// Seed the runtime's generator from timer jitter: the counter read after
 /// each yield to the other processes (how long a round of them takes varies

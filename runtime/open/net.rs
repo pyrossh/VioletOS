@@ -28,10 +28,9 @@
 //! and a connect to such an address hands Radio the name instead. Radio then
 //! resolves it on a joined network, or lets the phone's relay resolve it.
 //!
-//! On AArch64 this file runs in the network bridge (component 28,
-//! services/net), which alone maps these pages beside Radio; the Open
-//! Runtime forwards its apps' calls there (netlink.rs). On AArch32 the Open
-//! Runtime still maps them and runs this file itself.
+//! This file runs in the network bridge (component 28, services/net), which
+//! alone maps these pages beside Radio; the Open Runtime forwards its apps'
+//! calls there (netlink.rs).
 use super::names::{self, Lookup, Names};
 use super::slots;
 #[path = "vpn_mailbox.rs"]
@@ -90,22 +89,6 @@ pub mod host {
         }
     }
 }
-#[cfg(target_arch = "arm")]
-pub fn vpn_open(_: u32) -> Result<u32, i32> { Err(-19) }
-#[cfg(target_arch = "arm")]
-pub fn vpn_write(_: u32, _: u32, _: &[u8]) -> Result<u32, i32> { Err(-19) }
-#[cfg(target_arch = "arm")]
-pub fn vpn_read(_: u32, _: u32, _: usize) -> Result<Vec<u8>, i32> { Err(-19) }
-#[cfg(target_arch = "arm")]
-pub fn vpn_poll(_: u32, _: u32) -> u32 { 0x18 }
-#[cfg(target_arch = "arm")]
-pub fn vpn_close(_: u32, _: u32) {}
-#[cfg(target_arch = "arm")]
-pub fn vpn_release(_: u32) {}
-#[cfg(target_arch = "arm")]
-pub fn vpn_status() -> u32 { 0 }
-#[cfg(target_arch = "arm")]
-pub fn vpn_stop() -> Result<u32, i32> { Err(-19) }
 pub const SLOTS: usize = slots::SLOTS;
 #[cfg(not(any(wide_sockets, fogona_wide_sockets)))]
 const TX: u32 = 8192;

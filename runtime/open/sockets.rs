@@ -757,9 +757,9 @@ impl Runtime {
                         return Done(r);
                     }
                 }
-                let mut file = f.borrow_mut();
-                let Kind::Tcp { slot, peer, .. } = &mut file.kind else { return Done(EBADF) };
-                drop(file);
+                if !matches!(f.borrow().kind, Kind::Tcp { .. }) {
+                    return Done(EBADF);
+                }
                 let mut made = self.net.connect_for(self.pid_of(i), self.net_apps(i), ip, port);
                 // No slot left for the app in front: its longest idle
                 // connection gives up its own (`reclaim_idle`), once.
@@ -1059,21 +1059,17 @@ impl Runtime {
 
     /// sendmsg and recvmsg: the address and the first buffer of the vector.
     pub(super) fn message_call(&mut self, i: usize, fd: i32, msg: Va, flags: u32, send: bool) -> Outcome {
-        // struct msghdr and struct iovec in the app's ABI (../arch/compat.rs):
-        // an AArch64 app's are 64-bit, their addresses whole.
         use super::arch::compat;
-        let abi = super::arch::NATIVE;
-        let mut hb = alloc::vec![0u8; compat::msghdr_bytes(abi)];
-        let Some(h) = self.app_bytes(i, msg, &mut hb).then(|| compat::msghdr(abi, &hb)).flatten() else { return Done(EFAULT) };
+        let mut hb = [0u8; compat::MSGHDR];
+        let Some(h) = self.app_bytes(i, msg, &mut hb).then(|| compat::msghdr(&hb)).flatten() else { return Done(EFAULT) };
         let (name, iov) = (h.name, h.iov);
         let namelen = h.namelen;
         if h.iovlen == 0 {
             return Done(0);
         }
-        let mut vb = alloc::vec![0u8; compat::iovec_bytes(abi)];
-        let Some((base, len)) = self.app_bytes(i, iov, &mut vb).then(|| compat::iovec(abi, &vb, 0)).flatten() else { return Done(EFAULT) };
+        let mut vb = [0u8; compat::IOVEC];
+        let Some((base, len)) = self.app_bytes(i, iov, &mut vb).then(|| compat::iovec(&vb)).flatten() else { return Done(EFAULT) };
         let len = len.min(u64::from(u32::MAX)) as u32;
-        let w = abi.word_bytes() as Va;
         if send {
             let mut rights: Vec<super::FileRef> = Vec::new();
             if h.controllen > 0 {
@@ -1084,7 +1080,7 @@ impl Runtime {
                 if !self.app_bytes(i, h.control, &mut cb) {
                     return Done(EFAULT);
                 }
-                let fds = match super::cmsg::decode_rights(w as usize, &cb) {
+                let fds = match super::cmsg::decode_rights(&cb) {
                     Ok(v) => v,
                     Err(e) => return Done(e),
                 };
@@ -1127,9 +1123,9 @@ impl Runtime {
             }
             r
         } else {
-            // msg_namelen follows msg_name (a word); msg_controllen and
-            // msg_flags are words 5 and 6 (AArch32), or at 40 and 48 (AArch64).
-            let r = self.recv_call(i, fd, base, len, flags, name, if name != 0 { msg + w } else { 0 });
+            // msg_namelen follows msg_name (at 8); msg_controllen is at 40
+            // and msg_flags at 48.
+            let r = self.recv_call(i, fd, base, len, flags, name, if name != 0 { msg + 8 } else { 0 });
             if let Block(Wait::RecvFrom { .. }, deadline) = r {
                 return Block(Wait::RecvMsg { fd, msg, flags }, deadline);
             }
@@ -1145,7 +1141,7 @@ impl Runtime {
                     // a receiver that keeps a descriptor queue, as LibIPC
                     // does; late breaks the frame that needed them.)
                     let cap = if h.control != 0 { h.controllen as usize } else { 0 };
-                    let room = super::cmsg::max_fds(w as usize, cap);
+                    let room = super::cmsg::max_fds(cap);
                     let queued = self.socket_file(i, fd).and_then(|s| {
                         let s = s.borrow();
                         let (_, rx) = s.unix_fds.as_ref()?;
@@ -1185,7 +1181,7 @@ impl Runtime {
                         if installed.len() < files.len() {
                             out_flags |= 8; // MSG_CTRUNC
                         }
-                        let encoded = super::cmsg::encode_rights(w as usize, &installed);
+                        let encoded = super::cmsg::encode_rights(&installed);
                         let len = encoded.len().min(cap);
                         if len > 0 {
                             let app = self.apps[i].as_mut().unwrap();
@@ -1198,13 +1194,12 @@ impl Runtime {
                             out_ctrl_len = len as u64;
                         }
                     }
-                    // msg_controllen (a word) and msg_flags just after it: one write.
-                    let controllen = if w == 8 { 40 } else { 20 };
+                    // msg_controllen (at 40) and msg_flags just after it: one write.
                     let mut out = [0u8; 12];
-                    out[..w as usize].copy_from_slice(&out_ctrl_len.to_le_bytes()[..w as usize]);
-                    out[w as usize..w as usize + 4].copy_from_slice(&out_flags.to_le_bytes());
+                    out[..8].copy_from_slice(&out_ctrl_len.to_le_bytes());
+                    out[8..].copy_from_slice(&out_flags.to_le_bytes());
                     let app = self.apps[i].as_mut().unwrap();
-                    app.space.write(&mut self.k, &mut self.pool, msg + controllen, &out[..w as usize + 4]);
+                    app.space.write(&mut self.k, &mut self.pool, msg + 40, &out);
                 }
             }
             r

@@ -819,10 +819,6 @@ pub struct Display {
     last_voice_tap_ns: u64,
     /// The key block's wrapping salt for the next passcode change.
     kek: [u8; 16],
-    /// Who may ask for the pairing prompt (CAP_PAIR): the Bluetooth service
-    /// where it runs (AArch64, cfg bt_service), else the Open Runtime, which
-    /// runs the Bluetooth host itself (AArch32).
-    pub pair_by: u32,
     /// The pid of the app in front, as the Open Runtime's last SYNC said.
     front_pid: u32,
     /// What became of the Bluetooth service's pairing prompt (PROMPT_*),
@@ -933,7 +929,6 @@ impl Display {
             band_down: None,
             last_voice_tap_ns: 0,
             kek: [0; 16],
-            pair_by: if cfg!(bt_service) { BLUETOOTH } else { OPEN },
             front_pid: 0,
             bt_state: 0,
             brightness: 100,
@@ -1116,7 +1111,7 @@ impl Display {
         match badge {
             RUNTIME_BADGE => self.runtime(hw, m),
             OPEN => self.open(hw, m),
-            BLUETOOTH if self.pair_by == BLUETOOTH => self.bluetooth(hw, m),
+            BLUETOOTH => self.bluetooth(hw, m),
             _ => Message::error(DENIED),
         }
     }
@@ -1243,8 +1238,8 @@ impl Display {
                     || self.prompt_response_pending()
                 {
                     false
-                } else if m.value == trusted::CAP_PAIR && self.pair_by != OPEN {
-                    // The Bluetooth service asks for its own pairings: a
+                } else if m.value == trusted::CAP_PAIR {
+                    // The Bluetooth service asks for the pairings: a
                     // pairing prompt from the Open Runtime is a forgery.
                     false
                 } else if (trusted::is_screen_share_cap(m.value) || m.value == trusted::CAP_CREDENTIAL_MIGRATION)
@@ -1257,17 +1252,11 @@ impl Display {
                     && (self.events & EV_ANSWER != 0 || self.ui.prompt.is_some()) {
                     false
                 } else {
-                    let name = m.text();
-                    let ask = if m.value == trusted::CAP_PAIR {
-                        Ask::pair(m.arg, &name[..TITLE], &name[24..30], name[30])
-                    } else {
-                        let mut ask = Ask::new(m.arg, m.value, &name[..TITLE], m.tail[0] == 1);
-                        // what the Open Runtime said of this app's prompt just before it
-                        if self.words.pid == m.arg {
-                            ask.words = self.words;
-                        }
-                        ask
-                    };
+                    let mut ask = Ask::new(m.arg, m.value, &m.text()[..TITLE], m.tail[0] == 1);
+                    // what the Open Runtime said of this app's prompt just before it
+                    if self.words.pid == m.arg {
+                        ask.words = self.words;
+                    }
                     self.words = trusted::Words::NONE;
                     self.ui.ask(ask)
                 };
@@ -3455,8 +3444,7 @@ impl Display {
     /// liquid round the screen, then the droplet and its dots over it (one black: one liquid).
     fn lay<H: super::display::Hardware>(&self, pen: &mut Pen<H>, y: u32, j: &Job, cols: Option<&[f32]>) {
         // (9 Dec) only the phone's Display lays the band over an app (`over_app` is cfg!(band_over_app) && …): said
-        // where the compiler sees it, so elsewhere the liquid's and the droplet's drawing is not built at all (the
-        // 32-bit QEMU image's catalog has one 1 MiB window)
+        // where the compiler sees it, so elsewhere the liquid's and the droplet's drawing is not built at all
         if !cfg!(band_over_app) {
             return;
         }

@@ -476,7 +476,7 @@ mod tests {
         let mut rt = runtime(ALL, LAUNCHER);
         assert_eq!(lane_of(&mut rt, FILES_BRIDGE, EXECUTE, APPSTORE, 1 << 29), Some(6));
         // While it runs, Storage's private files and checkpoints are not the
-        // Open Runtime's either; without it (32-bit) they are, as before.
+        // Open Runtime's either; in an image without it they are.
         for (op, key) in [(GET, FILE_LIST), (GET, FILE_READ), (EXECUTE, FILE_WRITE), (EXECUTE, FILE_TRUNCATE), (EXECUTE, FILE_DELETE), (GET, SAVE), (EXECUTE, SAVE)] {
             assert!(denied(&mut runtime(ALL, LAUNCHER), OPEN_APPS, op, key, 0), "op {op} key {key}");
             assert_eq!(lane_of(&mut runtime(ALL & !(1 << FILES_COMPONENT), LAUNCHER), OPEN_APPS, op, key, 0), Some(6), "op {op} key {key}");

@@ -39,12 +39,6 @@ pub struct State {
     /// What the disk keeps for /data (World::shutdown), held back while the
     /// volume is closed and loaded when the passcode opens it (mod.rs `open_data`).
     pub pending: Option<(Vec<String>, Vec<(String, Vec<u8>)>)>,
-    /// An answer to the pairing prompt (trusted_ui.rs hands it to the
-    /// Bluetooth host: `bt_prompt` here hands it to the test's).
-    pub other_answer: Option<(u32, bool)>,
-    /// The pid a pairing prompt is up over (trusted_ui.rs asks the host's
-    /// `PairPrompt::up`; the host here lives in the test's Bench).
-    pub bt_up: Option<u32>,
     /// Every answer Display handed this process (EV_ANSWER), for the tests
     /// that check one never reaches it (the Bluetooth service's).
     pub answers: u32,
@@ -56,7 +50,7 @@ pub struct State {
 }
 thread_local!(static STATE: RefCell<State> = RefCell::new(fresh()));
 fn fresh() -> State {
-    State { consent: sysui::Consent::default(), notes: sysui::Notes::default(), word: 0, shown: Mode::App, front: 0, asked: None, screen_share: None, screen_prompt: None, screen_denied: None, usb: false, asleep: false, pending: None, other_answer: None, bt_up: None, answers: 0, system: sysui::SystemAsk::default(), usb_asking: false, cable: sysui::CableTouches::default(), cable_sent: 0 }
+    State { consent: sysui::Consent::default(), notes: sysui::Notes::default(), word: 0, shown: Mode::App, front: 0, asked: None, screen_share: None, screen_prompt: None, screen_denied: None, usb: false, asleep: false, pending: None, answers: 0, system: sysui::SystemAsk::default(), usb_asking: false, cable: sysui::CableTouches::default(), cable_sent: 0 }
 }
 pub fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
@@ -80,10 +74,6 @@ pub fn call(m: Message) -> Message {
                 }
                 if s.screen_prompt.as_ref().is_some_and(|(pid, _, _)| *pid == gone) {
                     s.screen_prompt = None;
-                }
-                if s.bt_up == Some(gone) {
-                    s.bt_up = None;
-                    s.other_answer = Some((gone, false));
                 }
             });
         }
@@ -272,43 +262,12 @@ pub fn unlock(entropy: &mut super::entropy::Drbg) -> Option<sysui::Info> {
     }
 }
 
-/// trusted_ui.rs `bt_prompt`'s call: a prompt of `cap` over `pid` with this text.
+/// A prompt of `cap` over `pid` with this text, as the Open Runtime could ask for it.
 pub fn prompt(pid: u32, cap: u32, text: &[u8; 40]) -> Message {
     let mut m = Message::new(EXECUTE, SCREEN_PROMPT, cap).with_arg(pid);
     m.put_text(text);
     call(m)
 }
-/// trusted_ui.rs `bt_prompt`, as written there, for a Bluetooth service the
-/// test holds (the shipped one is a static of btlink.rs): the gate from
-/// Display's state word, the prompt asked of Display, withdrawn, refused.
-pub fn bt_prompt(bt: &mut super::bluetooth::Service) {
-    // trusted_ui.rs `ui_events`' EV_ANSWER for the pairing prompt (it ran in the last SYNC).
-    if let Some((pid, allow)) = take_answer() {
-        bt.prompt.answer(&mut bt.host, pid, allow);
-    }
-    let (word, asleep, consent_up, asked, front) = with(|s| (s.word, s.asleep, s.consent.prompt.is_some(), s.asked.is_some(), s.front));
-    let (blocked, busy) = super::bluetooth::prompt_gate(word, asleep, consent_up, asked);
-    match bt.prompt.step(&mut bt.host, front, blocked, busy) {
-        super::bluetooth::PromptAct::Show { pid, text } => {
-            if prompt(pid, sysui::CAP_PAIR, &text).op == OK {
-                with(|s| s.bt_up = Some(pid));
-                crate::log!("trusted ui: pairing prompt");
-            } else {
-                bt.prompt.refused(&mut bt.host);
-            }
-        }
-        super::bluetooth::PromptAct::Withdraw { pid } => {
-            with(|s| s.bt_up = None);
-            call(Message::new(EXECUTE, SCREEN_PROMPT, 0).with_arg(pid));
-        }
-        super::bluetooth::PromptAct::Nothing => {}
-    }
-}
-/// The last answer to a prompt that was not a consent prompt.
-pub fn take_answer() -> Option<(u32, bool)> {
-    with(|s| s.other_answer.take())
-}
-
 /// trusted_ui.rs `request_consent`, as written there.
 pub fn request_consent(pid: u32, owner: &str, cap: Cap) -> Decision {
     with(|s| {
@@ -603,15 +562,7 @@ impl Runtime {
         if events & EV_ANSWER != 0 {
             with(|s| s.answers += 1);
         }
-        if events & EV_ANSWER != 0 && with(|s| s.bt_up == Some(answered)) {
-            // trusted_ui.rs: the pairing prompt's answer goes to the host (`bt_prompt` here).
-            let allow = events & EV_ALLOW != 0;
-            with(|s| {
-                s.bt_up = None;
-                s.other_answer = Some((answered, allow));
-            });
-            crate::log!("trusted ui: {}", if allow { "pairing confirmed" } else { "pairing refused" });
-        } else if events & EV_ANSWER != 0 && answered == sysui::SystemAsk::PID {
+        if events & EV_ANSWER != 0 && answered == sysui::SystemAsk::PID {
             let allow = events & EV_ALLOW != 0;
             with(|s| s.system.closed(allow));
             crate::log!("trusted ui: {}", if allow { "system approved" } else { "system not approved" });

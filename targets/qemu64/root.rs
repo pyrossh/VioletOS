@@ -8,7 +8,7 @@
 //! a thread and answer its Linux system calls and faults. Each program's
 //! objects come from one arena that is revoked when it ends (space.rs), and
 //! its stack, mappings and AT_RANDOM bytes are drawn from a seeded generator.
-use super::arch::{self, Access, Elf, Kernel, MapError, Protection, NATIVE};
+use super::arch::{self, Access, Elf, Kernel, MapError, Protection};
 use super::board;
 use super::bootstrap::{self, Untyped};
 use super::entropy::{self, Drbg};
@@ -273,7 +273,7 @@ enum End {
 /// Load `image`, run it to its end, and take back everything it was given:
 /// `space::contained` revokes the arena on every way out of `program`.
 fn run(arena: &mut Arena, endpoint: usize, pid: i32, image: &[u8], args: &[&[u8]], layout: &Layout) -> Result<End, &'static str> {
-    let elf = Elf::parse(NATIVE, image).map_err(|_| "not a static AArch64 program")?;
+    let elf = Elf::parse(image).map_err(|_| "not a static AArch64 program")?;
     space::contained(arena, |arena| program(arena, endpoint, pid, &elf, args, layout))
 }
 
@@ -289,9 +289,9 @@ fn program(arena: &mut Arena, endpoint: usize, pid: i32, elf: &Elf, args: &[&[u8
     }
     let mut space = Space::new(arena, vspace);
     let start = space::load(&mut space, elf, args, layout)?;
-    let context = NATIVE.start_context(start.entry, start.sp, 0, 0);
+    let context = arch::start_context(start.entry, start.sp, 0, 0);
     unsafe {
-        if k_tcb_configure(tcb, cnode, APP_CNODE_BITS, 1, vspace) != 0 || k_tcb_write(tcb, context.words.as_ptr(), NATIVE.context_words) != 0 || k_tcb_resume(tcb) != 0 {
+        if k_tcb_configure(tcb, cnode, APP_CNODE_BITS, 1, vspace) != 0 || k_tcb_write(tcb, context.words.as_ptr(), arch::CONTEXT_WORDS) != 0 || k_tcb_resume(tcb) != 0 {
             return Err("cannot start the thread");
         }
     }
@@ -307,17 +307,17 @@ fn program(arena: &mut Arena, endpoint: usize, pid: i32, elf: &Elf, args: &[&[u8
             arch::FAULT_UNKNOWN_SYSCALL => {
                 // A number that is no Linux call (the kernel reports one at or
                 // above 0x10000 for a negative x8) is ENOSYS, as on Linux.
-                let value = match arch::decode_syscall(NATIVE, &mrs) {
+                let value = match arch::decode_syscall(&mrs) {
                     Some(call) => match process.syscall(&call, &mut space, &mut Uart, now_ns()) {
                         Outcome::Return(value) => value,
                         Outcome::Exit(status) => return Ok(End::Exit(status)),
                     },
                     None => linux::ENOSYS,
                 };
-                arch::syscall_return(NATIVE, &mut mrs, value);
+                arch::syscall_return(&mut mrs, value);
                 unsafe { k_reply(mrs.as_ptr(), arch::SYSCALL_REPLY_WORDS) };
             }
-            arch::FAULT_VM => return Ok(End::Fault(arch::decode_vm_fault(NATIVE, &[mrs[0], mrs[1], mrs[2], mrs[3]]))),
+            arch::FAULT_VM => return Ok(End::Fault(arch::decode_vm_fault(&[mrs[0], mrs[1], mrs[2], mrs[3]]))),
             other => return Ok(End::Other(other)),
         }
     }
@@ -347,7 +347,7 @@ extern "C" fn root_main(info: *mut u8) -> ! {
     }
     // Nothing can be reported before the console is mapped; a failure here stops silently.
     let own = kernel.vspace;
-    let uart = kernel.device_frame(board::UART_PA).and_then(|frame| arch::map_frame(NATIVE, &mut kernel, own, frame, UART_VA, 12, Protection::ReadWrite, true));
+    let uart = kernel.device_frame(board::UART_PA).and_then(|frame| arch::map_frame(&mut kernel, own, frame, UART_VA, 12, Protection::ReadWrite, true));
     if uart.is_err() {
         loop {
             unsafe { k_yield() };
@@ -355,7 +355,7 @@ extern "C" fn root_main(info: *mut u8) -> ! {
     }
     let mut out = Uart;
     let ram: u64 = kernel.regions[..kernel.count].iter().filter(|r| !r.device).map(|r| 1u64 << r.bits).sum();
-    let _ = writeln!(out, "VioletOS {}: seL4 {} kernel up, bootstrap task running", board::NAME, NATIVE.name);
+    let _ = writeln!(out, "VioletOS {}: seL4 aarch64 kernel up, bootstrap task running", board::NAME);
     let _ = writeln!(out, "qemu64: {} untyped regions, {} KiB of kernel-managed memory, {} free slots",
                      kernel.count, ram >> 10, kernel.slot_end - kernel.slot);
     let endpoint = match kernel.object(ENDPOINT) {

@@ -1,6 +1,6 @@
 //! The Open Runtime's side of the network bridge (component 28,
-//! services/net), on AArch64: what net.rs is on AArch32, as requests
-//! (services/net/proto.rs) to the process that runs net.rs.
+//! services/net): requests (services/net/proto.rs) to the process that runs
+//! net.rs.
 //!
 //! This process maps none of the pages Radio serves and holds no resolver
 //! table: it forwards an app's socket calls, naming the app (its pid) as
@@ -11,8 +11,8 @@
 //! loopback budget and ports and the source of the last datagram stay here
 //! (loopback.rs is between apps on the phone, never Radio).
 //!
-//! The names and signatures are net.rs's, so sockets.rs, device.rs,
-//! guard.rs and timesync.rs call them as they do on AArch32.
+//! The names and signatures are net.rs's: sockets.rs, device.rs, guard.rs
+//! and timesync.rs call them.
 use super::names::{self, Live};
 use super::slots;
 use crate::protocol::Message;

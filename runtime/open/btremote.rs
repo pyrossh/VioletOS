@@ -1,7 +1,6 @@
 //! The Open Runtime's side of the Bluetooth service (component 23,
-//! services/bluetooth/server.rs), on AArch64: what hci.rs and btlink.rs are
-//! on AArch32, as requests (services/bluetooth/proto.rs) to the process
-//! that runs the HCI multiplexer and the host.
+//! services/bluetooth/server.rs): requests (services/bluetooth/proto.rs) to
+//! the process that runs the HCI multiplexer and the host.
 //!
 //! This process maps none of the HCI pages Radio shares, cannot read or
 //! forge a link key and never sees the pairing prompt's answer: Display
@@ -19,8 +18,13 @@
 //! file bridge, services/files, under its own name). The service seals the store
 //! with a key only Storage and it hold, and loads none it did not seal.
 //!
-//! The names and signatures are hci.rs's (module `hci`) and btlink.rs's
-//! (module `btlink`), so device.rs and syscall.rs call them unchanged.
+//! device.rs and syscall.rs call it as `hci` (/dev/violet/hci, with hci.rs's
+//! names and signatures) and `btlink` (/dev/violet/bluetooth and the host's
+//! pass).
+//!
+//! /dev/violet/bluetooth: each write is one or more command lines, each
+//! read one event line (services/bluetooth/README.md lists both). Reads
+//! give EAGAIN while nothing waits; poll says when something does.
 use crate::protocol::Message;
 use alloc::vec::Vec;
 
@@ -293,7 +297,7 @@ pub mod hci {
     }
 }
 
-/// /dev/violet/bluetooth and the host's pass: btlink.rs's calls, forwarded.
+/// /dev/violet/bluetooth and the host's pass, forwarded.
 pub mod btlink {
     use super::proto::*;
     use super::{call, get, live, opened, put, stale, state, Bonds};
@@ -452,7 +456,7 @@ pub mod btlink {
     }
 
     /// One pass of the runtime's loop (mod.rs `poll_runtime`): the service's
-    /// tick, with /data/.bluetooth as the bond store, and a HID device's
+    /// tick, with /data/.bluetooth-sealed as the bond store, and a HID device's
     /// input for the app on screen, never under system UI (the lock screen,
     /// the passcode pad, a prompt): there it is dropped.
     #[cfg(target_os = "none")]
@@ -517,8 +521,7 @@ pub mod btlink {
     }
 
     /// The bond store's file, as the service sealed it (services/bluetooth/
-    /// server.rs `seal`). Not the in-runtime host's /data/.bluetooth
-    /// (bluetooth.rs BONDS_FILE: AArch32, and older images), which the
-    /// service never loads: an image of either kind keeps its own bonds.
+    /// server.rs `seal`). The service never loads the /data/.bluetooth an
+    /// older image's in-runtime host kept unsealed.
     pub const BONDS_FILE: &str = "/data/.bluetooth-sealed";
 }

@@ -1,19 +1,19 @@
-//! An AArch64 program's system call, as the Open Runtime's one dispatcher
-//! takes it: the AArch32 call of the same meaning, its arguments in 32-bit
-//! words, and the structure the dispatcher writes, made into the AArch64
-//! one after it ran (`After`).
+//! A program's system call, as the Open Runtime's one dispatcher takes it:
+//! by the dispatcher's own number for the call (linux.rs), its arguments in
+//! 32-bit words, and the structure the dispatcher writes, made into the
+//! app's one after it ran (`After`).
 //!
-//! An AArch64 app lives above 4 GiB (runtime/open/vma.rs Layout64), so its
-//! addresses do not fit 32-bit words. The dispatcher takes them whole: every
-//! call comes with `wide`, its arguments as the 64-bit registers were (moved
-//! with them where a call is rewritten), and the dispatcher reads an address,
-//! and a length of app memory, from there (syscall.rs `vargs`). The 32-bit
-//! words are for everything else. In them a word that cannot name the app's
-//! memory becomes NOWHERE, an address in no app's regions (so a pointer read
-//! from the 32-bit words is EFAULT and a size too large), never cut to some
-//! low address: for an address or size argument (`MEMORY`) any value of
-//! 4 GiB or more; for an int argument (fd, AT_FDCWD, pid -1, flags with bit
-//! 31) a value that is neither below 4 GiB nor a sign-extended int
+//! An app lives above 4 GiB (runtime/open/vma.rs Layout), so its addresses do
+//! not fit 32-bit words. The dispatcher takes them whole: every call comes
+//! with `wide`, its arguments as the 64-bit registers were (moved with them
+//! where a call is rewritten), and the dispatcher reads an address, and a
+//! length of app memory, from there (syscall.rs `vargs`). The 32-bit words
+//! are for everything else. In them a word that cannot name the app's memory
+//! becomes NOWHERE, an address in no app's regions (so a pointer read from
+//! the 32-bit words is EFAULT and a size too large), never cut to some low
+//! address: for an address or size argument (`MEMORY`) any value of 4 GiB or
+//! more; for an int argument (fd, AT_FDCWD, pid -1, flags with bit 31) a
+//! value that is neither below 4 GiB nor a sign-extended int
 //! (`narrow`). It is not refused outright: the registers a call does not use
 //! hold whatever the program left there (musl passes three for write, Linux
 //! reads three), and those must not fail the call.
@@ -25,8 +25,8 @@
 //!
 //! Three kinds of call, by linux.rs `Layout`:
 //! - `Same`: the arguments narrowed, the dispatcher's handler as it is.
-//! - `Words` whose 64-bit values AArch32 splits into register pairs (lseek,
-//!   pread64, ftruncate, mmap's byte offset...) or passes another way
+//! - `Words` whose 64-bit values the dispatcher takes as pairs of words
+//!   (pread64, ftruncate, mmap's byte offset...) or as another call
 //!   (nanosleep is clock_nanosleep; getrlimit is prlimit64): rewritten here.
 //! - `Words` whose structures differ: pointer-free ones the dispatcher fills
 //!   in are converted after it (`After`, from compat.rs); the ones holding
@@ -35,15 +35,15 @@
 //!   ENOSYS, named by `unconverted`.
 use super::compat;
 use super::linux::Layout;
-use super::{internal_call, Word, AARCH64};
+use super::{internal_call, Word};
 
 pub const EFAULT: i32 = -14;
 pub const EINVAL: i32 = -22;
 pub const ENOSYS: i32 = -38;
 pub const EOVERFLOW: i32 = -75;
 
-/// What the dispatcher wrote for the AArch32 call, at this app address, to
-/// turn into the AArch64 structure once it has run.
+/// What the dispatcher wrote at this app address, to turn into the app's
+/// structure once it has run.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum After {
     None,
@@ -63,7 +63,7 @@ pub enum After {
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Entry {
-    /// Dispatch AArch32 call `number` with `args` (its 32-bit words) and
+    /// Dispatch call `number` (the dispatcher's) with `args` (its 32-bit words) and
     /// `wide` (the same arguments as the 64-bit registers held them: an
     /// address or a length of app memory is read from here), then `after`.
     Call { number: u32, args: [u32; 6], wide: [Word; 6], after: After },
@@ -160,7 +160,7 @@ pub fn result64(r: u32) -> u64 {
 }
 
 /// The 64-bit message words for the answer `mrs` to a fault whose words
-/// were `wide`, shown to the dispatcher as `shown` (an AArch32 call message:
+/// were `wide`, shown to the dispatcher as `shown` (its call message:
 /// x0..x7, FaultIP at 8). `syscall`: the fault is an unknown-syscall one.
 ///
 /// - x0 of an answered system call (word 8 moved off the svc) is its
@@ -196,8 +196,8 @@ pub fn widen(syscall: bool, wide: &[u64; 16], shown: &[u32; 16], mrs: &[u32], re
     n
 }
 
-/// The top page: above every app's regions (vma.rs USER_TOP is 0xc000_0000)
-/// and every other 32-bit address the runtime gives an app.
+/// The last page below 4 GiB: the runtime gives no app memory there (vma.rs
+/// Layout places it all above 4 GiB).
 pub const NOWHERE: u32 = 0xffff_f000;
 
 fn lo(v: Word) -> u32 {
@@ -210,7 +210,7 @@ fn hi(v: Word) -> u32 {
 /// Whether an AArch64 call of `Layout::Words` is answered ENOSYS here
 /// because nothing converts its structures yet.
 pub fn unconverted(number: Word) -> bool {
-    matches!(internal_call(&AARCH64, number), Some((_, Layout::Words))) && translate(number, [0; 6]) == Entry::Answer(ENOSYS)
+    matches!(internal_call(number), Some((_, Layout::Words))) && translate(number, [0; 6]) == Entry::Answer(ENOSYS)
 }
 
 /// A call's 32-bit words and its 64-bit ones, in the same places.
@@ -218,9 +218,9 @@ fn call(number: u32, args: [u32; 6], wide: [Word; 6], after: After) -> Entry {
     Entry::Call { number, args, wide, after }
 }
 
-/// The AArch32 call for AArch64 call `number` with arguments `a`.
+/// The dispatcher's call for a program's call `number` with arguments `a`.
 pub fn translate(number: Word, a: [Word; 6]) -> Entry {
-    let Some((n32, layout)) = internal_call(&AARCH64, number) else { return Entry::Answer(ENOSYS) };
+    let Some((n32, layout)) = internal_call(number) else { return Entry::Answer(ENOSYS) };
     // The 32-bit words in their own places, with the registers whole beside them.
     let same = |number: u32, w: [u32; 6], after: After| call(number, w, a, after);
     // Arguments that are 32-bit words (fds, flags, addresses).
@@ -241,8 +241,8 @@ pub fn translate(number: Word, a: [Word; 6]) -> Entry {
         }
     }
     match number {
-        // AArch64 SO_RCVTIMEO (20) uses two 64-bit longs, the same timeval
-        // that the AArch32 dispatcher reads for SO_RCVTIMEO_NEW (66).
+        // SO_RCVTIMEO (20) has two 64-bit longs, the timeval that the
+        // dispatcher reads for SO_RCVTIMEO_NEW (66).
         208 if w[1] == 1 && w[2] == 20 => {
             w[2] = 66;
             let mut wide = a;
@@ -263,7 +263,7 @@ pub fn translate(number: Word, a: [Word; 6]) -> Entry {
         // fadvise64(fd, offset, length, advice): ARM's puts advice second.
         223 => call(n32, [w[0], w[3], lo(a[1]), hi(a[1]), lo(a[2]), hi(a[2])], [a[0], a[3], 0, 0, 0, 0], After::None),
         // mmap(addr, length, prot, flags, fd, offset in bytes): mmap2's pages.
-        222 => match compat::mmap_pages(&AARCH64, a[5]).and_then(|p| u32::try_from(p).ok()) {
+        222 => match compat::mmap_pages(a[5]).and_then(|p| u32::try_from(p).ok()) {
             Some(pages) => call(n32, [w[0], w[1], w[2], w[3], w[4], pages], [a[0], a[1], a[2], a[3], a[4], pages.into()], After::None),
             None => Entry::Answer(EINVAL),
         },
@@ -283,7 +283,7 @@ pub fn translate(number: Word, a: [Word; 6]) -> Entry {
         153 => same(n32, w, if a[0] != 0 { After::Tms(a[0]) } else { After::None }),
         // statfs(path, buf), fstatfs(fd, buf): statfs64's size argument.
         43 | 44 => call(n32, [w[0], 84, w[1], 0, 0, 0], [a[0], 84, a[1], 0, 0, 0], After::Statfs(a[1])),
-        // fcntl: AArch64's struct flock is AArch32's struct flock64 (fcntl64).
+        // fcntl: struct flock is fcntl64's struct flock64.
         // sendfile: its offset is a pointer to a 64-bit value on both.
         // set_robust_list, mremap and rt_sigtimedwait take nothing the
         // dispatcher reads differently (it never reads the robust list;

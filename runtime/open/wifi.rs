@@ -132,21 +132,15 @@ pub struct Wifi {
     /// The wall clock at the last tick (Unix seconds), for 802.1X joins.
     wall_s: u64,
     /// Cellular modem, auto-APN, and status snapshot.
-    #[cfg(any(test, not(target_arch = "arm")))]
     cell: Cellular,
 }
 
 /// Persisted cellular configuration: enabled=0|1|2, manual=0|1, apn=NAME, ip=4|6|46.
-#[cfg(any(test, not(target_arch = "arm")))]
 pub const CELLULAR_SAVED: &str = "/data/cellular";
-#[cfg(any(test, not(target_arch = "arm")))]
 const CELLULAR_POLL_NS: u64 = 2_000_000_000;
-#[cfg(any(test, not(target_arch = "arm")))]
 const CELLULAR_UNSUPPORTED_BACKOFF_NS: u64 = 30_000_000_000;
-#[cfg(any(test, not(target_arch = "arm")))]
 const CELLULAR_FALLBACK_NS: u64 = 8_000_000_000;
 
-#[cfg(any(test, not(target_arch = "arm")))]
 #[derive(Clone, Copy, PartialEq)]
 enum CellStep {
     #[cfg(any(fogona_board, test))]
@@ -158,7 +152,6 @@ enum CellStep {
     SetApn,
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 struct Cellular {
     #[cfg(any(fogona_board, test))]
     meter: cell_meter::Meter,
@@ -203,7 +196,6 @@ struct Cellular {
     queue: VecDeque<(CellStep, Message)>,
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 impl Default for Cellular {
     fn default() -> Self {
         Self {
@@ -252,7 +244,6 @@ impl Default for Cellular {
 }
 
 /// Auto-APN lookup table by SIM MCC/MNC: returns (primary_apn, primary_ip_family, fallback_apn, fallback_ip_family).
-#[cfg(any(test, not(target_arch = "arm")))]
 pub fn lookup_apn(mcc: &str, mnc: &str) -> (&'static str, u8, &'static str, u8) {
     match (mcc, mnc) {
         ("310", "260" | "240" | "160" | "200" | "210" | "220" | "230" | "250" | "270" | "310" | "490" | "580" | "660" | "800") => {
@@ -265,7 +256,6 @@ pub fn lookup_apn(mcc: &str, mnc: &str) -> (&'static str, u8, &'static str, u8) 
     }
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 pub fn parse_cellular_saved(text: &str) -> (u8, Option<(String, u8)>) {
     let mut enabled = 1u8;
     let mut manual = false;
@@ -293,7 +283,6 @@ pub fn parse_cellular_saved(text: &str) -> (u8, Option<(String, u8)>) {
     (enabled, override_apn)
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 fn format_cellular_saved(enabled: u8, manual_apn: Option<&(String, u8)>) -> String {
     match manual_apn {
         Some((apn, ip)) => format!("enabled={}\nmanual=1\napn={}\nip={}\n", enabled, apn, ip),
@@ -301,25 +290,21 @@ fn format_cellular_saved(enabled: u8, manual_apn: Option<&(String, u8)>) -> Stri
     }
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 fn cstr_trim(bytes: &[u8]) -> &str {
     let n = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
     core::str::from_utf8(&bytes[..n]).unwrap_or("")
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 fn cell_apn_msg(apn: &str, fam: u8) -> Message {
     let mut m = Message::new(EXECUTE, CELLULAR, CELL_CMD_SET_APN).with_arg(u32::from(fam));
     m.put_text(&apn.as_bytes()[..apn.len().min(39)]);
     m
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 fn cell_enable_msg(mode: u8) -> Message {
     Message::new(EXECUTE, CELLULAR, CELL_CMD_SET_ENABLED).with_arg(u32::from(mode))
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 fn request_msg(m: Message) -> Message {
     let r = m.call(sys::SLOT_RUNTIME);
     if r.op != OK {
@@ -598,7 +583,6 @@ impl Wifi {
                     }
                 }
             }
-            #[cfg(any(test, not(target_arch = "arm")))]
             if self.cell.job.is_some() {
                 return;
             }
@@ -960,30 +944,11 @@ impl Wifi {
         }
     }
 
-    /// Cellular signal state and bars (0 hidden, 1..=5 => 0..4 bars) for status_band.rs.
-    #[cfg(all(not(test), target_arch = "arm"))]
-    pub(super) fn cell_band_bits(&self) -> u32 { 0 }
 
-    /// The band's "LTE" and "No SIM" (status_band.rs): no cellular on this system.
-    #[cfg(all(not(test), target_arch = "arm"))]
-    pub(super) fn cell_band_words(&self) -> u32 { 0 }
 
-    #[cfg(all(not(test), target_arch = "arm"))]
-    fn tick_cellular(&mut self, _fs: &Files, _now: u64) {}
 
-    #[cfg(all(not(test), target_arch = "arm"))]
-    pub fn cellular_cmd(
-        &mut self,
-        _fs: &mut Files,
-        _admin: bool,
-        _words: &mut core::str::SplitWhitespace<'_>,
-        _now_s: u32,
-    ) -> String {
-        String::from("available=0\n")
-    }
 }
 
-#[cfg(any(test, not(target_arch = "arm")))]
 impl Wifi {
     /// Cellular signal state and bars (0 hidden, 1..=5 => 0..4 bars) for status_band.rs.
     pub(super) fn cell_band_bits(&self) -> u32 {
@@ -1249,9 +1214,9 @@ impl Wifi {
         let mut pushed = false;
         if !self.cell.restored {
             let saved = fs.with(CELLULAR_SAVED, |d| core::str::from_utf8(d).ok().map(String::from)).flatten();
-            #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+            #[cfg(target_os = "none")]
             let absent = saved.is_none() && fs.absent(CELLULAR_SAVED);
-            #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+            #[cfg(not(target_os = "none"))]
             let absent = saved.is_none() && fs.stat(CELLULAR_SAVED).is_none();
             if self.restore_cellular_from(saved.as_deref(), absent, cfg!(fogona_board)) {
                 pushed = true;

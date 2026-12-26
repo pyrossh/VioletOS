@@ -210,11 +210,7 @@ static unsigned fitting(unsigned extent) {
 }
 static unsigned char *rx_ring(int i) { return tx_ring(i) + TX; }
 static void barrier(void) {
-#ifdef __arm__
-  __asm__ volatile("dmb ish" ::: "memory");
-#else
   __sync_synchronize();
-#endif
 }
 static int expired(int i, unsigned now) { return (int)(now - s[i].deadline) >= 0; }
 

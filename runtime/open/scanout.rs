@@ -367,7 +367,6 @@ static mut OPEN_FLUSHED: [bool; 2] = [false, false];
 /// Rows y0..y1 of surface `buf` cleaned to memory (whole rows), and with
 /// `invalidate` out of every cache too (Display's included: by address, the
 /// clean reaches every core).
-#[cfg(target_arch = "aarch64")]
 fn maintain_rows(buf: usize, y0: u32, y1: u32, invalidate: bool) {
     let base = surface(buf & 1);
     let (mut a, end) = (base + y0.min(LINES) as usize * 720 * 4, base + y1.min(LINES) as usize * 720 * 4);
@@ -390,10 +389,7 @@ fn maintain_rows(buf: usize, y0: u32, y1: u32, invalidate: bool) {
         core::arch::asm!("dsb sy");
     }
 }
-#[cfg(not(target_arch = "aarch64"))]
-fn maintain_rows(_buf: usize, _y0: u32, _y1: u32, _invalidate: bool) {}
 
-#[cfg(target_arch = "aarch64")]
 fn clean_invalidate_surface(buf: usize) {
     let base = surface(buf & 1);
     let end = base + 720 * 1600 * 4;
@@ -409,8 +405,6 @@ fn clean_invalidate_surface(buf: usize) {
         core::arch::asm!("dsb sy");
     }
 }
-#[cfg(not(target_arch = "aarch64"))]
-fn clean_invalidate_surface(_buf: usize) {}
 
 /// Fogona: the rows of each surface the processor wrote that may not be in
 /// memory yet (surface_clean.rs). Only when none are may SCREEN_SHOW tell

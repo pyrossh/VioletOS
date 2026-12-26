@@ -1,16 +1,16 @@
 //! The Linux ABI rules that join signal.rs, elf.rs, procmgr.rs and the
 //! policy: what targets/qemu/test_abi.py's cfault, part of csig, cproc and
 //! charden checked. Register state on delivery, the signal frame on a real
-//! stack, VFP and Thumb state, SA_RESTART, timers firing, fork and execve
+//! stack, the SIMD registers, SA_RESTART, timers firing, fork and execve
 //! need the real kernel: targets/qemu/test_system.py still runs the C, Rust
 //! and Go programs for those.
 use crate::open::front::Touched;
 use crate::open::signal::{self, SEGV_ACCERR, SEGV_MAPERR, SIGKILL, SIGSEGV, SIGSTOP};
-use crate::open::vma::Access::{Read, Write};
+use crate::open::vma::{Va, Access::{Read, Write}};
 use crate::world::*;
 
-const CODE: u32 = 0x20d90;
-const HANDLER: u32 = 0x21000;
+const CODE: Va = 0x20d90;
+const HANDLER: Va = 0x21000;
 
 fn phone() -> (World, usize) {
     let mut w = World::boot(Image::new().app("csig", "").app("cproc", ""));
@@ -144,8 +144,8 @@ fn limits_from_signal_rs_hold_where_the_runtime_applies_them() {
     assert!(!signal::room_for_child(&kids) && signal::room_for_child(&kids[1..]));
     assert_eq!(signal::shebang(b"#!/bin/python3 -u\nprint(1)\n"), Some(Ok(("/bin/python3", Some("-u")))));
     assert_eq!(signal::shebang(b"#! \n"), Some(Err(())));
-    // An unaligned LDRD is SIGBUS BUS_ADRALN: the fault status says so.
-    assert!(signal::alignment_fault(0x001) && !signal::alignment_fault(0x805));
+    // An unaligned exclusive load is SIGBUS BUS_ADRALN: the fault status says so.
+    assert!(signal::alignment_fault(0x9200_0021) && !signal::alignment_fault(0x9200_0047));
 }
 
 #[test]
@@ -165,40 +165,50 @@ fn a_hidden_interpreter_answers_like_a_missing_one() {
 }
 
 #[test]
-fn an_aarch64_program_meets_the_same_policy_through_its_own_numbers() {
-    // The 64-bit runtime translates AArch64 numbers to the one numbering its
+fn a_programs_own_calls_meet_the_same_policy() {
+    // The runtime translates the numbers a program uses to the ones its
     // dispatch, policy and Shield hooks know (runtime/arch `internal_call`):
-    // the same app gets the same answers by either ABI.
+    // the same app gets the same answers by either.
     use crate::open::syscall::{EACCES, ENOENT, ENOSYS, O_RDWR, AT_FDCWD};
     let mut w = World::boot(Image::new().app("probe", ""));
     let i = w.open_app("probe");
     let mut p = w.app(i);
-    let mic = u64::from(p.string(0, "/dev/violet/mic"));
+    let mic = p.string(0, "/dev/violet/mic");
     let at = AT_FDCWD as i64 as u64;
-    // openat is 56 on AArch64 (322 on AArch32).
-    assert_eq!(p.syscall64(56, [at, mic, u64::from(O_RDWR), 0, 0, 0]), i64::from(EACCES), "no capability, as by AArch32 numbers");
-    let none = u64::from(p.string(64, "/dev/violet/nothing"));
-    assert_eq!(p.syscall64(56, [at, none, u64::from(O_RDWR), 0, 0, 0]), i64::from(ENOENT));
-    let screen = u64::from(p.string(128, "/dev/violet/screen"));
-    let fd = p.syscall64(56, [at, screen, u64::from(O_RDWR), 0, 0, 0]);
+    assert!(mic >= 1 << 32, "app memory lies above 4 GiB");
+    // openat is 56 (the dispatcher's 322).
+    assert_eq!(p.svc(56, [at, mic, u64::from(O_RDWR), 0, 0, 0]), i64::from(EACCES), "no capability, as by the dispatcher's number");
+    let none = p.string(64, "/dev/violet/nothing");
+    assert_eq!(p.svc(56, [at, none, u64::from(O_RDWR), 0, 0, 0]), i64::from(ENOENT));
+    let screen = p.string(128, "/dev/violet/screen");
+    let fd = p.svc(56, [at, screen, u64::from(O_RDWR), 0, 0, 0]);
     assert!(fd >= 0, "{fd}");
-    // socket is 198 on AArch64 (281 on AArch32): refused without the capability.
-    assert_eq!(p.syscall64(198, [2, 1, 0, 0, 0, 0]), i64::from(EACCES));
-    // 57 close; 63 is read on AArch64, never AArch32's dup2 (63).
-    assert_eq!(p.syscall64(57, [fd as u64, 0, 0, 0, 0, 0]), 0);
-    assert_eq!(p.syscall64(57, [fd as u64, 0, 0, 0, 0, 0]), i64::from(crate::open::syscall::EBADF));
-    // AArch32-only calls and private numbers are not reachable by number.
+    // socket is 198 (the dispatcher's 281): refused without the capability.
+    assert_eq!(p.svc(198, [2, 1, 0, 0, 0, 0]), i64::from(EACCES));
+    // 57 close; 63 is read, never the dispatcher's dup2 (63).
+    assert_eq!(p.svc(57, [fd as u64, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(p.svc(57, [fd as u64, 0, 0, 0, 0, 0]), i64::from(crate::open::syscall::EBADF));
+    // Calls only the dispatcher has, its private ones included, are not reachable by number.
     for n in [5u64, 2, 0xf_0000, 1000] {
-        assert_eq!(p.syscall64(n, [0; 6]), i64::from(ENOSYS), "{n:#x}");
+        assert_eq!(p.svc(n, [0; 6]), i64::from(ENOSYS), "{n:#x}");
     }
-    // A pointer above 4 GiB cannot be cut to a low address on its way in.
-    assert_eq!(p.syscall64(56, [at, 1 << 32 | mic, u64::from(O_RDWR), 0, 0, 0]), i64::from(crate::open::syscall::EFAULT));
-    // Nor can a sign-extended (kernel-half) one alias the app's own memory.
-    let kernel_half = 0xffff_ffff_0000_0000 | mic;
-    assert_eq!(p.syscall64(56, [at, kernel_half, u64::from(O_RDWR), 0, 0, 0]), i64::from(crate::open::syscall::EFAULT));
+    // A pointer is used whole: one that differs from the app's memory only
+    // above bit 32 names nothing.
+    assert_eq!(p.svc(56, [at, mic ^ 1 << 40, u64::from(O_RDWR), 0, 0, 0]), i64::from(crate::open::syscall::EFAULT));
+    assert_eq!(p.svc(56, [at, mic & 0xffff_ffff, u64::from(O_RDWR), 0, 0, 0]), i64::from(crate::open::syscall::EFAULT));
+    // Nor does a sign-extended (kernel-half) one.
+    let kernel_half = 0xffff_8000_0000_0000 | mic;
+    assert_eq!(p.svc(56, [at, kernel_half, u64::from(O_RDWR), 0, 0, 0]), i64::from(crate::open::syscall::EFAULT));
     // An error stays an error in x0 when it equals the narrowed fd the call
     // passed: close(0xfffffff7) is EBADF (-9), not 4294967287.
-    assert_eq!(p.syscall64(57, [0xffff_fff7, 0, 0, 0, 0, 0]), i64::from(crate::open::syscall::EBADF));
-    assert_eq!(p.syscall64(63, [0xffff_fff7, u64::from(mic), 4, 0, 0, 0]), i64::from(crate::open::syscall::EBADF));
+    assert_eq!(p.svc(57, [0xffff_fff7, 0, 0, 0, 0, 0]), i64::from(crate::open::syscall::EBADF));
+    assert_eq!(p.svc(63, [0xffff_fff7, mic, 4, 0, 0, 0]), i64::from(crate::open::syscall::EBADF));
+    // mmap (222) and brk (214) answer whole addresses, in the app's own bands.
+    let l = p.layout();
+    let at = p.svc(222, [0, 0x10000, 3, 0x22, (-1i64) as u64, 0]) as u64;
+    assert!(at >= 1 << 32 && at < l.mmap_top, "{at:#x}");
+    assert_eq!(p.touch(at, Write), Touched::Ok);
+    let brk = p.svc(214, [0; 6]) as u64;
+    assert_eq!(p.svc(214, [brk + 0x5000, 0, 0, 0, 0, 0]) as u64, brk + 0x5000);
     assert!(w.running(i));
 }

@@ -10,7 +10,7 @@ use crate::open::bluetooth::bt::crypto::{self, ah, cmac, f4, f5, f6, g2, h6, Key
 use crate::open::bluetooth::bt::hid;
 use crate::open::bluetooth::bt::smp::{self, Method, Out, Smp};
 use crate::open::bluetooth::bt::text::Addr;
-use crate::open::bluetooth::{self as glue, PromptAct};
+use crate::open::bluetooth as glue;
 use crate::world::*;
 
 fn h(s: &str) -> Vec<u8> {
@@ -387,7 +387,7 @@ fn settings_pairs_with_numeric_comparison_and_the_bond_survives_a_restart() {
     let ltk = b.svc.host.bonds[0].ltk;
     assert_eq!(b.air.remotes[mac].host.bonds[0].ltk, ltk, "both sides keep the same key");
 
-    // A restart: a new host reads /data/.bluetooth.
+    // A restart: a new host reads the bond store.
     let store = b.store.clone();
     let mut b2 = Bench::new(store);
     b2.air.remotes = std::mem::take(&mut b.air.remotes);
@@ -614,106 +614,9 @@ fn raw_hci_is_for_the_images_apps_and_bluetooth_asks_an_installed_one() {
     let p = w.open_app("plain");
     assert_eq!(w.app(p).open("/dev/violet/bluetooth", O_RDWR), Err(EACCES));
     // The bond store is the runtime's: no app sees it.
-    w.rt.fs.writable(glue::BONDS_FILE, true, true, 0).unwrap().extend_from_slice(b"violet-bt 1\n");
-    assert_eq!(w.app(scan).read_file(glue::BONDS_FILE), Err(ENOENT));
+    w.rt.fs.writable(crate::btservice::btremote::btlink::BONDS_FILE, true, true, 0).unwrap().extend_from_slice(b"violet-bt 1\n");
+    assert_eq!(w.app(scan).read_file(crate::btservice::btremote::btlink::BONDS_FILE), Err(ENOENT));
     assert!(!w.app(scan).listdir("/data").unwrap().iter().any(|n| n.contains("bluetooth")));
-}
-
-/// Settings asks to pair with the computer: the host's prompt is waiting.
-fn settings_pairing() -> Bench {
-    let mut b = Bench::new(None);
-    computer(&mut b);
-    b.open(true);
-    b.say("scan on");
-    b.run_ms(300);
-    b.say("pair d0:01:02:03:04:05/p");
-    b.run_ms(200);
-    assert!(b.svc.host.ask.is_some());
-    b
-}
-
-/// The pairing prompt through the shipped Display and trusted_ui.rs's
-/// `bt_prompt` (the gate from Display's own state word, bluetooth.rs
-/// `prompt_gate`): shown over the app on screen and answered only by a tap
-/// on Display's button; waiting while a consent prompt is up; refused at
-/// once while the screen is off, the passcode pad is up or the phone is
-/// locked; withdrawn when the app leaves.
-#[test]
-fn pairing_is_confirmed_on_the_trusted_ui_and_never_over_the_lock_screen() {
-    use crate::open::sysui::{Mode, CAP_PAIR};
-    use crate::open::trusted_ui::{bt_prompt, screen_off, screen_on};
-    let mut w = World::boot(Image::new());
-    let settings = w.open_app("settings");
-    let mut b = settings_pairing();
-    let ask = b.svc.host.ask.clone().unwrap();
-    bt_prompt(&mut b.svc);
-    assert_eq!(w.logged("trusted ui: pairing prompt"), 1);
-    w.settle();
-    assert_eq!(w.mode(), Mode::Prompt);
-    // Display drew the name and the digits (its prompt, not the app's pixels).
-    let digits = format!("{:06}", ask.digits.unwrap());
-    let code: [u8; 6] = digits.as_bytes().try_into().unwrap();
-    assert!(crate::display::with(|d, _| d.ui.prompt.is_some_and(|p| p.cap == CAP_PAIR && p.code == code && p.kind == glue::PAIR_NUMERIC)));
-    assert_eq!(&glue::prompt_text(&ask.name, ask.method, ask.digits)[..3], b"Mac");
-    // The user taps PAIR: Display hands back the answer, which goes to the host.
-    w.answer_prompt(true);
-    assert_eq!(w.logged("trusted ui: pairing confirmed"), 1);
-    bt_prompt(&mut b.svc);
-    b.run_ms(200);
-    assert!(b.heard("paired").is_some(), "{:?}", b.heard);
-    assert_eq!(w.mode(), Mode::App);
-
-    // While a consent prompt is up the pairing waits, then shows over that app.
-    w.install("asker", "caps: mic");
-    let asker = w.open_app("asker");
-    assert_eq!(w.app(asker).sys("consent mic"), "pending");
-    w.settle();
-    let mut b = settings_pairing();
-    bt_prompt(&mut b.svc);
-    b.run_ms(100);
-    assert!(b.svc.host.ask.is_some() && b.heard("pair-failed").is_none(), "{:?}", b.heard);
-    assert_eq!(w.logged("trusted ui: pairing prompt"), 1);
-    w.answer_prompt(false);
-    bt_prompt(&mut b.svc);
-    assert_eq!(w.logged("trusted ui: pairing prompt"), 2);
-    // ...and the app leaves the screen: withdrawn, and the pairing fails.
-    w.front(Some(settings));
-    w.settle();
-    bt_prompt(&mut b.svc);
-    b.run_ms(100);
-    assert!(b.heard("pair-failed").is_some(), "{:?}", b.heard);
-    w.settle();
-    assert_eq!(w.mode(), Mode::App);
-
-    // The screen off (no passcode yet, so not locked): refused at once.
-    screen_off();
-    let mut b = settings_pairing();
-    bt_prompt(&mut b.svc);
-    b.run_ms(100);
-    assert!(b.heard("pair-failed").is_some() && b.svc.host.ask.is_none(), "{:?}", b.heard);
-    screen_on();
-    w.settle();
-    // The passcode pad up (Settings setting a passcode): refused.
-    assert_eq!(w.app(settings).sys("passcode set"), "ok");
-    w.settle();
-    assert_eq!(w.mode(), Mode::Entry);
-    let mut b = settings_pairing();
-    bt_prompt(&mut b.svc);
-    b.run_ms(100);
-    assert!(b.heard("pair-failed").is_some(), "{:?}", b.heard);
-    w.enter("2468");
-    w.enter("2468");
-    // Locked: refused, and no prompt over the lock screen.
-    screen_off();
-    screen_on();
-    w.settle();
-    assert!(w.locked());
-    let mut b = settings_pairing();
-    bt_prompt(&mut b.svc);
-    b.run_ms(100);
-    assert!(b.heard("pair-failed").is_some(), "{:?}", b.heard);
-    assert_eq!(w.logged("trusted ui: pairing prompt"), 2);
-    assert_eq!(w.mode(), Mode::Lock);
 }
 
 #[test]

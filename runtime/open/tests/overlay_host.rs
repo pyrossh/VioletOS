@@ -75,84 +75,10 @@ fn make_aarch64_elf(
     img
 }
 
-fn make_armv7_elf(
-    e_type: u16,
-    e_machine: u16,
-    segs: &[(u32, u32, u32, u32, u32)],
-    interp: Option<&[u8]>,
-) -> Vec<u8> {
-    let mut ph_count = segs.len();
-    if interp.is_some() {
-        ph_count += 1;
-    }
-    let phoff = 52u32;
-    let phentsize = 32u16;
-    let mut total = phoff as usize + ph_count * (phentsize as usize);
-    for &(off, filesz, _, _, _) in segs {
-        total = total.max((off + filesz) as usize);
-    }
-    let interp_off = if let Some(ip) = interp {
-        let at = (total + 15) & !15;
-        total = at + ip.len();
-        at
-    } else {
-        0
-    };
-    let mut img = vec![0u8; total.max(4096)];
-    img[..4].copy_from_slice(b"\x7fELF");
-    img[4] = 1; // ELFCLASS32
-    img[5] = 1; // ELFDATA2LSB
-    img[6] = 1; // EV_CURRENT
-    img[16..18].copy_from_slice(&e_type.to_le_bytes());
-    img[18..20].copy_from_slice(&e_machine.to_le_bytes());
-    img[20..24].copy_from_slice(&1u32.to_le_bytes());
-    let entry = segs.first().map_or(0x10000u32, |s| s.2);
-    img[24..28].copy_from_slice(&entry.to_le_bytes());
-    img[28..32].copy_from_slice(&phoff.to_le_bytes());
-    img[40..42].copy_from_slice(&52u16.to_le_bytes());
-    img[42..44].copy_from_slice(&phentsize.to_le_bytes());
-    img[44..46].copy_from_slice(&(ph_count as u16).to_le_bytes());
-
-    let mut idx = 0usize;
-    let write_ph = |buf: &mut [u8], slot: usize, ptype: u32, off: u32, va: u32, filesz: u32, memsz: u32, pflags: u32| {
-        let h = phoff as usize + slot * (phentsize as usize);
-        buf[h..h + 4].copy_from_slice(&ptype.to_le_bytes());
-        buf[h + 4..h + 8].copy_from_slice(&off.to_le_bytes());
-        buf[h + 8..h + 12].copy_from_slice(&va.to_le_bytes());
-        buf[h + 12..h + 16].copy_from_slice(&va.to_le_bytes());
-        buf[h + 16..h + 20].copy_from_slice(&filesz.to_le_bytes());
-        buf[h + 20..h + 24].copy_from_slice(&memsz.to_le_bytes());
-        buf[h + 24..h + 28].copy_from_slice(&pflags.to_le_bytes());
-        buf[h + 28..h + 32].copy_from_slice(&0x10000u32.to_le_bytes());
-    };
-    for &(off, filesz, va, memsz, flags) in segs {
-        write_ph(&mut img, idx, 1, off, va, filesz, memsz, flags);
-        idx += 1;
-    }
-    if let Some(ip) = interp {
-        img[interp_off..interp_off + ip.len()].copy_from_slice(ip);
-        write_ph(&mut img, idx, 3, interp_off as u32, 0, ip.len() as u32, ip.len() as u32, 4);
-    }
-    img
-}
-
 fn valid_aarch64_pie() -> Vec<u8> {
     make_aarch64_elf(
         3,
         183,
-        &[
-            (0x1000, 0x200, 0x0, 0x200, 4),
-            (0x10000, 0x400, 0x10000, 0x400, 5),
-            (0x20000, 0x300, 0x20000, 0x1000, 6),
-        ],
-        None,
-    )
-}
-
-fn valid_armv7_pie() -> Vec<u8> {
-    make_armv7_elf(
-        3,
-        40,
         &[
             (0x1000, 0x200, 0x0, 0x200, 4),
             (0x10000, 0x400, 0x10000, 0x400, 5),
@@ -223,7 +149,7 @@ fn make_signed_meta(
 }
 
 #[test]
-fn valid_overlay_acceptance_both_arches_and_origin_trust() {
+fn valid_overlay_acceptance_and_origin_trust() {
     let base = [0x11u8; 32];
     let key = test_key(0x5a);
     let mut st = State::new(base);
@@ -249,18 +175,18 @@ fn valid_overlay_acceptance_both_arches_and_origin_trust() {
         .verify_candidate(&meta64_der, &elf64, Arch::Aarch64, true, false, test_sha256, mock_verify_der)
         .is_ok());
 
-    // ARMv7 static PIE overlay accepted on ARMv7 target (Moto G Pure).
-    let elf32 = valid_armv7_pie();
-    let meta32 = make_signed_meta(&key, "music", Arch::Armv7, base, 1, &elf32);
-    assert!(st
-        .verify_candidate(&meta32, &elf32, Arch::Armv7, true, false, test_sha256, mock_verify_der)
-        .is_ok());
-
-    // Cross-arch rejected.
-    assert_eq!(
+    // A 32-bit program is refused, signed or not, and so is its architecture's
+    // name: in a request, and in the saved state of an earlier 32-bit system.
+    for name in ["armv7", "arm", "armhf", "x86_64", ""] {
+        assert_eq!(Arch::parse(name), None, "{name:?}");
+    }
+    let mut elf32 = valid_aarch64_pie();
+    elf32[4] = 1; // ELFCLASS32
+    let meta32 = make_signed_meta(&key, "music", Arch::Aarch64, base, 1, &elf32);
+    assert!(matches!(
         st.verify_candidate(&meta32, &elf32, Arch::Aarch64, true, false, test_sha256, mock_verify_der),
-        Err(OverlayError::ArchMismatch)
-    );
+        Err(OverlayError::InvalidElf(_))
+    ));
 
     // Origin::Image authenticity ONLY matches exact (path, digest).
     st.stage_activation(meta64.clone());

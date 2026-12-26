@@ -1,7 +1,5 @@
 // The C portion of the component ABI is limited to libsel4 and the virtual
-// counter. It builds for AArch32 and AArch64: the message words stay 32-bit
-// values in seL4_Word registers, and only the counter reads and the badge
-// width differ.
+// counter. The message words are 32-bit values in seL4_Word registers.
 #include "tasks.h"
 #include "mcs.h"
 #include "timekeeper.h"
@@ -9,7 +7,7 @@
 seL4_IPCBuffer *__sel4_ipc_buffer;
 char __sel4_print_error;
 enum { WORDS = 14 };
-// A message word is 32 bits on both architectures (runtime/protocol.rs).
+// A message word is 32 bits (runtime/protocol.rs).
 _Static_assert(sizeof(unsigned) == 4, "message words are 32-bit");
 extern void component_main(unsigned);
 // Whether the supervisor's timekeeper serves this process: it says so in the
@@ -60,7 +58,7 @@ void ipc_call(unsigned ep, unsigned *words) {
   read_words(words, seL4_Call(ep, send_words(words)));
   watch_note(WATCH_BACK, ep, watch_detail(words));
 }
-// The kernel stores a whole seL4_Word badge: 8 bytes on AArch64. Badges are
+// The kernel stores a whole seL4_Word badge, 8 bytes. Badges are
 // the supervisor's small numbers, so the low 32 bits are the badge.
 unsigned ipc_receive(unsigned ep, unsigned *words) {
   seL4_Word badge = 0;
@@ -82,30 +80,17 @@ unsigned ipc_try_receive(unsigned ep,unsigned *words) {
 }
 void ipc_reply(unsigned *words) { IPC_REPLY(REPLY_SLOT, send_words(words)); }
 unsigned ticks_per_ms;
-// The generic timer's virtual counter (CNTVCT) and its frequency (CNTFRQ):
-// CP15 on AArch32, system registers on AArch64 (as runtime/arch/mod.rs).
-// ticks() is the counter's low 32 bits on both.
+// The generic timer's virtual counter (CNTVCT) and its frequency (CNTFRQ),
+// as runtime/arch/mod.rs reads them. ticks() is the counter's low 32 bits.
 uint32_t ticks(void) {
-#if defined(__aarch64__)
   uint64_t count;
   __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(count));
   return (uint32_t)count;
-#else
-  uint32_t lo, hi;
-  __asm__ volatile("isb; mrrc p15,1,%0,%1,c14" : "=r"(lo), "=r"(hi));
-  return lo;
-#endif
 }
 void clock_init(void) {
-#if defined(__aarch64__)
   uint64_t freq;
   __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
   ticks_per_ms = (unsigned)(freq / 1000);
-#else
-  unsigned freq;
-  __asm__ volatile("mrc p15,0,%0,c14,c0,0" : "=r"(freq));
-  ticks_per_ms = freq / 1000;
-#endif
 }
 // The timekeeper, for this process (platform/sel4/include/timekeeper.h).
 unsigned timekeeper_live(void) { return tk_on; }
@@ -200,9 +185,5 @@ void worker_wait(unsigned cap) { seL4_Wait(cap, 0); }
 // the display engine reads it. `cap` is its own VSpace; the kernel refuses a
 // range across a frame, so the caller cleans one frame at a time.
 int vspace_clean(unsigned cap, unsigned long start, unsigned long end) {
-#if defined(__aarch64__)
   return seL4_ARM_VSpace_Clean_Data(cap, start, end);
-#else
-  return seL4_ARM_PageDirectory_Clean_Data(cap, start, end);
-#endif
 }

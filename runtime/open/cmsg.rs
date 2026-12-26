@@ -1,8 +1,7 @@
 //! Linux `struct cmsghdr` codec for `SOL_SOCKET` / `SCM_RIGHTS` FD passing.
 //!
-//! Handles both 64-bit (AArch64: 16-byte header, 8-byte alignment, 64-bit
-//! `cmsg_len`) and 32-bit (AArch32: 12-byte header, 4-byte alignment, 32-bit
-//! `cmsg_len`) ABIs. Pure: unit-tested on the host.
+//! A header is 16 bytes (`cmsg_len`, level, type) and messages are 8-byte
+//! aligned. Pure: unit-tested on the host.
 use alloc::vec::Vec;
 
 pub const SOL_SOCKET: u32 = 1;
@@ -12,77 +11,53 @@ pub const SCM_MAX_FD: usize = 253;
 pub const EINVAL: i32 = -22;
 pub const EOPNOTSUPP: i32 = -95;
 
-#[inline]
-pub const fn header_len(word_bytes: usize) -> usize {
-    word_bytes + 8
-}
-
-#[inline]
-pub const fn align_up(len: usize, word_bytes: usize) -> usize {
-    let mask = word_bytes - 1;
-    (len + mask) & !mask
-}
+/// struct cmsghdr: cmsg_len (8), cmsg_level (4), cmsg_type (4).
+const HEADER: usize = 16;
 
 /// Parse all `SCM_RIGHTS` file descriptors from a `msg_control` byte buffer.
-pub fn decode_rights(word_bytes: usize, control: &[u8]) -> Result<Vec<i32>, i32> {
-    let hdr = header_len(word_bytes);
+pub fn decode_rights(control: &[u8]) -> Result<Vec<i32>, i32> {
     let mut fds = Vec::new();
     let mut pos = 0usize;
-    while pos + hdr <= control.len() {
-        let cmsg_len = if word_bytes == 8 {
-            u64::from_le_bytes(control[pos..pos + 8].try_into().unwrap()) as usize
-        } else {
-            u32::from_le_bytes(control[pos..pos + 4].try_into().unwrap()) as usize
-        };
-        let level = u32::from_le_bytes(control[pos + word_bytes..pos + word_bytes + 4].try_into().unwrap());
-        let kind = u32::from_le_bytes(control[pos + word_bytes + 4..pos + word_bytes + 8].try_into().unwrap());
-        if cmsg_len < hdr || cmsg_len > control.len() - pos {
+    while pos + HEADER <= control.len() {
+        let cmsg_len = u64::from_le_bytes(control[pos..pos + 8].try_into().unwrap()) as usize;
+        let level = u32::from_le_bytes(control[pos + 8..pos + 12].try_into().unwrap());
+        let kind = u32::from_le_bytes(control[pos + 12..pos + 16].try_into().unwrap());
+        if cmsg_len < HEADER || cmsg_len > control.len() - pos {
             return Err(EINVAL);
         }
         if level != SOL_SOCKET || kind != SCM_RIGHTS {
             return Err(EOPNOTSUPP);
         }
-        let payload = &control[pos + hdr..pos + cmsg_len];
+        let payload = &control[pos + HEADER..pos + cmsg_len];
         if payload.len() % 4 != 0 || fds.len() + payload.len() / 4 > SCM_MAX_FD {
             return Err(EINVAL);
         }
         for raw in payload.chunks_exact(4) {
             fds.push(i32::from_le_bytes(raw.try_into().unwrap()));
         }
-        let step = align_up(cmsg_len, word_bytes);
-        if step == 0 {
-            break;
-        }
-        pos = pos.saturating_add(step);
+        pos += cmsg_len.next_multiple_of(8);
     }
     Ok(fds)
 }
 
 /// Maximum number of FDs that fit into a `msg_control` buffer of `capacity` bytes.
-pub fn max_fds(word_bytes: usize, capacity: usize) -> usize {
-    let hdr = header_len(word_bytes);
-    capacity.saturating_sub(hdr) / 4
+pub fn max_fds(capacity: usize) -> usize {
+    capacity.saturating_sub(HEADER) / 4
 }
 
 /// Encode `fds` as a single `SOL_SOCKET` / `SCM_RIGHTS` control message.
 /// Returns the encoded bytes (empty if `fds` is empty).
-pub fn encode_rights(word_bytes: usize, fds: &[i32]) -> Vec<u8> {
+pub fn encode_rights(fds: &[i32]) -> Vec<u8> {
     if fds.is_empty() {
         return Vec::new();
     }
-    let hdr = header_len(word_bytes);
-    let cmsg_len = hdr + fds.len() * 4;
-    let padded = align_up(cmsg_len, word_bytes);
-    let mut out = alloc::vec![0u8; padded];
-    if word_bytes == 8 {
-        out[..8].copy_from_slice(&(cmsg_len as u64).to_le_bytes());
-    } else {
-        out[..4].copy_from_slice(&(cmsg_len as u32).to_le_bytes());
-    }
-    out[word_bytes..word_bytes + 4].copy_from_slice(&SOL_SOCKET.to_le_bytes());
-    out[word_bytes + 4..word_bytes + 8].copy_from_slice(&SCM_RIGHTS.to_le_bytes());
+    let cmsg_len = HEADER + fds.len() * 4;
+    let mut out = alloc::vec![0u8; cmsg_len.next_multiple_of(8)];
+    out[..8].copy_from_slice(&(cmsg_len as u64).to_le_bytes());
+    out[8..12].copy_from_slice(&SOL_SOCKET.to_le_bytes());
+    out[12..16].copy_from_slice(&SCM_RIGHTS.to_le_bytes());
     for (k, &fd) in fds.iter().enumerate() {
-        let at = hdr + k * 4;
+        let at = HEADER + k * 4;
         out[at..at + 4].copy_from_slice(&fd.to_le_bytes());
     }
     out
@@ -93,34 +68,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_aarch64_and_aarch32() {
-        for word in [4usize, 8usize] {
-            let encoded = encode_rights(word, &[3, 7, 11]);
-            assert_eq!(encoded.len() % word, 0);
-            assert_eq!(decode_rights(word, &encoded), Ok(alloc::vec![3, 7, 11]));
-            assert_eq!(max_fds(word, encoded.len()), if word == 8 { 4 } else { 3 });
-        }
+    fn descriptors_round_trip() {
+        let encoded = encode_rights(&[3, 7, 11]);
+        // One header, three descriptors, padded: as CMSG_LEN and CMSG_SPACE say.
+        assert_eq!((encoded.len(), encoded[0]), (32, 28));
+        assert_eq!(decode_rights(&encoded), Ok(alloc::vec![3, 7, 11]));
+        assert_eq!(max_fds(encoded.len()), 4);
     }
 
     #[test]
     fn rejects_bad_level_and_truncated_header() {
-        let mut buf = encode_rights(8, &[5]);
+        let mut buf = encode_rights(&[5]);
         buf[8..12].copy_from_slice(&99u32.to_le_bytes());
-        assert_eq!(decode_rights(8, &buf), Err(EOPNOTSUPP));
-        let mut short = encode_rights(8, &[5]);
+        assert_eq!(decode_rights(&buf), Err(EOPNOTSUPP));
+        let mut short = encode_rights(&[5]);
         short[..8].copy_from_slice(&8u64.to_le_bytes());
-        assert_eq!(decode_rights(8, &short), Err(EINVAL));
+        assert_eq!(decode_rights(&short), Err(EINVAL));
+        // Longer than the buffer, by a little and by more than it can hold.
+        for len in [32u64, u64::MAX, u64::MAX - 7] {
+            short[..8].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(decode_rights(&short), Err(EINVAL));
+        }
     }
 
     #[test]
     fn unpadded_exact_capacity_still_decodes() {
-        for word in [4usize, 8usize] {
-            for cap in 0..=64usize {
-                let fds: Vec<i32> = (0..max_fds(word, cap) as i32).collect();
-                let encoded = encode_rights(word, &fds);
-                let len = encoded.len().min(cap);
-                assert_eq!(decode_rights(word, &encoded[..len]), Ok(fds));
-            }
+        for cap in 0..=64usize {
+            let fds: Vec<i32> = (0..max_fds(cap) as i32).collect();
+            let encoded = encode_rights(&fds);
+            let len = encoded.len().min(cap);
+            assert_eq!(decode_rights(&encoded[..len]), Ok(fds));
         }
     }
 }

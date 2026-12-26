@@ -1,15 +1,11 @@
-//! Everything that differs between the AArch32 and AArch64 ports, in one place.
+//! What this system knows about AArch64 and its Linux ABI, in one place.
 //!
-//! Pure `no_std` code with no kernel access: the two `Abi` tables, decoding of
-//! the kernel's fault messages into Linux system calls, the thread register
-//! layouts, the page-table walk that maps one frame, ELF32/ELF64 parsing and
-//! the initial user stack. The kernel is reached only through the `Kernel`
-//! trait, so the same code runs on the host against a model of seL4's page
-//! tables (tests/host.rs) and on the target (targets/qemu64/root.rs).
-//!
-//! Both tables are always compiled, whatever the target: a test on a 64-bit
-//! Mac checks the AArch32 one too. `NATIVE` is the table of the target being
-//! built.
+//! Pure `no_std` code with no kernel access: the sizes and register places the
+//! kernel fixes, decoding of its fault messages into Linux system calls, the
+//! page-table walk that maps one frame, ELF parsing and the initial user
+//! stack. The kernel is reached only through the `Kernel` trait, so the same
+//! code runs on the host against a model of seL4's page tables
+//! (tests/host.rs) and on the target (targets/qemu64/root.rs).
 
 #[path = "linux.rs"]
 pub mod linux;
@@ -22,148 +18,69 @@ pub mod enter64;
 #[path = "vdso64.rs"]
 pub mod vdso64;
 
-/// A machine word of the *described* architecture, wide enough for both.
+/// A machine word.
 pub type Word = u64;
 
-/// What differs between the two user ABIs.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Abi {
-    pub name: &'static str,
-    pub word_bits: u32,
-    /// ELF e_ident[EI_CLASS] and e_machine of a program for this ABI.
-    pub elf_class: u8,
-    pub elf_machine: u16,
-    /// One past the highest user address the kernel configuration allows.
-    pub user_top: Word,
-    /// Stack alignment at a function call and at process entry.
-    pub stack_align: Word,
-    /// Frame sizes the kernel offers, as address bits, smallest first.
-    pub frame_bits: &'static [u8],
-    /// Address bits spanned by one table at each level below the root,
-    /// outermost first. A frame of `b` bits needs every table whose span is
-    /// larger than `b`.
-    pub table_spans: &'static [u8],
-    /// Words in the kernel's user context (seL4_UserContext), and where the
-    /// fields this code sets live in it.
-    pub context_words: usize,
-    pub context_pc: usize,
-    pub context_sp: usize,
-    pub context_status: usize,
-    pub context_arg0: usize,
-    /// The thread-pointer register an ordinary user thread reads its TLS from.
-    pub context_tls: usize,
-    /// The status register value of a fresh user thread.
-    pub user_status: Word,
-    /// Status-register bit that says the faulting instruction was 2 bytes long
-    /// (Thumb), or 0 when every instruction is 4 bytes.
-    pub status_short_instruction: Word,
-    /// Whether the kernel's TLS register is written with a system call
-    /// (AArch32: TPIDRURO through seL4_TCB_SetTLSBase) or by the thread itself
-    /// (AArch64: `msr tpidr_el0`, saved and restored with the context).
-    pub tls_by_syscall: bool,
-    /// Linux `AT_PLATFORM` string and the page size reported in `AT_PAGESZ`.
-    pub platform: &'static str,
-    pub page_size: Word,
+/// e_machine of a program (EM_AARCH64).
+pub const ELF_MACHINE: u16 = 183;
+/// One past the highest user address the kernel configuration allows.
+pub const USER_TOP: Word = 0x0000_8000_0000_0000;
+/// Stack alignment at a function call and at process entry.
+pub const STACK_ALIGN: Word = 16;
+/// The page size reported in `AT_PAGESZ`.
+pub const PAGE_SIZE: Word = 4096;
+/// Frame sizes the kernel offers, as address bits, smallest first.
+pub const FRAME_BITS: [u8; 3] = [12, 21, 30];
+/// Address bits spanned by one table at each level below the root, outermost
+/// first. A frame of `b` bits needs every table whose span is larger than `b`.
+pub const TABLE_SPANS: [u8; 3] = [39, 30, 21];
+
+/// Is `[address, address + length)` a non-empty range of user addresses?
+pub fn user_range(address: Word, length: Word) -> bool {
+    length != 0 && address.checked_add(length).is_some_and(|end| end <= USER_TOP)
+}
+/// How many page tables lie between the root and a frame of `bits`.
+pub fn tables_for(bits: u8) -> usize {
+    TABLE_SPANS.iter().filter(|&&span| span > bits).count()
 }
 
-pub const AARCH32: Abi = Abi {
-    name: "aarch32",
-    word_bits: 32,
-    elf_class: 1,
-    elf_machine: 40,
-    user_top: 0xe000_0000,
-    stack_align: 8,
-    frame_bits: &[12, 16, 20, 24],
-    table_spans: &[20],
-    // pc sp cpsr r0 r1 r8 r9 r10 r11 r12 r2 r3 r4 r5 r6 r7 r14 tpidrurw tpidruro
-    context_words: 19,
-    context_pc: 0,
-    context_sp: 1,
-    context_status: 2,
-    context_arg0: 3,
-    context_tls: 18,
-    user_status: 0x150, // user mode, asynchronous aborts and FIQ masked
-    status_short_instruction: 1 << 5,
-    tls_by_syscall: true,
-    platform: "v7l",
-    page_size: 4096,
-};
+/// Words in the kernel's user context (seL4_UserContext): pc sp spsr x0..x8
+/// x16 x17 x18 x29 x30 x9..x15 x19..x28 tpidr_el0 tpidrro_el0.
+pub const CONTEXT_WORDS: usize = 36;
+/// Where the fields this code sets live in it.
+pub const CONTEXT_PC: usize = 0;
+pub const CONTEXT_SP: usize = 1;
+pub const CONTEXT_STATUS: usize = 2;
+pub const CONTEXT_ARG0: usize = 3;
+/// tpidr_el0, which a thread reads its TLS from (and sets itself: `msr
+/// tpidr_el0`, saved and restored with the context).
+pub const CONTEXT_TLS: usize = 34;
 
-pub const AARCH64: Abi = Abi {
-    name: "aarch64",
-    word_bits: 64,
-    elf_class: 2,
-    elf_machine: 183,
-    user_top: 0x0000_8000_0000_0000,
-    stack_align: 16,
-    frame_bits: &[12, 21, 30],
-    table_spans: &[39, 30, 21],
-    // pc sp spsr x0..x8 x16 x17 x18 x29 x30 x9..x15 x19..x28 tpidr_el0 tpidrro_el0
-    context_words: 36,
-    context_pc: 0,
-    context_sp: 1,
-    context_status: 2,
-    context_arg0: 3,
-    context_tls: 34,
-    user_status: 0, // EL0t, interrupts enabled
-    status_short_instruction: 0,
-    tls_by_syscall: false,
-    platform: "aarch64",
-    page_size: 4096,
-};
-
-#[cfg(target_pointer_width = "64")]
-pub const NATIVE: &Abi = &AARCH64;
-#[cfg(target_pointer_width = "32")]
-pub const NATIVE: &Abi = &AARCH32;
-
-impl Abi {
-    pub fn word_bytes(&self) -> usize {
-        self.word_bits as usize / 8
-    }
-    /// Is `[address, address + length)` a non-empty range of user addresses?
-    pub fn user_range(&self, address: Word, length: Word) -> bool {
-        length != 0 && address.checked_add(length).is_some_and(|end| end <= self.user_top)
-    }
-    /// How many page tables lie between the root and a frame of `bits`.
-    pub fn tables_for(&self, bits: u8) -> usize {
-        self.table_spans.iter().filter(|&&span| span > bits).count()
-    }
-    /// The fresh context of a thread entering at `pc` with stack `sp`.
-    pub fn start_context(&self, pc: Word, sp: Word, arg0: Word, tls: Word) -> Context {
-        let mut context = Context { words: [0; MAX_CONTEXT] };
-        context.words[self.context_pc] = pc;
-        context.words[self.context_sp] = sp & !(self.stack_align - 1);
-        context.words[self.context_status] = self.user_status;
-        context.words[self.context_arg0] = arg0;
-        context.words[self.context_tls] = tls;
-        context
-    }
-}
-
-pub const MAX_CONTEXT: usize = 36;
-/// seL4_UserContext for either architecture; the first `Abi::context_words` are used.
+/// A thread's registers as the kernel reads and writes them (seL4_UserContext).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context {
-    pub words: [Word; MAX_CONTEXT],
+    pub words: [Word; CONTEXT_WORDS],
+}
+/// The fresh context of a thread entering at `pc` with stack `sp`. Its status
+/// register is 0: EL0t, interrupts enabled.
+pub fn start_context(pc: Word, sp: Word, arg0: Word, tls: Word) -> Context {
+    let mut context = Context { words: [0; CONTEXT_WORDS] };
+    context.words[CONTEXT_PC] = pc;
+    context.words[CONTEXT_SP] = sp & !(STACK_ALIGN - 1);
+    context.words[CONTEXT_ARG0] = arg0;
+    context.words[CONTEXT_TLS] = tls;
+    context
 }
 
 // ---- The generic timer ----------------------------------------------------
 
-/// The virtual counter of the ARM generic timer, which both kernels let user
-/// level read (KernelArmExportVCNTUser). The one place the two instruction
-/// encodings live: CP15 on AArch32, a system register on AArch64.
+/// The virtual counter of the ARM generic timer, which the kernel lets user
+/// level read (KernelArmExportVCNTUser).
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 pub fn counter() -> u64 {
     let ticks: u64;
     unsafe { core::arch::asm!("isb", "mrs {t}, cntvct_el0", t = out(reg) ticks, options(nomem, nostack, preserves_flags)) };
     ticks
-}
-#[cfg(all(target_os = "none", target_arch = "arm"))]
-pub fn counter() -> u64 {
-    let (lo, hi): (u32, u32);
-    unsafe { core::arch::asm!("isb", "mrrc p15, 1, {lo}, {hi}, c14", lo = out(reg) lo, hi = out(reg) hi, options(nomem, nostack, preserves_flags)) };
-    u64::from(hi) << 32 | u64::from(lo)
 }
 /// The counter's frequency in Hz, as the firmware (or QEMU) programmed it.
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
@@ -172,36 +89,28 @@ pub fn counter_frequency() -> u64 {
     unsafe { core::arch::asm!("mrs {f}, cntfrq_el0", f = out(reg) hz, options(nomem, nostack, preserves_flags)) };
     hz & 0xffff_ffff
 }
-#[cfg(all(target_os = "none", target_arch = "arm"))]
-pub fn counter_frequency() -> u64 {
-    let hz: u32;
-    unsafe { core::arch::asm!("mrc p15, 0, {f}, c14, c0, 0", f = out(reg) hz, options(nomem, nostack, preserves_flags)) };
-    u64::from(hz)
-}
 
 // ---- Fault messages -------------------------------------------------------
 
-/// Fault labels (seL4_Fault_tag) of the non-MCS kernels both ports build.
+/// Fault labels (seL4_Fault_tag) of the non-MCS kernel.
 pub const FAULT_CAP: Word = 1;
 pub const FAULT_UNKNOWN_SYSCALL: Word = 2;
 pub const FAULT_USER_EXCEPTION: Word = 3;
 pub const FAULT_VM: Word = 5;
 
-/// The unknown-syscall fault message is laid out alike on both: eight
-/// argument registers, then FaultIP, SP, LR, the status register and the
-/// number the kernel dispatched on.
+/// The unknown-syscall fault message: eight argument registers, then FaultIP,
+/// SP, LR, the status register and the number the kernel dispatched on.
 pub const SYSCALL_WORDS: usize = 13;
 /// Words of that message the kernel copies back into the thread on reply.
 pub const SYSCALL_REPLY_WORDS: usize = 12;
 const MR_IP: usize = 8;
 const MR_SP: usize = 9;
-const MR_STATUS: usize = 11;
 const MR_NUMBER: usize = 12;
 
 /// A Linux system call, as a thread made it.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Syscall {
-    /// The number in the ABI's own numbering (linux::number() names it).
+    /// AArch64's number (linux::aarch64() names it).
     pub number: Word,
     pub args: [Word; 6],
     /// Address of the trapping instruction, and the stack pointer.
@@ -210,58 +119,48 @@ pub struct Syscall {
 }
 
 /// Decode an unknown-syscall fault. `None` when the message is not one a user
-/// thread of this ABI can have produced (a number that is not a Linux number).
+/// thread can have produced (a number that is not a Linux number).
 ///
-/// AArch32: the number is r7, which is also what the kernel reports, because
-/// seL4's own numbers are negative there. AArch64: Linux passes it in x8 and
-/// leaves x7 alone; kernel/sel4/aarch64/linux-svc.patch makes the kernel
-/// dispatch `svc #0` on x8, so the reported number is x8.
-pub fn decode_syscall(abi: &Abi, mrs: &[Word; SYSCALL_WORDS]) -> Option<Syscall> {
-    let mask = if abi.word_bits == 32 { 0xffff_ffff } else { Word::MAX };
-    let number = mrs[MR_NUMBER] & mask;
-    // Linux numbers are small and positive on both. Anything else is not a
-    // system call this runtime knows how to answer.
-    if number >= 0x1_0000 && !(abi.word_bits == 32 && (0x0f_0000..0x0f_0010).contains(&number)) {
+/// Linux passes the number in x8 and leaves x7 alone;
+/// kernel/sel4/aarch64/linux-svc.patch makes the kernel dispatch `svc #0` on
+/// x8, so the reported number is x8.
+pub fn decode_syscall(mrs: &[Word; SYSCALL_WORDS]) -> Option<Syscall> {
+    // Linux numbers are small and positive. Anything else is not a system
+    // call this runtime knows how to answer.
+    if mrs[MR_NUMBER] >= 0x1_0000 {
         return None;
     }
     let mut args = [0; 6];
-    for (i, a) in args.iter_mut().enumerate() {
-        *a = mrs[i] & mask;
-    }
-    Some(Syscall { number, args, pc: mrs[MR_IP] & mask, sp: mrs[MR_SP] & mask })
+    args.copy_from_slice(&mrs[..6]);
+    Some(Syscall { number: mrs[MR_NUMBER], args, pc: mrs[MR_IP], sp: mrs[MR_SP] })
 }
 
 /// Turn the fault message into the reply that returns `value` from the call:
 /// the result register is set and the thread resumes after the instruction.
 /// Every other register in the message is left as the thread had it.
-pub fn syscall_return(abi: &Abi, mrs: &mut [Word; SYSCALL_WORDS], value: i64) {
-    let mask = if abi.word_bits == 32 { 0xffff_ffff } else { Word::MAX };
-    mrs[0] = value as Word & mask;
-    let short = abi.status_short_instruction != 0 && mrs[MR_STATUS] & abi.status_short_instruction != 0;
-    mrs[MR_IP] = mrs[MR_IP].wrapping_add(if short { 2 } else { 4 }) & mask;
+pub fn syscall_return(mrs: &mut [Word; SYSCALL_WORDS], value: i64) {
+    mrs[0] = value as Word;
+    mrs[MR_IP] = mrs[MR_IP].wrapping_add(4);
 }
 
-/// The Open Runtime's AArch32 fork-helper call (signal.rs FORK_NR), which
-/// the AArch64 helper's own number (signal64::FORK_NR) stands for.
-pub const FORK_NR32: u32 = 0xf_0000;
+/// The Open Runtime's fork-helper call as its dispatcher numbers it
+/// (signal.rs FORK_NR); an app's gate makes it as signal64::FORK_NR.
+pub const FORK_CALL: u32 = 0xf_0000;
 
-/// The call a thread of `abi` made, in the one numbering the Open Runtime's
-/// dispatcher, policy and Shield hooks know (AArch32's), and whether its
-/// arguments need the other ABI's structure layouts (compat.rs).
+/// The call a program made, in the one numbering the Open Runtime's
+/// dispatcher, policy and Shield hooks know, and whether its structures need
+/// converting (compat.rs). That numbering is the runtime's own: it is the
+/// 32-bit ARM Linux one, which linux.rs maps every AArch64 number to, and no
+/// program can use it.
 ///
-/// AArch32 numbers pass unchanged. An AArch64 number is translated through
-/// linux.rs, never passed on raw: 63 is AArch64's read but AArch32's dup2.
-/// An AArch64 number the table lacks is None (ENOSYS), and so is every
-/// AArch32-only call (open, fork, the 0xf0000 private range) made by number
-/// from an AArch64 program.
-pub fn internal_call(abi: &Abi, number: Word) -> Option<(u32, linux::Layout)> {
-    if abi.word_bits == 32 {
-        return u32::try_from(number).ok().map(|n| (n, linux::Layout::Same));
-    }
+/// A number is translated, never passed on raw: 63 is AArch64's read but the
+/// dispatcher's dup2. A number the table lacks is None (ENOSYS), and so is
+/// every call only the dispatcher has (open, fork, the 0xf0000 private range).
+pub fn internal_call(number: Word) -> Option<(u32, linux::Layout)> {
     if number == signal64::FORK_NR {
-        return Some((FORK_NR32, linux::Layout::Same));
+        return Some((FORK_CALL, linux::Layout::Same));
     }
-    linux::aarch64(number).map(|call| (u32::from(call.aarch32), call.layout))
+    linux::aarch64(number).map(|call| (u32::from(call.internal), call.layout))
 }
 
 /// A virtual-memory fault: where, at which instruction, and what the thread was doing.
@@ -279,15 +178,14 @@ pub enum Access {
 }
 
 /// Decode a VM fault message (IP, address, prefetch flag, fault status).
-pub fn decode_vm_fault(abi: &Abi, mrs: &[Word; 4]) -> VmFault {
+pub fn decode_vm_fault(mrs: &[Word; 4]) -> VmFault {
     let access = if mrs[2] != 0 {
         Access::Execute
-    } else if abi.word_bits == 32 {
-        // DFSR: WnR is bit 11.
-        if mrs[3] & (1 << 11) != 0 { Access::Write } else { Access::Read }
-    } else {
+    } else if mrs[3] & (1 << 6) != 0 {
         // ESR_EL1 of a data abort from EL0: WnR is bit 6.
-        if mrs[3] & (1 << 6) != 0 { Access::Write } else { Access::Read }
+        Access::Write
+    } else {
+        Access::Read
     };
     VmFault { pc: mrs[0], address: mrs[1], access }
 }
@@ -328,18 +226,18 @@ pub trait Kernel {
 /// Map one frame, creating the page tables the address still lacks.
 ///
 /// The kernel says when a level is missing; each retry adds exactly one, so
-/// the loop is bounded by the ABI's table depth. Returns how many tables it
-/// created. Refuses (without touching the kernel) a frame size the ABI does
+/// the loop is bounded by the table depth. Returns how many tables it
+/// created. Refuses (without touching the kernel) a frame size the kernel does
 /// not have, a misaligned address, and any range outside user space.
-pub fn map_frame<K: Kernel>(abi: &Abi, kernel: &mut K, vspace: usize, frame: usize, va: Word, bits: u8,
+pub fn map_frame<K: Kernel>(kernel: &mut K, vspace: usize, frame: usize, va: Word, bits: u8,
                             protection: Protection, device: bool) -> Result<usize, MapError> {
-    if !abi.frame_bits.contains(&bits) || va & ((1 << bits) - 1) != 0 || !abi.user_range(va, 1 << bits) {
+    if !FRAME_BITS.contains(&bits) || va & ((1 << bits) - 1) != 0 || !user_range(va, 1 << bits) {
         return Err(MapError::Kernel(u32::MAX));
     }
     let mut created = 0;
     loop {
         match kernel.map_frame(frame, vspace, va, bits, protection, device) {
-            Err(MapError::MissingTable) if created < abi.tables_for(bits) => {
+            Err(MapError::MissingTable) if created < tables_for(bits) => {
                 let table = kernel.new_table()?;
                 kernel.map_table(table, vspace, va)?;
                 created += 1;
@@ -384,9 +282,8 @@ pub enum ElfError {
     BadSegment,
 }
 
-/// A parsed ELF32 or ELF64 executable: the entry point and its PT_LOAD segments.
+/// A parsed AArch64 executable: the entry point and its PT_LOAD segments.
 pub struct Elf<'a> {
-    abi: &'a Abi,
     image: &'a [u8],
     pub entry: Word,
     phoff: usize,
@@ -404,30 +301,27 @@ fn le(image: &[u8], offset: usize, bytes: usize) -> Option<Word> {
 }
 
 impl<'a> Elf<'a> {
-    pub fn parse(abi: &'a Abi, image: &'a [u8]) -> Result<Self, ElfError> {
+    pub fn parse(image: &'a [u8]) -> Result<Self, ElfError> {
         let ident = image.get(..16).ok_or(ElfError::Truncated)?;
-        if &ident[..4] != b"\x7fELF" || ident[4] != abi.elf_class || ident[5] != 1 {
+        // 64-bit, little-endian.
+        if &ident[..4] != b"\x7fELF" || ident[4] != 2 || ident[5] != 1 {
             return Err(ElfError::WrongFormat);
         }
-        let wide = abi.elf_class == 2;
-        let field = |o32: usize, o64: usize, b32: usize, b64: usize| {
-            le(image, if wide { o64 } else { o32 }, if wide { b64 } else { b32 }).ok_or(ElfError::Truncated)
-        };
-        if le(image, 18, 2).ok_or(ElfError::Truncated)? != Word::from(abi.elf_machine) {
+        let field = |offset: usize, bytes: usize| le(image, offset, bytes).ok_or(ElfError::Truncated);
+        if field(18, 2)? != Word::from(ELF_MACHINE) {
             return Err(ElfError::WrongFormat);
         }
-        if le(image, 16, 2).ok_or(ElfError::Truncated)? != 2 {
+        if field(16, 2)? != 2 {
             return Err(ElfError::NotStatic);
         }
         let elf = Elf {
-            abi,
             image,
-            entry: field(24, 24, 4, 8)?,
-            phoff: field(28, 32, 4, 8)? as usize,
-            phentsize: field(42, 54, 2, 2)? as usize,
-            phnum: field(44, 56, 2, 2)? as usize,
+            entry: field(24, 8)?,
+            phoff: field(32, 8)? as usize,
+            phentsize: field(54, 2)? as usize,
+            phnum: field(56, 2)? as usize,
         };
-        if elf.phentsize < if wide { 56 } else { 32 } || elf.phnum > 64 {
+        if elf.phentsize < 56 || elf.phnum > 64 {
             return Err(ElfError::WrongFormat);
         }
         // Validate every segment now, so a loader never sees a bad one: each
@@ -438,13 +332,13 @@ impl<'a> Elf<'a> {
         let mut spans = [(0 as Word, 0 as Word); 64];
         for i in 0..elf.phnum {
             if let Some(segment) = elf.segment(i)? {
-                if !abi.user_range(segment.va, segment.memory_bytes.max(1)) {
+                if !user_range(segment.va, segment.memory_bytes.max(1)) {
                     return Err(ElfError::BadSegment);
                 }
                 if segment.memory_bytes == 0 {
                     continue;
                 }
-                let span = segment.page_span(abi.page_size).ok_or(ElfError::BadSegment)?;
+                let span = segment.page_span(PAGE_SIZE).ok_or(ElfError::BadSegment)?;
                 if spans[..loads].iter().any(|&(first, last)| span.0 < last && first < span.1) {
                     return Err(ElfError::BadSegment);
                 }
@@ -454,7 +348,7 @@ impl<'a> Elf<'a> {
                 return Err(ElfError::NotStatic); // PT_INTERP
             }
         }
-        if loads == 0 || !abi.user_range(elf.entry, 4) {
+        if loads == 0 || !user_range(elf.entry, 4) {
             return Err(ElfError::BadSegment);
         }
         Ok(elf)
@@ -468,16 +362,13 @@ impl<'a> Elf<'a> {
         if self.kind(index)? != 1 {
             return Ok(None);
         }
-        let wide = self.abi.elf_class == 2;
-        let get = |o32: usize, o64: usize| {
-            le(self.image, base + if wide { o64 } else { o32 }, if wide { 8 } else { 4 }).ok_or(ElfError::Truncated)
-        };
-        let flags = le(self.image, base + if wide { 4 } else { 24 }, 4).ok_or(ElfError::Truncated)?;
+        let get = |offset: usize| le(self.image, base + offset, 8).ok_or(ElfError::Truncated);
+        let flags = le(self.image, base + 4, 4).ok_or(ElfError::Truncated)?;
         let segment = Segment {
-            offset: get(4, 8)?,
-            va: get(8, 16)?,
-            file_bytes: get(16, 32)?,
-            memory_bytes: get(20, 40)?,
+            offset: get(8)?,
+            va: get(16)?,
+            file_bytes: get(32)?,
+            memory_bytes: get(40)?,
             protection: match (flags & 2 != 0, flags & 1 != 0) {
                 (true, true) => return Err(ElfError::WritableCode),
                 (true, false) => Protection::ReadWrite,
@@ -503,9 +394,8 @@ impl<'a> Elf<'a> {
     /// The bytes of the page at `page_va` (a multiple of the page size) that
     /// come from the file: `(offset in the page, bytes)`. The rest is zero.
     pub fn page_bytes(&self, segment: &Segment, page_va: Word) -> Option<(usize, &'a [u8])> {
-        let page = self.abi.page_size;
         let start = page_va.max(segment.va);
-        let end = (page_va + page).min(segment.va + segment.file_bytes);
+        let end = (page_va + PAGE_SIZE).min(segment.va + segment.file_bytes);
         if start >= end {
             return None;
         }
@@ -525,11 +415,9 @@ pub const AT_RANDOM: Word = 25;
 
 /// Write a process's initial stack into `page`, the memory that will sit just
 /// below `top` (so `page[page.len()-1]` is the byte at `top - 1`): the
-/// argument strings, then, aligned for the ABI, argc, argv, an empty
-/// environment and the auxiliary vector, each in the ABI's word size.
-/// Returns the stack pointer, or `None` when it does not fit.
-pub fn build_stack(abi: &Abi, page: &mut [u8], top: Word, args: &[&[u8]], aux: &[(Word, Word)]) -> Option<Word> {
-    let word = abi.word_bytes();
+/// argument strings, then, aligned, argc, argv, an empty environment and the
+/// auxiliary vector. Returns the stack pointer, or `None` when it does not fit.
+pub fn build_stack(page: &mut [u8], top: Word, args: &[&[u8]], aux: &[(Word, Word)]) -> Option<Word> {
     let base = top.checked_sub(page.len() as Word)?;
     let mut cursor = page.len();
     const MAX_ARGS: usize = 16;
@@ -545,17 +433,17 @@ pub fn build_stack(abi: &Abi, page: &mut [u8], top: Word, args: &[&[u8]], aux: &
     }
     // argc, argv..., 0, envp 0, aux pairs..., AT_NULL pair.
     let words = 1 + args.len() + 1 + 1 + 2 * (aux.len() + 1);
-    cursor = cursor.checked_sub(words * word)?;
+    cursor = cursor.checked_sub(words * 8)?;
     // `base` must itself be aligned (it is a page boundary in practice).
-    if base & (abi.stack_align - 1) != 0 {
+    if base & (STACK_ALIGN - 1) != 0 {
         return None;
     }
-    cursor &= !(abi.stack_align as usize - 1);
+    cursor &= !(STACK_ALIGN as usize - 1);
     let sp = base + cursor as Word;
     let mut at = cursor;
     let mut put = |value: Word, page: &mut [u8]| {
-        page[at..at + word].copy_from_slice(&value.to_le_bytes()[..word]);
-        at += word;
+        page[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        at += 8;
     };
     put(args.len() as Word, page);
     for pointer in &pointers[..args.len()] {

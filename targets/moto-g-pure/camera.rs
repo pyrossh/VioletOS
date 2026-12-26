@@ -743,9 +743,6 @@ extern "C" {
 /// camera_frames): four 1 MiB sections (slots 8 to 11) on AArch32, two 2 MiB
 /// frames (slots 8 and 9) on AArch64, which has no 1 MiB frame.
 const FRAME_SLOT: u32 = 8;
-#[cfg(not(target_arch = "aarch64"))]
-const FRAME_BITS: u32 = 20;
-#[cfg(target_arch = "aarch64")]
 const FRAME_BITS: u32 = 21;
 const SECTION: usize = 1 << FRAME_BITS;
 /// Drop cached lines of [offset, offset + len) that CAMSV has just written.

@@ -35,17 +35,6 @@ pub fn now_us() -> u64 {
     (u128::from(counter()) * 1000 / u128::from(unsafe { ticks_per_ms }.max(1))) as u64
 }
 
-/// The 64-bit virtual counter: CP15 on AArch32, CNTVCT_EL0 on AArch64.
-#[cfg(target_arch = "arm")]
-pub fn counter() -> u64 {
-    let (lo, hi): (u32, u32);
-    unsafe {
-        core::arch::asm!("isb", "mrrc p15, 1, {lo}, {hi}, c14", lo = out(reg) lo, hi = out(reg) hi,
-            options(nomem, nostack, preserves_flags));
-    }
-    u64::from(hi) << 32 | u64::from(lo)
-}
-#[cfg(target_arch = "aarch64")]
 pub fn counter() -> u64 {
     let count: u64;
     unsafe {

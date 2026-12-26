@@ -3,9 +3,9 @@
 //! and HCI then travels in STP channel 0 beside WMT (wmt.rs).
 //!
 //! Open apps reach the controller through two pages shared with the
-//! process that runs the HCI multiplexer: the Bluetooth service on AArch64
-//! (services/bluetooth), the Open Runtime on AArch32 (runtime/open/hci.rs
-//! has the same layout; "the multiplexer" below). At 0x0b040000 here:
+//! process that runs the HCI multiplexer, the Bluetooth service
+//! (services/bluetooth; runtime/open/hci.rs has the same layout; "the
+//! multiplexer" below). At 0x0b040000 here:
 //! word 0 magic "HCI1" (Radio), 1 state, 2 last error (Radio), 3 power
 //! request (the multiplexer: 1 on), 4 bytes queued for the controller in total
 //! (the multiplexer), 5 bytes of them sent (Radio), 6 bytes received in total

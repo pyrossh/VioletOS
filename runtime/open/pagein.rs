@@ -18,8 +18,8 @@
 //! filled yet (memory.rs `fault_or_wait`) does not wait in the serve loop
 //! for the eMMC and the decryption. Its window of the file becomes a job
 //! here, the thread waits (mod.rs Wait::Page), and the request goes to
-//! Storage, which reads and decrypts on its own core (data.rs `app_send`
-//! on AArch32; on AArch64 the file bridge makes it: datalink.rs). Each pass
+//! Storage, which reads and decrypts on its own core (the file bridge makes
+//! it: datalink.rs). Each pass
 //! of the loop asks for the answer once (`poll`); when it has landed, the
 //! loop copies it into the object (FILE_FILL, a memory copy) and names the
 //! threads that waited, which are answered and fault again: their pages are

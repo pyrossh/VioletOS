@@ -1,14 +1,10 @@
 //! The files apps see, by path: `Files`, which the system calls and the
 //! runtime's own saves use.
 //!
-//! On AArch32 it is the in-memory file system itself (fs.rs, with the
-//! operations of fileops.rs): the /apps image, the writable layer and /data,
-//! which data.rs writes back to Storage.
-//!
-//! On AArch64 (and in the host tests, tests/integration filebridge.rs) /data
-//! is the file bridge's (component 29, services/files),
-//! which holds Storage's window and the write-back: every path under /data
-//! goes there (datalink.rs), the rest stays here. A call an app makes names
+//! The /apps image and the writable layer are here, in memory (fs.rs, with
+//! the operations of fileops.rs). /data is the file bridge's (component 29,
+//! services/files), which holds Storage's window and the write-back: every
+//! path under /data goes there (datalink.rs). A call an app makes names
 //! the app (`Who`: its owner and the manifest it runs under, `Runtime::who`)
 //! and the bridge applies the policy's path rule to it again, so an app's
 //! calls reach only its own view; the runtime's own requests (its settings,
@@ -16,82 +12,10 @@
 //! name nobody (`Who::RUNTIME`). `contents` and `writable`, which lend the
 //! bytes themselves, are for the files here only: a /data file is read and
 //! written through `with`, `read_at`, `write_as` and `replace`.
-#[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-use super::fs::{Fs, Stat};
-#[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-use alloc::{string::String, vec::Vec};
 
-#[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-pub type Files = Fs;
-#[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-pub type Who = ();
 
-/// AArch32: the app named in a call changes nothing (the runtime holds /data).
-#[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-impl Fs {
-    pub fn local(&self) -> &Fs {
-        self
-    }
-    pub fn local_mut(&mut self) -> &mut Fs {
-        self
-    }
-    #[inline]
-    pub fn stat_as(&self, _: &Who, path: &str) -> Option<Stat> {
-        self.stat(path)
-    }
-    #[inline]
-    pub fn list_as(&self, _: &Who, path: &str) -> Vec<(String, bool)> {
-        self.list(path)
-    }
-    #[inline]
-    pub fn mkdir_as(&mut self, _: &Who, path: &str) -> Result<(), i32> {
-        self.mkdir(path)
-    }
-    #[inline]
-    pub fn unlink_as(&mut self, _: &Who, path: &str, dir: bool) -> Result<(), i32> {
-        self.unlink(path, dir)
-    }
-    #[inline]
-    pub fn rename_as(&mut self, _: &Who, from: &str, to: &str) -> Result<(), i32> {
-        self.rename(from, to)
-    }
-    #[inline]
-    pub fn create_as(&mut self, _: &Who, path: &str, create: bool, truncate: bool, now: u32) -> bool {
-        self.create(path, create, truncate, now)
-    }
-    #[inline]
-    pub fn write_as(&mut self, _: &Who, path: &str, at: u64, append: bool, data: &[u8], now: u32) -> Result<super::fileops::Written, i32> {
-        self.write_at(path, at, append, data, now)
-    }
-    #[inline]
-    pub fn resize_as(&mut self, _: &Who, path: &str, len: u64, now: u32) -> Result<(), i32> {
-        self.resize(path, len, now)
-    }
-    #[inline]
-    pub fn read_at_as(&self, _: &Who, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
-        self.read_at(path, offset, len)
-    }
-    #[inline]
-    pub fn mark_twin_dirty(&mut self) {}
-    #[inline]
-    pub fn take_twin_dirty(&mut self) -> bool {
-        false
-    }
-    #[inline]
-    pub fn take_settings_dirty(&mut self) -> bool {
-        false
-    }
-}
-#[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-impl super::Runtime {
-    /// Who app `i` is to the files (nobody but the runtime holds them here).
-    #[inline]
-    pub fn who(&self, _i: usize, _path: &str) -> Who {}
-}
 
-#[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
 pub use bridged::*;
-#[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
 mod bridged {
     use super::super::data;
     use super::super::fs::{Fs, Stat, S_IFDIR, S_IFMT};

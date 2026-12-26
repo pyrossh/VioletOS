@@ -16,9 +16,14 @@
 use crate::kernel::{self, clock, serial, Screen, Touch};
 use crate::open::front::Touched;
 use crate::open::policy::Cap;
-use crate::open::vma::Access;
+use crate::open::vma::{Access, Va};
 use crate::open::{self, entropy, fs, lifecycle, manifest, names, pool, shield, slots, trusted_ui, Entry, Runtime, Store, MAX_APPS};
 pub use crate::open::syscall::*;
+
+/// The programs a World loads.
+#[path = "../../runtime/open/tests/elf64.rs"]
+mod elf64;
+pub use elf64::elf;
 
 /// What is in the boot image: programs under /apps with their manifests,
 /// and any other file.
@@ -28,36 +33,13 @@ pub struct Image {
     manifests: String,
 }
 
-/// A small static ARM program like the shipped apps: constants, code, and
+/// A small static program like the shipped apps: constants, code, and
 /// data + bss, each in its own 64 KiB pages. `tag` makes its bytes (and so
 /// its hash) differ from another app's.
 pub fn program(tag: &str) -> Vec<u8> {
     let mut rodata = vec![0x11u8; 0xd8c];
     rodata[..tag.len().min(64)].copy_from_slice(&tag.as_bytes()[..tag.len().min(64)]);
     elf(2, 0x20d90, &[(0x10000, rodata, 0xd8c, 4), (0x20d90, vec![0x22; 0x8f60], 0x8f60, 5), (0x39cf0, vec![0x33; 0x3c], 0x12310, 6)])
-}
-/// A 32-bit ARM ELF with the given PT_LOAD segments: (vaddr, file bytes, memsz, PF_* flags).
-pub fn elf(kind: u16, entry: u32, segments: &[(u32, Vec<u8>, u32, u32)]) -> Vec<u8> {
-    let phnum = segments.len();
-    let mut image = vec![0u8; 52 + 32 * phnum];
-    image[..4].copy_from_slice(b"\x7fELF");
-    image[4] = 1;
-    image[5] = 1;
-    image[16..18].copy_from_slice(&kind.to_le_bytes());
-    image[18..20].copy_from_slice(&40u16.to_le_bytes());
-    image[24..28].copy_from_slice(&entry.to_le_bytes());
-    image[28..32].copy_from_slice(&52u32.to_le_bytes());
-    image[42..44].copy_from_slice(&32u16.to_le_bytes());
-    image[44..46].copy_from_slice(&(phnum as u16).to_le_bytes());
-    for (i, (vaddr, bytes, memsz, flags)) in segments.iter().enumerate() {
-        let offset = image.len() as u32;
-        image.extend_from_slice(bytes);
-        let h = 52 + 32 * i;
-        for (k, w) in [1, offset, *vaddr, *vaddr, bytes.len() as u32, *memsz, *flags, 0x10000].iter().enumerate() {
-            image[h + 4 * k..h + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
-        }
-    }
-    image
 }
 
 impl Image {
@@ -498,70 +480,79 @@ pub struct AppHandle<'a> {
     i: usize,
 }
 
-fn result(r: i32) -> Result<i32, i32> {
-    if r < 0 && r > -4096 { Err(r) } else { Ok(r) }
+fn result(r: i64) -> Result<i32, i32> {
+    address(r).map(|r| r as i32)
+}
+/// The answer of a call that answers an address (mmap).
+fn address(r: i64) -> Result<Va, i32> {
+    if r < 0 && r > -4096 { Err(r as i32) } else { Ok(r as Va) }
 }
 
 impl AppHandle<'_> {
     pub fn pid(&self) -> u32 {
         self.w.rt.apps[self.i].as_ref().unwrap().pid
     }
-    /// A raw Linux ARM system call: number and r0..r5.
-    pub fn syscall(&mut self, n: u32, a: [u32; 6]) -> i32 {
-        let r = self.w.rt.syscall(self.i, n, a);
+    /// A call by the dispatcher's own number (runtime/arch/linux.rs), its
+    /// arguments as the registers hold them. What the app sees in x0.
+    pub fn syscall(&mut self, n: u32, v: [u64; 6]) -> i64 {
+        use crate::open::arch::enter64::{narrow, NOWHERE};
+        self.dispatch(n, v.map(|x| narrow(x).unwrap_or(NOWHERE)), v)
+    }
+    fn dispatch(&mut self, n: u32, a: [u32; 6], v: [u64; 6]) -> i64 {
+        let r = self.w.rt.syscall(self.i, n, a, v);
         self.w.settle();
         r
     }
-    /// A raw Linux AArch64 system call: number (x8) and x0..x5, entering the
-    /// same dispatch through the shipped translation (runtime/arch/enter64.rs
-    /// `translate`), as the 64-bit runtime does (runtime/open/abi64.rs): an
-    /// AArch64 number the table lacks is ENOSYS and never reaches the
-    /// dispatch raw, an address or size of 4 GiB or more (sign-extended
-    /// included) and any other word that is not a sign-extended int names no
-    /// app memory (enter64 NOWHERE) rather than a low address, and register
-    /// pairs (lseek, pread64, mmap's byte offset...) are rewritten. The x0
-    /// returned is the one the thread gets back (enter64 `widen`, as
-    /// runtime/open/sys.rs `calls` sends it). Structures the 64-bit runtime
-    /// converts after the call (`After`) are not in this stand-in.
-    pub fn syscall64(&mut self, n: u64, a: [u64; 6]) -> i64 {
+    /// A system call as an app makes it: number (x8) and x0..x5, entering the
+    /// dispatch through the shipped translation (runtime/arch/enter64.rs
+    /// `translate`), as the runtime does (runtime/open/abi64.rs): a number
+    /// the table lacks is ENOSYS and never reaches the dispatch raw, addresses
+    /// and sizes go in whole, and pairs (lseek, pread64, mmap's byte
+    /// offset...) are rewritten. The x0 returned is the one the thread gets
+    /// back (enter64 `widen`, as runtime/open/sys.rs `calls` sends it).
+    /// Structures the runtime converts after the call (`After`) are not in
+    /// this stand-in.
+    pub fn svc(&mut self, n: u64, x: [u64; 6]) -> i64 {
         use crate::open::arch::enter64::{translate, widen, After, Entry};
-        const SVC: u32 = 0x1_0000;
-        let mut wide = [0u64; 16];
-        wide[..6].copy_from_slice(&a);
-        (wide[8], wide[12]) = (u64::from(SVC), n);
-        let mut shown: [u32; 16] = core::array::from_fn(|k| wide[k] as u32);
-        let r = match translate(n, a) {
-            Entry::Answer(e) => e,
-            Entry::Call { number, args, after: After::None, .. } => {
+        const SVC: u64 = 0x1000_0001_0000;
+        let mut regs = [0u64; 16];
+        regs[..6].copy_from_slice(&x);
+        (regs[8], regs[12]) = (SVC, n);
+        let mut shown: [u32; 16] = core::array::from_fn(|k| regs[k] as u32);
+        let r = match translate(n, x) {
+            Entry::Answer(e) => e.into(),
+            Entry::Call { number, args, wide, after: After::None } => {
                 shown[..6].copy_from_slice(&args);
                 shown[7] = number;
-                self.syscall(number, args)
+                self.dispatch(number, args, wide)
             }
-            Entry::Call { after, .. } => panic!("AArch64 call {n} needs {after:?} after it, not in this stand-in"),
+            Entry::Call { after, .. } => panic!("call {n} needs {after:?} after it, not in this stand-in"),
         };
         let mut answer = [0u32; 9];
         answer[..8].copy_from_slice(&shown[..8]);
-        (answer[0], answer[8]) = (r as u32, SVC + 4);
+        (answer[0], answer[8]) = (r as u32, SVC as u32 + 4);
+        // mmap and brk answer a whole address (sys.rs `set_result`).
+        let whole = matches!(n, 214 | 222).then_some((r as u32, r as u64));
         let mut out = [0u64; 16];
-        widen(true, &wide, &shown, &answer, None, &mut out);
+        widen(true, &regs, &shown, &answer, whole, &mut out);
         out[0] as i64
     }
     /// Put a NUL-terminated string in the app's memory; its address.
-    pub fn string(&mut self, at: u32, s: &str) -> u32 {
+    pub fn string(&mut self, at: Va, s: &str) -> Va {
         let rt = &mut self.w.rt;
         let app = rt.apps[self.i].as_mut().unwrap();
         let va = app.scratch + at;
         let mut bytes = s.as_bytes().to_vec();
         bytes.push(0);
-        assert!(app.space.write(&mut rt.k, &mut rt.pool, va.into(), &bytes), "the app's stack takes the string");
+        assert!(app.space.write(&mut rt.k, &mut rt.pool, va, &bytes), "the app's stack takes the string");
         va
     }
     pub fn open(&mut self, path: &str, flags: u32) -> Result<i32, i32> {
         let p = self.string(0, path);
-        result(self.syscall(5, [p, flags, 0o644, 0, 0, 0]))
+        result(self.syscall(5, [p, flags.into(), 0o644, 0, 0, 0]))
     }
     pub fn close(&mut self, fd: i32) -> Result<i32, i32> {
-        result(self.syscall(6, [fd as u32, 0, 0, 0, 0, 0]))
+        result(self.syscall(6, [fd as u64, 0, 0, 0, 0, 0]))
     }
     pub fn stat(&mut self, path: &str) -> Result<i32, i32> {
         let p = self.string(0, path);
@@ -596,25 +587,26 @@ impl AppHandle<'_> {
         let rt = &mut self.w.rt;
         let app = rt.apps[self.i].as_mut().unwrap();
         let va = app.scratch + 0x1000;
-        assert!(app.space.write(&mut rt.k, &mut rt.pool, va.into(), data));
-        result(self.syscall(4, [fd as u32, va, data.len() as u32, 0, 0, 0]))
+        assert!(app.space.write(&mut rt.k, &mut rt.pool, va, data));
+        result(self.syscall(4, [fd as u64, va, data.len() as u64, 0, 0, 0]))
     }
-    /// ftruncate(fd, len) (93) or ftruncate64 (194, the length in r2:r3 as EABI passes it).
+    /// ftruncate(fd, len), as the dispatcher's ftruncate (93) or, as an app's
+    /// call enters it, ftruncate64 (194, the length in two words).
     pub fn ftruncate(&mut self, fd: i32, len: u32, wide: bool) -> Result<i32, i32> {
-        result(if wide { self.syscall(194, [fd as u32, 0, len, 0, 0, 0]) } else { self.syscall(93, [fd as u32, len, 0, 0, 0, 0]) })
+        result(if wide { self.syscall(194, [fd as u64, 0, len.into(), 0, 0, 0]) } else { self.syscall(93, [fd as u64, len.into(), 0, 0, 0, 0]) })
     }
     /// truncate(path, len).
     pub fn truncate(&mut self, path: &str, len: u32) -> Result<i32, i32> {
         let p = self.string(0, path);
-        result(self.syscall(92, [p, len, 0, 0, 0, 0]))
+        result(self.syscall(92, [p, len.into(), 0, 0, 0, 0]))
     }
     pub fn read(&mut self, fd: i32, max: u32) -> Result<Vec<u8>, i32> {
         let va = self.w.rt.apps[self.i].as_ref().unwrap().scratch + 0x1000;
-        let n = result(self.syscall(3, [fd as u32, va, max.min(0x1000), 0, 0, 0]))? as usize;
+        let n = result(self.syscall(3, [fd as u64, va, max.min(0x1000).into(), 0, 0, 0]))? as usize;
         let rt = &mut self.w.rt;
         let mut out = vec![0u8; n];
         let app = rt.apps[self.i].as_mut().unwrap();
-        assert!(app.space.read(&mut rt.k, &mut rt.pool, va.into(), &mut out));
+        assert!(app.space.read(&mut rt.k, &mut rt.pool, va, &mut out));
         Ok(out)
     }
     /// The names open() + getdents show for a directory.
@@ -640,41 +632,40 @@ impl AppHandle<'_> {
     }
     /// socket(domain, type, 0).
     pub fn socket(&mut self, domain: u32, kind: u32) -> Result<i32, i32> {
-        result(self.syscall(281, [domain, kind, 0, 0, 0, 0]))
+        result(self.syscall(281, [domain.into(), kind.into(), 0, 0, 0, 0]))
     }
-    /// mmap2(addr, len, prot, flags, fd, 0): the address, or the error.
-    pub fn mmap(&mut self, addr: u32, len: u32, prot: u32, flags: u32, fd: i32) -> Result<u32, i32> {
-        result(self.syscall(192, [addr, len, prot, flags, fd as u32, 0])).map(|a| a as u32)
+    /// mmap(addr, len, prot, flags, fd, 0): the address, or the error.
+    pub fn mmap(&mut self, addr: Va, len: Va, prot: u32, flags: u32, fd: i32) -> Result<Va, i32> {
+        address(self.syscall(192, [addr, len, prot.into(), flags.into(), fd as u64, 0]))
     }
-    pub fn mprotect(&mut self, addr: u32, len: u32, prot: u32) -> Result<i32, i32> {
-        result(self.syscall(125, [addr, len, prot, 0, 0, 0]))
+    pub fn mprotect(&mut self, addr: Va, len: Va, prot: u32) -> Result<i32, i32> {
+        result(self.syscall(125, [addr, len, prot.into(), 0, 0, 0]))
     }
-    pub fn munmap(&mut self, addr: u32, len: u32) -> Result<i32, i32> {
+    pub fn munmap(&mut self, addr: Va, len: Va) -> Result<i32, i32> {
         result(self.syscall(91, [addr, len, 0, 0, 0, 0]))
     }
-    pub fn brk(&mut self, to: u32) -> u32 {
-        self.syscall(45, [to, 0, 0, 0, 0, 0]) as u32
+    pub fn brk(&mut self, to: Va) -> Va {
+        self.syscall(45, [to, 0, 0, 0, 0, 0]) as Va
     }
     /// rt_sigaction(sig, {handler, flags, 0, mask}, NULL, 8).
-    pub fn sigaction(&mut self, sig: u32, handler: u32, flags: u32) -> Result<i32, i32> {
+    pub fn sigaction(&mut self, sig: u32, handler: Va, flags: u32) -> Result<i32, i32> {
+        use crate::open::arch::compat::{put_sigaction, Sigaction};
         let rt = &mut self.w.rt;
         let app = rt.apps[self.i].as_mut().unwrap();
         let va = app.scratch + 0x1800;
-        let mut b = [0u8; 20];
-        b[..4].copy_from_slice(&handler.to_le_bytes());
-        b[4..8].copy_from_slice(&flags.to_le_bytes());
-        assert!(app.space.write(&mut rt.k, &mut rt.pool, va.into(), &b));
-        result(self.syscall(174, [sig, va, 0, 8, 0, 0]))
+        let b = put_sigaction(&Sigaction { handler, flags: flags.into(), restorer: 0, mask: 0 });
+        assert!(app.space.write(&mut rt.k, &mut rt.pool, va, &b));
+        result(self.syscall(174, [sig.into(), va, 0, 8, 0, 0]))
     }
     pub fn kill(&mut self, pid: i32, sig: u32) -> Result<i32, i32> {
-        result(self.syscall(37, [pid as u32, sig, 0, 0, 0, 0]))
+        result(self.syscall(37, [pid as u64, sig.into(), 0, 0, 0, 0]))
     }
     /// Signals delivered to this app's handlers so far: (signal, handler).
-    pub fn delivered(&self) -> Vec<(u32, u32)> {
+    pub fn delivered(&self) -> Vec<(u32, Va)> {
         self.w.rt.apps[self.i].as_ref().unwrap().delivered.clone()
     }
     /// The app reads, writes or runs memory at `va`.
-    pub fn touch(&mut self, va: u32, access: Access) -> Touched {
+    pub fn touch(&mut self, va: Va, access: Access) -> Touched {
         let r = self.w.rt.touch(self.i, va, access);
         self.w.settle();
         r
@@ -686,18 +677,18 @@ impl AppHandle<'_> {
     pub fn at_random(&self) -> [u8; 16] {
         self.w.rt.apps[self.i].as_ref().unwrap().random
     }
-    pub fn entry(&self) -> u32 {
+    pub fn entry(&self) -> Va {
         self.w.rt.apps[self.i].as_ref().unwrap().entry
     }
-    pub fn sp(&self) -> u32 {
+    pub fn sp(&self) -> Va {
         self.w.rt.apps[self.i].as_ref().unwrap().sp
     }
     pub fn holds(&self, cap: Cap) -> bool {
         self.w.rt.holds(self.i, cap)
     }
     /// The hardware mapping of the page at `va`: (writable, executable).
-    pub fn mapping(&self, va: u32) -> Option<(bool, bool)> {
-        kernel::sys::at(self.w.rt.apps[self.i].as_ref().unwrap().space.pd, va.into())
+    pub fn mapping(&self, va: Va) -> Option<(bool, bool)> {
+        kernel::sys::at(self.w.rt.apps[self.i].as_ref().unwrap().space.pd, va)
     }
 }
 

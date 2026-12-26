@@ -1,6 +1,6 @@
 //! The loader's verified-boot entry point (verified_boot), shared by
-//! verified_lib.rs (its own static library: the AArch32 QEMU loader and
-//! the qemu64 entry stub) and the AArch64 handset loader's one Rust
+//! verified_lib.rs (its own static library: the qemu64 entry stub) and the
+//! handset loader's one Rust
 //! library (targets/moto-g-pure/boot_trace.rs, `--cfg loader_verified`),
 //! which may hold only one panic handler.
 include!(env!("VIOLET_PACKAGE_KEYS_RS"));

@@ -1909,8 +1909,7 @@ mod tests {
 
     #[test]
     fn manager_without_sensor_or_table_only_reports_unsupported() {
-        // A board with no readable sensor and no operating points (the
-        // 32-bit handset image has the sensor but no table).
+        // A board with no readable sensor and no operating points.
         let mut b = Fake::new(&[]);
         let mut m = Manager::new(ZONE, 0);
         for now in 0..20 {

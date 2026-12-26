@@ -212,13 +212,6 @@ pub(super) fn call(m: Message) -> Message {
             if s.enroll_prompt.as_ref().is_some_and(|(pid, _, _)| *pid == gone) {
                 s.enroll_prompt = None;
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                let bt = super::btlink::service();
-                if bt.prompt.up(gone) {
-                    bt.prompt.refused(&mut bt.host);
-                }
-            }
         }
     }
     r
@@ -614,35 +607,6 @@ fn note(what: &str) {
     crate::log!("trusted ui: {}", what);
 }
 
-/// The Bluetooth host's pairing prompt (bluetooth.rs `PairPrompt`): asked
-/// of Display over the app on screen, only while no consent prompt is up
-/// (it waits), never while the phone is locked, asleep or the passcode pad
-/// is up (then the pairing is refused at once: bluetooth.rs `prompt_gate`).
-/// AArch32 only: on AArch64 the Bluetooth service (component 23) asks
-/// Display itself and hears the answer itself; Display takes no pairing
-/// prompt from this process there.
-#[cfg(not(target_arch = "aarch64"))]
-fn bt_prompt() {
-    let s = st();
-    let (blocked, busy) = super::bluetooth::prompt_gate(s.word, s.asleep, s.consent.prompt.is_some(), s.asked.is_some());
-    let front = s.front;
-    let bt = super::btlink::service();
-    match bt.prompt.step(&mut bt.host, front, blocked, busy) {
-        super::bluetooth::PromptAct::Show { pid, text } => {
-            let mut m = Message::new(EXECUTE, SCREEN_PROMPT, sysui::CAP_PAIR).with_arg(pid);
-            m.put_text(&text);
-            if call(m).op == OK {
-                note("pairing prompt");
-            } else {
-                bt.prompt.refused(&mut bt.host);
-            }
-        }
-        super::bluetooth::PromptAct::Withdraw { pid } => {
-            call(Message::new(EXECUTE, SCREEN_PROMPT, 0).with_arg(pid));
-        }
-        super::bluetooth::PromptAct::Nothing => {}
-    }
-}
 
 /// Up to TITLE bytes of a title, zero-padded, for a message's text.
 fn put_title(m: &mut Message, title: &str) {
@@ -729,8 +693,6 @@ impl Runtime {
             let _ = self.fs.unlink("/tmp/.agent-screen", false);
         }
         self.ui_prompt();
-        #[cfg(not(target_arch = "aarch64"))]
-        bt_prompt();
         let app = self.foreground.filter(|&f| self.apps[f].is_some());
         let indicators = (device::mic::active() as u32) * SYNC_MIC | ((self.camera && device::camera::wanted()) as u32) * SYNC_CAM;
         let mut flags = indicators | (self.focused as u32) * SYNC_FOCUSED | (st().asleep as u32) * SYNC_ASLEEP;
@@ -915,21 +877,6 @@ impl Runtime {
         }
         let migration_answer = events & (EV_ANSWER | EV_CREDENTIAL_MIGRATION)
             == (EV_ANSWER | EV_CREDENTIAL_MIGRATION);
-        // A Bluetooth pairing prompt's answer goes to the host (bluetooth.rs
-        // `PairPrompt`; AArch32: on AArch64 it is the Bluetooth service's).
-        #[cfg(not(target_arch = "aarch64"))]
-        let bt_answered = {
-            let bt = super::btlink::service();
-            let up = !migration_answer && events & EV_ANSWER != 0 && bt.prompt.up(answered);
-            if up {
-                let allow = events & EV_ALLOW != 0;
-                bt.prompt.answer(&mut bt.host, answered, allow);
-                note(if allow { "pairing confirmed" } else { "pairing refused" });
-            }
-            up
-        };
-        #[cfg(target_arch = "aarch64")]
-        let bt_answered = false;
         if events & EV_SCREEN_REVOKED != 0 {
             st().screen_share = None;
             let _ = self.fs.unlink("/tmp/.agent-screen", false);
@@ -940,7 +887,6 @@ impl Runtime {
             if let Some(p) = st().release_prompt.as_mut().filter(|p| p.pid == answered) {
                 p.answer = Some(valid && events & EV_ALLOW != 0);
             }
-        } else if bt_answered {
         } else if events & EV_ANSWER != 0 && answered == sysui::SystemAsk::PID {
             let allow = events & EV_ALLOW != 0;
             st().system.closed(allow);

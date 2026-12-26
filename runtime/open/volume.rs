@@ -1,9 +1,8 @@
 //! The Open Runtime's requests to Storage that are not /data's files: the
 //! volume key at boot, the eMMC facts for the log, and the installed apps'
 //! extent (appstore.rs `Medium`: its sectors and its directory's tag). The
-//! module that includes this one (data.rs on AArch32, which reaches Storage
-//! through Runtime and the window itself; datalink.rs on AArch64, which asks
-//! the file bridge to) names `Storage` (a writeback `Port`), `app_call`
+//! module that includes this one (datalink.rs, which asks the file bridge
+//! to reach Storage) names `Storage` (a writeback `Port`), `app_call`
 //! (Runtime's APPSTORE request), `settle` and `WINDOW` (where sectors are).
 use super::writeback;
 use super::writeback::proto::{KeyInfo, Req, APPS_CHECK, APPS_SEAL, DISK_INFO, ENTROPY, UNLOCK};

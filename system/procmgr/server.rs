@@ -207,7 +207,6 @@ impl Server {
                 Ok(none)
             }
             THREAD => self.thread(j, m.value, m.arg, w[0] as u32, w[1] as u32).map(|()| none),
-            STUB => u32::try_from(w[0]).ok().and_then(|t| s?.stub(k, pool, m.value as usize, t)).map(word).ok_or(ENOMEM),
             FAULT => {
                 let access = match m.value & 3 {
                     0 => Access::Read,
@@ -547,9 +546,8 @@ impl Server {
         }
     }
 
-    /// The AArch64 signal gate (and fork helper) in the trampoline page,
-    /// which the app has read-execute and cannot change (abi64.rs).
-    /// The AArch64 signal gate and, in the same page before it, the vDSO and
+    /// The signal gate (and fork helper) in the trampoline page, which the app
+    /// has read-execute and cannot change (abi64.rs), and before it the vDSO and
     /// its clock data (vdso64.rs), counter frequency `hz` and wall-clock base
     /// `wall`: AT_SYSINFO_EHDR (procmgr.rs `vdso_ehdr`) points at the image.
     fn gate64(&mut self, j: usize, hz: u64, wall: u64) -> Result<(), i32> {
@@ -571,7 +569,7 @@ impl Server {
     }
 
     /// New clock data for slot `j`'s vDSO, only into the runtime's whole
-    /// trampoline region (as `stub` asks) and only where its page is there
+    /// trampoline region and only where its page is there
     /// already (written by `gate64`): no page is taken for it.
     fn clock64(&mut self, j: usize, hz: u64, wall: u64) -> Result<(), i32> {
         let s = self.spaces[j].as_mut().ok_or(EINVAL)?;

@@ -6,7 +6,7 @@
 //! That real page tables do the same is the one thing kept in QEMU
 //! (targets/qemu/test_system.py, wxprobe).
 use crate::open::front::Touched;
-use crate::open::vma::Access::{Exec, Read, Write};
+use crate::open::vma::{self, Va, Access::{Exec, Read, Write}};
 use crate::world::*;
 use std::collections::BTreeSet;
 
@@ -19,10 +19,10 @@ const ANON: u32 = 0x22; // MAP_PRIVATE | MAP_ANONYMOUS
 const FIXED: u32 = 0x10;
 const PRIVATE: u32 = 2;
 /// world::program: constants, code, data.
-const CONSTANT: u32 = 0x10000;
-const CODE: u32 = 0x20d90;
-const CODE_PAGE: u32 = 0x20000;
-const DATA: u32 = 0x39cf0;
+const CONSTANT: Va = 0x10000;
+const CODE: Va = 0x20d90;
+const CODE_PAGE: Va = 0x20000;
+const DATA: Va = 0x39cf0;
 
 fn phone() -> (World, usize) {
     let mut w = World::boot(Image::new().app("wxprobe", ""));
@@ -73,7 +73,7 @@ fn nothing_of_the_apps_goes_into_a_page_that_holds_code() {
     let rt = &mut w.rt;
     let app = rt.apps[probe].as_mut().unwrap();
     let mut code = [0u8; 16];
-    assert!(app.space.read(&mut rt.k, &mut rt.pool, u64::from(CODE), &mut code));
+    assert!(app.space.read(&mut rt.k, &mut rt.pool, CODE, &mut code));
     assert_eq!(code, [0x22; 16]);
 }
 
@@ -81,16 +81,16 @@ fn nothing_of_the_apps_goes_into_a_page_that_holds_code() {
 fn the_trampoline_page_is_the_runtimes() {
     let (mut w, probe) = phone();
     let mut p = w.app(probe);
-    let stubs = p.layout().stubs as u32; // (an AArch32 app: a 32-bit address)
+    let stubs = p.layout().stubs;
     p.write_file("/tmp/wxprobe.code", &[0xcc; 4096]).unwrap();
     let shell = p.open("/tmp/wxprobe.code", O_RDWR).unwrap();
     assert_eq!(p.munmap(stubs, 65536), Err(EINVAL));
-    assert_eq!(p.munmap(0xbf10_0000, 0xe0_0000), Err(EINVAL), "munmap of every candidate");
+    assert_eq!(p.munmap(vma::STUBS_BASE, vma::USER_TOP - vma::STUBS_BASE), Err(EINVAL), "munmap of every candidate");
     assert_eq!(p.mmap(stubs, 65536, R, PRIVATE | FIXED, shell), Err(EACCES));
     assert_eq!(p.mmap(stubs + 4096, 4096, R, PRIVATE | FIXED, shell), Err(EACCES));
     assert_eq!(p.mmap(stubs, 65536, RW, ANON | FIXED, -1), Err(EACCES));
     assert_eq!(p.mprotect(stubs, 65536, R), Err(EACCES));
-    assert_eq!(p.syscall(3, [shell as u32, stubs, 8, 0, 0, 0]), EFAULT, "read() into the trampoline page");
+    assert_eq!(p.syscall(3, [shell as u64, stubs, 8, 0, 0, 0]), EFAULT.into(), "read() into the trampoline page");
     assert_eq!(p.touch(stubs, Exec), Touched::Ok, "a thread still starts through it");
     assert_eq!(p.touch(stubs, Write), Touched::Ended(139));
 }
@@ -99,34 +99,34 @@ fn the_trampoline_page_is_the_runtimes() {
 fn system_calls_do_not_write_where_the_app_may_not() {
     let (mut w, probe) = phone();
     let mut p = w.app(probe);
-    let fd = p.open("/apps/wxprobe", O_RDONLY).unwrap() as u32;
-    assert_eq!(p.syscall(3, [fd, CODE, 16, 0, 0, 0]), EFAULT, "read() into code");
-    assert_eq!(p.syscall(3, [fd, CONSTANT, 4, 0, 0, 0]), EFAULT, "read() into constants");
+    let fd = p.open("/apps/wxprobe", O_RDONLY).unwrap() as u64;
+    assert_eq!(p.syscall(3, [fd, CODE, 16, 0, 0, 0]), EFAULT.into(), "read() into code");
+    assert_eq!(p.syscall(3, [fd, CONSTANT, 4, 0, 0, 0]), EFAULT.into(), "read() into constants");
     let data = p.mmap(0, 65536, RW, ANON, -1).unwrap();
     assert_eq!(p.mprotect(data, 65536, R), Ok(0));
-    assert_eq!(p.syscall(3, [fd, data, 16, 0, 0, 0]), EFAULT, "read() into read-only memory");
-    assert_eq!(p.syscall(384, [CODE, 16, 0, 0, 0, 0]), EFAULT, "getrandom() into code");
+    assert_eq!(p.syscall(3, [fd, data, 16, 0, 0, 0]), EFAULT.into(), "read() into read-only memory");
+    assert_eq!(p.syscall(384, [CODE, 16, 0, 0, 0, 0]), EFAULT.into(), "getrandom() into code");
     // A buffer that starts writable and runs into read-only memory: EFAULT
     // with nothing written, not a partial fill.
     let two = p.mmap(0, 131072, RW, ANON, -1).unwrap();
     assert_eq!(p.mprotect(two + 65536, 65536, R), Ok(0));
-    assert_eq!(p.syscall(384, [two + 65536 - 512, 1024, 0, 0, 0, 0]), EFAULT);
+    assert_eq!(p.syscall(384, [two + 65536 - 512, 1024, 0, 0, 0, 0]), EFAULT.into());
     // PROT_NONE refuses both ways and keeps its contents.
     let hidden = p.mmap(0, 65536, RW, ANON, -1).unwrap();
     let va = p.string(0, "kept");
     assert_eq!(p.syscall(384, [hidden, 16, 0, 0, 0, 0]), 16);
     assert_eq!(p.mprotect(hidden, 65536, NONE), Ok(0));
-    assert_eq!(p.syscall(3, [fd, hidden, 16, 0, 0, 0]), EFAULT, "read() into PROT_NONE");
-    let out = p.open("/tmp/out", O_WRONLY | O_CREAT).unwrap() as u32;
-    assert_eq!(p.syscall(4, [out, hidden, 4, 0, 0, 0]), EFAULT, "write() from PROT_NONE");
+    assert_eq!(p.syscall(3, [fd, hidden, 16, 0, 0, 0]), EFAULT.into(), "read() into PROT_NONE");
+    let out = p.open("/tmp/out", O_WRONLY | O_CREAT).unwrap() as u64;
+    assert_eq!(p.syscall(4, [out, hidden, 4, 0, 0, 0]), EFAULT.into(), "write() from PROT_NONE");
     assert_eq!(p.syscall(4, [out, va, 4, 0, 0, 0]), 4);
     assert_eq!(p.mprotect(hidden, 65536, RW), Ok(0));
     let rt = &mut w.rt;
     let app = rt.apps[probe].as_mut().unwrap();
     let (mut code, mut before, mut kept) = ([0u8; 16], [1u8; 512], [0u8; 16]);
-    assert!(app.space.read(&mut rt.k, &mut rt.pool, u64::from(CODE), &mut code) && code == [0x22; 16], "code unchanged");
-    assert!(app.space.read(&mut rt.k, &mut rt.pool, u64::from(two + 65536 - 512), &mut before) && before == [0; 512], "nothing written before the refusal");
-    assert!(app.space.read(&mut rt.k, &mut rt.pool, u64::from(hidden), &mut kept) && kept != [0; 16], "PROT_NONE keeps contents");
+    assert!(app.space.read(&mut rt.k, &mut rt.pool, CODE, &mut code) && code == [0x22; 16], "code unchanged");
+    assert!(app.space.read(&mut rt.k, &mut rt.pool, two + 65536 - 512, &mut before) && before == [0; 512], "nothing written before the refusal");
+    assert!(app.space.read(&mut rt.k, &mut rt.pool, hidden, &mut kept) && kept != [0; 16], "PROT_NONE keeps contents");
 }
 
 #[test]
@@ -141,11 +141,11 @@ fn getrandom_is_seeded_and_never_repeats() {
     assert_eq!(seen.len(), 8);
     assert!(!seen.contains(&[0u8; 32]));
 }
-fn read32(w: &mut World, i: usize, va: u32) -> [u8; 32] {
+fn read32(w: &mut World, i: usize, va: Va) -> [u8; 32] {
     let rt = &mut w.rt;
     let app = rt.apps[i].as_mut().unwrap();
     let mut out = [0u8; 32];
-    assert!(app.space.read(&mut rt.k, &mut rt.pool, u64::from(va), &mut out));
+    assert!(app.space.read(&mut rt.k, &mut rt.pool, va, &mut out));
     out
 }
 
@@ -231,7 +231,7 @@ fn a_harmless_run_exits_cleanly() {
 #[test]
 fn the_layout_moves_between_launches_and_boots() {
     let image = Image::new().app("wxprobe", "");
-    let (mut stacks, mut heaps, mmaps, mut stubs, mut randoms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::<u32>::new(), BTreeSet::new(), BTreeSet::new());
+    let (mut stacks, mut heaps, mmaps, mut stubs, mut randoms) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::<Va>::new(), BTreeSet::new(), BTreeSet::new());
     let mut mmaps = mmaps;
     let mut launches = 0;
     for boot in 1..=3u64 {
@@ -240,7 +240,7 @@ fn the_layout_moves_between_launches_and_boots() {
             let i = w.open_app("wxprobe");
             let mut p = w.app(i);
             let (l, sp, random) = (p.layout(), p.sp(), p.at_random());
-            assert!(u64::from(sp) < l.stack_top && u64::from(sp) > l.stack_top - 0x2_0000);
+            assert!(sp < l.stack_top && sp > l.stack_top - 0x2_0000);
             stacks.insert(sp);
             heaps.insert(p.brk(0));
             mmaps.insert(p.mmap(0, 65536, RW, ANON, -1).unwrap());
@@ -252,13 +252,13 @@ fn the_layout_moves_between_launches_and_boots() {
             w.front(None);
         }
     }
-    // 19 bits for the stack and 128 for AT_RANDOM never repeat; mmap has 12
-    // bits and the heap 8, so allow a rare repeat there.
+    // 30 bits for the stack, 28 for mmap and 128 for AT_RANDOM never repeat;
+    // the heap's gap and the trampoline page have 12, so allow a rare repeat there.
     assert_eq!(stacks.len(), launches);
+    assert_eq!(mmaps.len(), launches, "{mmaps:x?}");
     assert_eq!(randoms.len(), launches);
-    assert!(mmaps.len() >= launches - 1, "{mmaps:x?}");
-    assert!(heaps.len() >= launches / 2, "{heaps:x?}");
-    assert!(stubs.len() >= launches / 2);
+    assert!(heaps.len() >= launches - 2, "{heaps:x?}");
+    assert!(stubs.len() >= launches - 2, "{stubs:x?}");
 }
 
 #[test]

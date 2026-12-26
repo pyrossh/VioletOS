@@ -18,20 +18,12 @@ static struct task *mapping;
 static seL4_ARM_VMAttributes device_attrs = 0;
 // The frames the last map_device call made: WINDOW_COUNT of them in
 // consecutive slots from WINDOW_FIRST, each WINDOW_STEP bytes, mapped at
-// consecutive addresses. On AArch32 every window the supervisor maps is a
-// frame size, so it is always one frame, the last capability made.
-#if VM_AARCH64
+// consecutive addresses.
 static seL4_CPtr window_first;
 static unsigned window_count, window_bits;
 #define WINDOW_FIRST window_first
 #define WINDOW_COUNT window_count
 #define WINDOW_STEP ((seL4_Word)1 << window_bits)
-#else
-#define WINDOW_FIRST (next_slot - 1)
-#define WINDOW_COUNT 1u
-#define WINDOW_STEP 0u
-#endif
-#if VM_AARCH64
 // Where the supervisor stopped (the caller of stop), for the same readers.
 volatile unsigned long stop_caller;
 #ifdef VIOLET_FOGONA
@@ -44,12 +36,8 @@ __attribute__((noinline)) static void stop(void) {
 #endif
     for (;;) seL4_Yield();
 }
-#else
-static void stop(void) { for (;;) seL4_Yield(); }
-#endif
-#if VM_AARCH64
 // The line of the first failed check() and its error, for a debugger or a
-// test reading the supervisor's memory (the AArch64 port's bring-up aid).
+// test reading the supervisor's memory.
 volatile unsigned check_failed[2];
 static void check_at(int error, unsigned line) {
     if(!error) return;
@@ -57,20 +45,14 @@ static void check_at(int error, unsigned line) {
     stop();
 }
 #define check(error) check_at((error), __LINE__)
-#else
-static void check(int error) { if(error) stop(); }
-#endif
 static seL4_CPtr allocate(seL4_CPtr source,unsigned type,unsigned bits) {
     if(next_slot>=boot->empty.end) stop();
     check(seL4_Untyped_Retype(source,type,bits,seL4_CapInitThreadCNode,0,0,next_slot,1));
     return next_slot++;
 }
 static seL4_CPtr create(seL4_CPtr source,unsigned type) { return allocate(source,type,0); }
-#if VM_AARCH64
-// vm.h: a mapping makes its own tables (vm_page_map), at every level, so
-// there is nothing to prepare per section.
+// vm.h: a mapping makes its own tables (vm_page_map), at every level.
 static seL4_CPtr vm_table(void) { return create(ram,seL4_ARM_PageTableObject); }
-static inline void ensure_table(struct task *task,seL4_Word va) { (void)task; (void)va; }
 // The largest frame size (an index into vm_frame_bits) no larger than 2^bits
 // that both addresses are aligned to.
 static unsigned frame_size(unsigned bits,seL4_Word addresses) {
@@ -140,67 +122,8 @@ seL4_CPtr device_untyped(seL4_Word pa,unsigned bits) {
     cursor[i]+=(seL4_Word)1<<bits;
     return cap;
 }
-#else
-static void ensure_table(struct task *task,unsigned va) {
-    unsigned section=va>>20;
-    for(unsigned i=0;i<task->count;i++) if(task->sections[i]==section) return;
-    if(task->count>=sizeof(task->sections)/sizeof(*task->sections)) stop();
-    check(seL4_ARM_PageTable_Map(create(ram,seL4_ARM_PageTableObject),task->pd,va,0));
-    task->sections[task->count++]=section;
-}
-static void *map_device_rights(uint32_t pa,uint32_t va,unsigned bits,seL4_CapRights_t rights) {
-    static const unsigned widths[]={24,20,16,12};
-    static const unsigned types[]={seL4_ARM_SuperSectionObject,seL4_ARM_SectionObject,seL4_ARM_LargePageObject,seL4_ARM_SmallPageObject};
-    unsigned size=1u<<bits;
-    if((pa|va)&(size-1)) stop();
-    for(unsigned i=0;i<boot->untyped.end-boot->untyped.start;i++) {
-        seL4_UntypedDesc d=boot->untypedList[i];
-        if(!d.isDevice || d.sizeBits<bits || pa<cursor[i] || pa<d.paddr ||
-           pa-d.paddr>(1u<<d.sizeBits)-size) continue;
-        while(cursor[i]<pa) {
-            unsigned j=0, gap=pa-cursor[i];
-            while(j<3 && ((1u<<widths[j])>gap || (cursor[i]&((1u<<widths[j])-1)))) j++;
-            create(boot->untyped.start+i,types[j]);
-            cursor[i]+=1u<<widths[j];
-        }
-        if(bits<20) ensure_table(mapping,va);
-        seL4_CPtr cap=create(boot->untyped.start+i,bits==24?types[0]:bits==20?types[1]:bits==16?types[2]:types[3]);
-        cursor[i]+=size;
-        seL4_ARM_Page_GetAddress_t a=seL4_ARM_Page_GetAddress(cap);
-        if(a.error || a.paddr!=pa || seL4_ARM_Page_Map(cap,mapping->pd,va,rights,device_attrs | seL4_ARM_ExecuteNever)) stop();
-        return (void *)va;
-    }
-    stop(); return 0;
-}
-#endif
 
 void *map_device(uint32_t pa,uint32_t va,unsigned bits) {
     return map_device_rights(pa,va,bits,seL4_AllRights);
 }
 
-#if !VM_AARCH64
-// A device untyped covering [pa, pa + 2^bits), for delegating physical memory
-// (for example the open-app pool) to another process. Same ascending-order
-// rule as map_device: the cursor skips any gap with filler frames.
-seL4_CPtr device_untyped(uint32_t pa,unsigned bits) {
-    static const unsigned widths[]={24,20,16,12};
-    static const unsigned types[]={seL4_ARM_SuperSectionObject,seL4_ARM_SectionObject,seL4_ARM_LargePageObject,seL4_ARM_SmallPageObject};
-    unsigned size=1u<<bits;
-    if(pa&(size-1)) stop();
-    for(unsigned i=0;i<boot->untyped.end-boot->untyped.start;i++) {
-        seL4_UntypedDesc d=boot->untypedList[i];
-        if(!d.isDevice || d.sizeBits<bits || pa<cursor[i] || pa<d.paddr ||
-           pa-d.paddr>(1u<<d.sizeBits)-size) continue;
-        while(cursor[i]<pa) {
-            unsigned j=0, gap=pa-cursor[i];
-            while(j<3 && ((1u<<widths[j])>gap || (cursor[i]&((1u<<widths[j])-1)))) j++;
-            create(boot->untyped.start+i,types[j]);
-            cursor[i]+=1u<<widths[j];
-        }
-        seL4_CPtr cap=allocate(boot->untyped.start+i,seL4_UntypedObject,bits);
-        cursor[i]+=size;
-        return cap;
-    }
-    stop(); return 0;
-}
-#endif

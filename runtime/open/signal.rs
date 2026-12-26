@@ -2,14 +2,14 @@
 //! functions with no kernel calls, so tests/abi_host.rs runs them on the host.
 //! syscall.rs ("signals, processes") does the delivery with seL4.
 //!
-//! How a handler runs (README, "Signals"): the runtime writes a Linux ARM
-//! rt_sigframe (siginfo, then a ucontext whose register space has the VFP
-//! block musl and the kernel use) on the app's stack or its alternate stack,
-//! and starts the thread at the signal gate, ARM code in the runtime's
-//! trampoline page: it stores r8-r12 and d0-d31/FPSCR into the frame (the
-//! runtime cannot reach another thread's VFP registers), calls the handler,
-//! loads them back from the frame (so a handler that edits the context is
-//! obeyed) and calls rt_sigreturn. The libc's sa_restorer is not used.
+//! How a handler runs (README, "Signals"): the runtime writes a Linux
+//! rt_sigframe (../arch/signal64.rs: siginfo, then a ucontext with every
+//! general register) on the app's stack or its alternate stack, and starts
+//! the thread at the signal gate, code in the runtime's trampoline page: it
+//! stores the SIMD registers into the frame (the runtime cannot reach another
+//! thread's), calls the handler, loads them back from the frame (so a handler
+//! that edits the context is obeyed) and calls rt_sigreturn. The libc's
+//! sa_restorer is not used.
 use super::vma::Va;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -56,8 +56,8 @@ pub const UNBLOCKABLE: u64 = (1 << (SIGKILL - 1)) | (1 << (SIGSTOP - 1));
 /// Faults the hardware raises: taken before any other pending signal.
 const SYNCHRONOUS: u64 = (1 << 3) | (1 << 4) | (1 << 6) | (1 << 7) | (1 << 10) | (1 << 30);
 
-/// A signal action. The handler and restorer are app addresses, whole for
-/// either ABI (an AArch64 handler lies above 4 GiB, vma::Layout64).
+/// A signal action. The handler and restorer are app addresses, whole (they
+/// lie above 4 GiB, vma::Layout).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Action {
     pub handler: Va,
@@ -267,10 +267,9 @@ pub struct Thread<V> {
     pub faults: u32,
     /// The process identity of a vfork child running in this thread.
     pub vfork: Option<Box<V>>,
-    /// A fork on its way through the fork gate: the frame holding the
-    /// caller's context and VFP registers, then fork's exit signal, clone
-    /// flags, parent and child tid pointers.
-    /// A fork through the gate: the frame, exit signal, flags, ptid, ctid.
+    /// A fork on its way through the signal gate: the frame holding the
+    /// caller's registers, then fork's exit signal, clone flags, parent and
+    /// child tid pointers.
     pub forking: Option<[Va; 5]>,
     /// Its call waits only because its app is held (parked, or another
     /// process of its owner is frozen): it is made again once released.
@@ -283,10 +282,10 @@ pub const FAULT_LIMIT: u32 = 256;
 pub fn fault_reset(nr: u32) -> bool {
     nr != 173
 }
-/// Whether a data abort's fault status (DFSR) is an alignment fault, in the
-/// short-descriptor format (FS 0b00001) or LPAE's (status 0b100001).
+/// Whether a data abort's fault status (ESR_EL1) is an alignment fault
+/// (DFSC 0b100001).
 pub fn alignment_fault(fsr: u32) -> bool {
-    if fsr & (1 << 9) != 0 { fsr & 0x3f == 0x21 } else { (fsr & 0xf) | (fsr >> 6 & 0x10) == 1 }
+    fsr & 0x3f == 0x21
 }
 /// Children, running or zombie, a process may have: fork and vfork return
 /// EAGAIN beyond this until it reaps some (each costs the runtime's heap).
@@ -318,161 +317,8 @@ pub fn handler_mask(blocked: u64, a: &Action, sig: u32) -> u64 {
     (blocked | a.mask | own) & !UNBLOCKABLE
 }
 
-// ---- the signal frame (Linux arch/arm rt_sigframe) ----
-
-/// siginfo (128 bytes), ucontext (744), retcode (16).
-pub const FRAME: u32 = 888;
-pub const UC: usize = 128;
-/// uc_mcontext (struct sigcontext): trap_no, error_code, oldmask, r0..r10,
-/// fp, ip, sp, lr, pc, cpsr, fault_address.
-pub const MCONTEXT: usize = UC + 20;
-pub const R0: usize = MCONTEXT + 12;
-/// Where the gate stores r8-r12.
-pub const R8: usize = R0 + 32;
-pub const SIGMASK: usize = UC + 104;
-/// uc_regspace: struct vfp_sigframe (magic, size, d0-d31, fpscr, fpexc,
-/// fpinst, fpinst2), then a zero word that ends the list.
-pub const VFP: usize = UC + 232;
-pub const VFP_MAGIC: u32 = 0x5646_5001;
-pub const VFP_SIZE: u32 = 288;
-
-/// A thread's registers as a signal frame keeps them.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Context {
-    pub r: [u32; 13],
-    pub sp: u32,
-    pub lr: u32,
-    pub pc: u32,
-    pub cpsr: u32,
-}
-
-/// Fault details for sigcontext: trap_no, error_code (the fault status), the address.
-#[derive(Clone, Copy, Default)]
-pub struct Trap {
-    pub no: u32,
-    pub error: u32,
-    pub addr: u32,
-}
-
-fn put(b: &mut [u8], at: usize, v: u32) {
-    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-}
-fn get(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-/// A siginfo_t (sigtimedwait, waitid and the frame).
-pub fn siginfo(info: &Info) -> [u8; 128] {
-    let mut b = [0u8; 128];
-    for (k, v) in [info.signo, 0, info.code as u32, info.a, info.b, info.c].iter().enumerate() {
-        put(&mut b, 4 * k, *v);
-    }
-    b
-}
-
-/// The frame bytes; `alt` fills uc_stack. The VFP registers (and r8-r12
-/// when they are not known) are left for the gate to store.
-pub fn encode(ctx: &Context, info: &Info, mask: u64, alt: &AltStack, trap: &Trap) -> Vec<u8> {
-    let mut b = alloc::vec![0u8; FRAME as usize];
-    b[..128].copy_from_slice(&siginfo(info));
-    // (An AArch32 frame: its app's addresses are 32-bit, so these are whole.)
-    put(&mut b, UC + 8, alt.sp as u32);
-    put(&mut b, UC + 12, alt.report(ctx.sp.into()));
-    put(&mut b, UC + 16, alt.size.min(u64::from(u32::MAX)) as u32);
-    put(&mut b, MCONTEXT, trap.no);
-    put(&mut b, MCONTEXT + 4, trap.error);
-    put(&mut b, MCONTEXT + 8, mask as u32);
-    for (k, v) in ctx.r.iter().chain([ctx.sp, ctx.lr, ctx.pc, ctx.cpsr, trap.addr].iter()).enumerate() {
-        put(&mut b, R0 + 4 * k, *v);
-    }
-    put(&mut b, SIGMASK, mask as u32);
-    put(&mut b, SIGMASK + 4, (mask >> 32) as u32);
-    put(&mut b, VFP, VFP_MAGIC);
-    put(&mut b, VFP + 4, VFP_SIZE);
-    b
-}
-
-/// Read back a ucontext (`uc` is the 744 bytes at frame + 128): the
-/// registers, the signal mask and uc_stack.
-pub fn decode(uc: &[u8]) -> Option<(Context, u64, AltStack)> {
-    if uc.len() < SIGMASK + 8 - UC {
-        return None;
-    }
-    let w = |at: usize| get(uc, at - UC);
-    let mut ctx = Context::default();
-    for k in 0..13 {
-        ctx.r[k] = w(R0 + 4 * k);
-    }
-    ctx.sp = w(R0 + 52);
-    ctx.lr = w(R0 + 56);
-    ctx.pc = w(R0 + 60);
-    ctx.cpsr = w(R0 + 64);
-    let mask = (u64::from(w(SIGMASK)) | u64::from(w(SIGMASK + 4)) << 32) & !UNBLOCKABLE;
-    let alt = AltStack { sp: w(UC + 8).into(), flags: w(UC + 12), size: w(UC + 16).into() };
-    Some((ctx, mask, alt))
-}
-
-/// Where the frame goes: below `sp`, or at the top of the alternate stack
-/// for an SA_ONSTACK handler when the thread is not already on it. None if it
-/// does not fit there (the thread is then ended with SIGSEGV, as on Linux).
-pub fn place(sp: Va, alt: &AltStack, onstack: bool) -> Option<Va> {
-    let switch = onstack && alt.flags & SS_DISABLE == 0 && !alt.on(sp);
-    let top = if switch { alt.sp.checked_add(alt.size)? } else { sp };
-    let frame = top.checked_sub(FRAME.into())? & !7;
-    if (switch || alt.on(sp)) && frame < alt.sp {
-        return None;
-    }
-    Some(frame)
-}
-
-/// The CPSR a written context gets: the flags, in user mode (seL4 clears the
-/// rest, Thumb included; Thumb code resumes through a trampoline).
-pub fn user_cpsr(cpsr: u32) -> u32 {
-    (cpsr & 0xf800_0000) | 0x10
-}
-pub fn thumb(cpsr: u32) -> bool {
-    cpsr & 0x20 != 0
-}
-/// Whether a thread stopped at an arbitrary instruction can take a signal
-/// now: a register write would lose the GE flags and a Thumb IT block's
-/// state, so with either set the runtime tries again on a later pass.
-pub fn async_ok(cpsr: u32) -> bool {
-    cpsr & 0x000f_0000 == 0 && (!thumb(cpsr) || cpsr & 0x0600_fc00 == 0)
-}
-
-/// The signal gate, ARM code at GATE_OFFSET in the trampoline page. Entered
-/// with r0 = signal, r1 = siginfo, r2 = ucontext, r3 = handler, sp = frame.
-/// (tests/abi_host.rs checks these words against the frame offsets above.)
-pub const GATE_OFFSET: u32 = 0xff00;
-pub const GATE: [u32; 21] = [
-    0xe28d40c0, // add r4, sp, #192        (R8)
-    0xe8841f00, // stm r4, {r8-r12}
-    0xe28d4e17, // add r4, sp, #368        (VFP + 8)
-    0xeca40b20, // vstmia r4!, {d0-d15}
-    0xece40b20, // vstmia r4!, {d16-d31}
-    0xeef15a10, // vmrs r5, fpscr
-    0xe5845000, // str r5, [r4]
-    0xe12fff33, // blx r3
-    0xe28d4e17, // add r4, sp, #368
-    0xecb40b20, // vldmia r4!, {d0-d15}
-    0xecf40b20, // vldmia r4!, {d16-d31}
-    0xe5945000, // ldr r5, [r4]
-    0xeee15a10, // vmsr fpscr, r5
-    0xe28d40c0, // add r4, sp, #192
-    0xe8941f00, // ldm r4, {r8-r12}
-    0xe3a070ad, // mov r7, #173            (rt_sigreturn)
-    0xef000000, // svc #0
-    0xe7f000f0, // udf #0
-    // The fork helper (FORK_HELPER), called by the gate like a handler: the
-    // frame below sp then holds the caller's context and VFP registers, and
-    // fork copies them into the child; both return through the gate.
-    0xe3a0780f, // mov r7, #0xf0000        (FORK_NR)
-    0xef000000, // svc #0
-    0xe12fff1e, // bx lr
-];
-/// The fork helper's address in the trampoline page, and the private call
-/// it makes (ARM's __ARM_NR_BASE, which Linux never gives a meaning).
-pub const FORK_HELPER: u32 = GATE_OFFSET + 18 * 4;
+/// The private call the fork helper makes (../arch/signal64.rs FORK_NR, as
+/// the dispatcher numbers it): a number Linux never gives a meaning.
 pub const FORK_NR: u32 = 0xf0000;
 
 // ---- interrupted system calls ----

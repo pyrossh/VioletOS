@@ -43,7 +43,7 @@ pub enum Kind {
     /// The Bluetooth controller's HCI (hci.rs): one H4 packet per read or
     /// write; `client` is this app's place in the multiplexer (hcimux.rs).
     Hci { client: u8 },
-    /// The system's Bluetooth host (btlink.rs): command lines in, event lines out.
+    /// The system's Bluetooth host (btremote.rs): command lines in, event lines out.
     Bluetooth { client: u8 },
     /// One framed packet descriptor owned by the image WireGuard service.
     Vpn { owner: u32, claim: u32 },
@@ -109,7 +109,6 @@ pub struct OpenFile {
 pub struct Stored(pub u64);
 impl Drop for Stored {
     fn drop(&mut self) {
-        #[cfg(target_arch = "aarch64")]
         super::data::hclose(self.0);
     }
 }
@@ -176,7 +175,7 @@ impl Surface {
         while bytes != 0 {
             let chunk = (PAGE - offset % PAGE).min(bytes);
             let src = self.byte(offset);
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            #[cfg(target_feature = "neon")]
             unsafe {
                 let blocks = chunk / 64;
                 let mut d = dest as *mut u8;
@@ -201,7 +200,7 @@ impl Surface {
                     sys::copy_words(d, s, rem);
                 }
             }
-            #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+            #[cfg(not(target_feature = "neon"))]
             sys::copy_words(dest as *mut u8, src, chunk);
             offset += chunk;
             dest += chunk;
@@ -956,7 +955,6 @@ pub mod camera {
     /// Power's last answer to Camera about the front sensor's DVDD (PM6125
     /// GPIO1; targets/moto-g-play-2024/camera.rs `pmic_gpio1_set`), logged when
     /// it changes: words 24..34 the pin's report, 34 the reply's op << 8 | state.
-    #[cfg(not(small_catalog))]
     fn dvdd() {
         static LAST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let answer = get(34);
@@ -995,7 +993,6 @@ pub mod camera {
                 "camera: state={} err=0x{:x} sensor=0x{:x} frames={} aux=0x{:x}",
                 state, error, get(17), frames, get(23)
             ));
-            #[cfg(not(small_catalog))]
             dvdd();
         }
         (h, frame)
@@ -2903,9 +2900,6 @@ impl Runtime {
             }
             Wait::Present { result } => (!self.present_pending(i)).then_some(*result),
             Wait::Sync { id } => super::data::answer(*id, i),
-            #[cfg(not(target_arch = "aarch64"))]
-            Wait::File { .. } => Some(super::syscall::EIO),
-            #[cfg(target_arch = "aarch64")]
             Wait::File { job, fd, buf, moves } => {
                 let done = super::data::finished(*job)?;
                 let f = self.file(i, *fd);
@@ -3185,7 +3179,6 @@ impl Runtime {
                 match port.read(len as usize) { Ok(bytes) => bytes, Err(e) => return e }
             }
             Kind::File { .. } | Kind::Detached { .. } if write_only => return EBADF,
-            #[cfg(target_arch = "aarch64")]
             Kind::File { .. } if handle.is_some() => match super::data::hread(handle.unwrap_or(0), offset, len.min(RW_SLICE) as usize) {
                 Ok(c) => c,
                 Err(_) => return EIO,
@@ -3481,7 +3474,7 @@ impl Runtime {
                 String::from("ok\n")
             }
             // Bluetooth: whether the controller is on, and whether an app has its HCI open.
-            // The host (btlink.rs): ready, and how many bonds it keeps.
+            // The host (btremote.rs): ready, and how many bonds it keeps.
             Some("bluetooth") => {
                 let (ready, bonds) = super::btlink::status();
                 let mut s = String::new();
@@ -3676,7 +3669,7 @@ impl Runtime {
                 }
             }
             // A line for the Bluetooth host from the Mac's USB client; its
-            // answers go to the open log as "bt-usb: ..." (btlink.rs).
+            // answers go to the open log as "bt-usb: ..." (btremote.rs).
             Some("bt") => {
                 let rest = line.trim_start().strip_prefix("bt").unwrap_or("").trim();
                 String::from(if super::btlink::usb(rest) { "ok\n" } else { "error not ready\n" })
@@ -3713,10 +3706,7 @@ impl Runtime {
             // Settings › Privacy: what every app was answered when the system asked for one of its
             // powers (manifest.rs `consents`), and an answer taken back. Settings only
             // (the system capability: policy.rs `sys_cap`).
-            // (not in the 32-bit QEMU image, whose catalog has one 1 MiB window: its look has no Privacy page)
-            #[cfg(not(small_catalog))]
             Some("consents") => self.consents(words.next()),
-            #[cfg(not(small_catalog))]
             Some("consent-set") => match (words.next(), words.next().and_then(Cap::parse), words.next()) {
                 (Some(name), Some(cap), Some(to)) => self.consent_set(name, cap, to),
                 _ => String::from("error usage: consent-set NAME CAP deny|ask\n"),

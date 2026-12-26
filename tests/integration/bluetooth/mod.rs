@@ -543,7 +543,7 @@ impl Air {
     }
 }
 
-/// The phone's edge: the multiplexer on this air, /data/.bluetooth as `store`.
+/// The phone's edge: the multiplexer on this air, the bond store as `store`.
 pub struct Phone<'a> {
     pub air: &'a mut Air,
     pub store: &'a mut Option<Vec<u8>>,

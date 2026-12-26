@@ -189,18 +189,18 @@ fn closing_after_peer_eof_waits_for_ack_or_the_existing_linger_deadline() {
 }
 
 #[test]
-fn the_open_runtime_maps_no_socket_page_on_aarch64() {
-    // Its sockets go to the bridge: on AArch64 net is netlink.rs, which
+fn the_open_runtime_maps_no_socket_page() {
+    // Its sockets go to the bridge: net is netlink.rs, which
     // names no page of the socket window, and the supervisor maps the
     // window to the bridge whenever it runs, Bluetooth pages aside.
     let runtime = include_str!("../../../runtime/open/mod.rs");
-    assert!(runtime.contains("#[cfg_attr(target_arch = \"aarch64\", path = \"netlink.rs\")]\npub mod net;"));
+    assert!(runtime.contains("#[path = \"netlink.rs\"]\npub mod net;"));
     let link = include_str!("../../../runtime/open/netlink.rs");
     assert!(!link.contains("0x0940") && !link.contains("Names::new"), "netlink.rs reaches the socket pages or keeps a resolver");
     let supervisor = include_str!("../../../system/supervisor/supervisor.c");
     assert!(supervisor.contains("map_shared(frame, net_task(t), 0x09400000 + off, seL4_AllRights);"));
     assert!(supervisor.contains("if (d.id == OPEN_RT && net_page(d.va)) t = net_task(t);"));
-    assert!(supervisor.contains("if (VM_AARCH64 && found[OPEN_RT] && !found[NET])"));
+    assert!(supervisor.contains("if (found[OPEN_RT] && !found[NET])"));
 }
 
 /// A number in C or Rust source: `NAME = 0x...` or `NAME: usize = 0x...`.

@@ -1,6 +1,6 @@
 //! The stand-in for runtime/open/syscall.rs's dispatch and device.rs's
-//! /dev/violet/sys: the Linux ARM system call numbers a scripted app issues,
-//! each calling the same shipped decisions in the same order as the phone
+//! /dev/violet/sys: the calls a scripted app makes, by the dispatcher's own
+//! numbers (runtime/arch/linux.rs), each calling the same shipped decisions in the same order as the phone
 //! (the comments name the line of syscall.rs they follow). Arguments are
 //! read from the app's own memory through the shipped address space
 //! (procmgr.rs `Space`), so a pointer the app may not read is EFAULT here too.
@@ -14,7 +14,7 @@
 use super::policy::{AccessMode, Action, Cap};
 use super::shield::{self, ShieldVerdict};
 use super::syscall::*;
-use super::vma::{self, Access};
+use super::vma::{self, Access, Va};
 use super::{lifecycle, signal, trusted_ui, File, Runtime};
 use crate::kernel::{clock, sys};
 use alloc::string::String;
@@ -50,22 +50,26 @@ pub enum Touched {
 
 const MAP_FIXED: u32 = 0x10;
 const MAP_ANONYMOUS: u32 = 0x20;
-const USER_TOP: u32 = vma::USER_TOP as u32;
 
-fn align_up(v: u32, a: u32) -> u32 {
-    v.wrapping_add(a - 1) & !(a - 1)
+/// syscall.rs `round_up`: None past the top.
+fn round_up(v: Va, a: Va) -> Option<Va> {
+    v.checked_add(a - 1).map(|v| v & !(a - 1))
+}
+/// syscall.rs `telemetry`: a whole value for the Shield's record.
+fn telemetry(v: Va) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
 }
 fn setting_key(k: &str) -> bool {
     (1..=24).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 impl Runtime {
-    fn rstr(&mut self, i: usize, ptr: u32) -> Option<String> {
+    fn rstr(&mut self, i: usize, ptr: Va) -> Option<String> {
         let app = self.apps[i].as_mut()?;
-        app.space.read_string(&mut self.k, &mut self.pool, ptr.into(), 4096)
+        app.space.read_string(&mut self.k, &mut self.pool, ptr, 4096)
     }
     /// syscall.rs `at`.
-    fn at(&mut self, i: usize, dirfd: i32, path_ptr: u32) -> Result<String, i32> {
+    fn at(&mut self, i: usize, dirfd: i32, path_ptr: Va) -> Result<String, i32> {
         let path = self.rstr(i, path_ptr).ok_or(EFAULT)?;
         let base = if path.starts_with('/') || dirfd == AT_FDCWD {
             self.apps[i].as_ref().unwrap().cwd.clone()
@@ -177,20 +181,33 @@ impl Runtime {
         self.apps[i] = None;
     }
 
-    /// One Linux ARM system call by app `i`: number `n`, arguments r0..r5.
-    /// Returns what the app would see in r0.
-    pub fn syscall(&mut self, i: usize, n: u32, a: [u32; 6]) -> i32 {
+    /// One system call by app `i`, as the phone's dispatcher gets it
+    /// (runtime/arch/enter64.rs): its number `n`, its arguments in 32-bit
+    /// words `a`, and as the registers held them, `v`, which every address
+    /// and length of app memory is read from. Returns what the app sees in x0.
+    pub fn syscall(&mut self, i: usize, n: u32, a: [u32; 6], v: [Va; 6]) -> i64 {
         if self.apps[i].is_none() {
-            return ESRCH;
+            return ESRCH.into();
         }
         // A system call shows the program got past a fault (signal.rs `fault_reset`).
         if signal::fault_reset(n) {
             self.apps[i].as_mut().unwrap().thread.faults = 0;
         }
         match n {
+            // ---- memory (syscall.rs "memory"): the two that answer an address ----
+            45 => {
+                let app = self.apps[i].as_mut().unwrap();
+                app.space.set_brk(&mut self.k, &mut self.pool, v[0]) as i64
+            }
+            192 => self.mmap(i, v[0], v[1], a[2], a[3], a[4] as i32, a[5].wrapping_mul(4096)).map_or_else(i64::from, |at| at as i64),
+            _ => self.dispatch(i, n, a, v).into(),
+        }
+    }
+    fn dispatch(&mut self, i: usize, n: u32, a: [u32; 6], v: [Va; 6]) -> i32 {
+        match n {
             // open, openat (syscall.rs `open`)
-            5 => self.open(i, AT_FDCWD, a[0], a[1]),
-            322 => self.open(i, a[0] as i32, a[1], a[2]),
+            5 => self.open(i, AT_FDCWD, v[0], a[1]),
+            322 => self.open(i, a[0] as i32, v[1], a[2]),
             6 => {
                 let closed = {
                     let fds = &mut self.apps[i].as_mut().unwrap().fds;
@@ -209,17 +226,17 @@ impl Runtime {
                     None => EBADF,
                 }
             }
-            3 => self.read(i, a[0] as i32, a[1], a[2]),
-            4 => self.write(i, a[0] as i32, a[1], a[2]),
+            3 => self.read(i, a[0] as i32, v[1], v[2]),
+            4 => self.write(i, a[0] as i32, v[1], v[2]),
             // access, faccessat, stat64, lstat64, fstatat64: seen only if the policy lets it be.
             33 | 334 | 195 | 196 | 327 => {
-                let (dirfd, ptr) = if matches!(n, 334 | 327) { (a[0] as i32, a[1]) } else { (AT_FDCWD, a[0]) };
+                let (dirfd, ptr) = if matches!(n, 334 | 327) { (a[0] as i32, v[1]) } else { (AT_FDCWD, v[0]) };
                 let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return e };
                 if let Err(e) = self.path_allowed(i, &p, false) { return e; }
                 if self.fs.stat(&p).is_some() { 0 } else { ENOENT }
             }
             12 => {
-                let p = match self.at(i, AT_FDCWD, a[0]) { Ok(p) => p, Err(e) => return e };
+                let p = match self.at(i, AT_FDCWD, v[0]) { Ok(p) => p, Err(e) => return e };
                 if let Err(e) = self.path_allowed(i, &p, false) { return e; }
                 match self.fs.stat(&p) {
                     Some(s) if s.mode & super::fs::S_IFMT == super::fs::S_IFDIR => {
@@ -231,7 +248,7 @@ impl Runtime {
                 }
             }
             39 | 323 => {
-                let (dirfd, ptr) = if n == 39 { (AT_FDCWD, a[0]) } else { (a[0] as i32, a[1]) };
+                let (dirfd, ptr) = if n == 39 { (AT_FDCWD, v[0]) } else { (a[0] as i32, v[1]) };
                 let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return e };
                 if self.fs.stat(&p).is_none() { if let Some(e) = self.gate_errno(i, &p, AccessMode::Write) { return e; } }
                 let seen = self.fs.stat(&p).is_some() && self.path_allowed(i, &p, false).is_ok();
@@ -240,9 +257,9 @@ impl Runtime {
             }
             40 | 10 | 328 => {
                 let (dirfd, ptr, dir) = match n {
-                    40 => (AT_FDCWD, a[0], true),
-                    10 => (AT_FDCWD, a[0], false),
-                    _ => (a[0] as i32, a[1], a[2] & 0x200 != 0),
+                    40 => (AT_FDCWD, v[0], true),
+                    10 => (AT_FDCWD, v[0], false),
+                    _ => (a[0] as i32, v[1], a[2] & 0x200 != 0),
                 };
                 let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return e };
                 if let Some(e) = self.gate_errno(i, &p, AccessMode::Write) { return e; }
@@ -250,7 +267,7 @@ impl Runtime {
                 match self.fs.unlink(&p, dir) { Ok(()) => 0, Err(e) => e }
             }
             38 | 329 | 382 => {
-                let (fa, fp, ta, tp) = if n == 38 { (AT_FDCWD, a[0], AT_FDCWD, a[1]) } else { (a[0] as i32, a[1], a[2] as i32, a[3]) };
+                let (fa, fp, ta, tp) = if n == 38 { (AT_FDCWD, v[0], AT_FDCWD, v[1]) } else { (a[0] as i32, v[1], a[2] as i32, v[3]) };
                 let from = match self.at(i, fa, fp) { Ok(p) => p, Err(e) => return e };
                 let to = match self.at(i, ta, tp) { Ok(p) => p, Err(e) => return e };
                 // guard.rs `gate_rename`
@@ -272,7 +289,7 @@ impl Runtime {
                         None => return EBADF,
                     }
                 } else {
-                    match self.at(i, AT_FDCWD, a[0]) { Ok(p) => (p, None), Err(e) => return e }
+                    match self.at(i, AT_FDCWD, v[0]) { Ok(p) => (p, None), Err(e) => return e }
                 };
                 match flags {
                     // By path: the Shield (guard.rs `gate_change`), then the policy.
@@ -304,30 +321,25 @@ impl Runtime {
                     Err(e) => e,
                 }
             }
-            // ---- memory (syscall.rs "memory") ----
-            45 => {
-                let app = self.apps[i].as_mut().unwrap();
-                app.space.set_brk(&mut self.k, &mut self.pool, a[0].into()) as i32
-            }
-            192 => self.mmap(i, a[0], a[1], a[2], a[3], a[4] as i32, a[5].wrapping_mul(4096)),
             91 => {
-                if a[0] & 0xfff != 0 || a[1] == 0 {
+                if v[0] & 0xfff != 0 || v[1] == 0 {
                     return EINVAL;
                 }
-                let end = a[0].saturating_add(align_up(a[1], 4096)).min(USER_TOP);
                 let app = self.apps[i].as_mut().unwrap();
-                if app.space.pinned(a[0].into(), end.into()) {
+                let top = app.space.layout.user_top;
+                let end = round_up(v[1], 4096).map_or(top, |l| v[0].saturating_add(l).min(top));
+                if app.space.pinned(v[0], end) {
                     return EINVAL;
                 }
-                app.space.remove(&mut self.k, &mut self.pool, a[0].into(), end.into());
+                app.space.remove(&mut self.k, &mut self.pool, v[0], end);
                 0
             }
             125 => {
-                if a[2] & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: a[0], len: a[1] }) != Gate::Allow {
+                if a[2] & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: telemetry(v[0]), len: telemetry(v[1]) }) != Gate::Allow {
                     return EACCES;
                 }
-                let end = a[0].saturating_add(align_up(a[1], 4096));
-                match self.apps[i].as_mut().unwrap().space.protect(a[0].into(), end.into(), a[2] & 7) {
+                let Some(end) = round_up(v[1], 4096).and_then(|l| v[0].checked_add(l)) else { return ENOMEM };
+                match self.apps[i].as_mut().unwrap().space.protect(v[0], end, a[2] & 7) {
                     Ok(()) => 0,
                     Err(e) => e,
                 }
@@ -335,8 +347,8 @@ impl Runtime {
             // getrandom: all of it must be writable before any of it is
             // written; nothing unless the generator was seeded.
             384 => {
-                let len = a[1].min(256 << 10);
-                if !self.apps[i].as_ref().unwrap().space.writable(a[0].into(), len as usize) {
+                let len = v[1].min(256 << 10);
+                if !self.apps[i].as_ref().unwrap().space.writable(v[0], len as usize) {
                     return EFAULT;
                 }
                 let mut b = alloc::vec![0u8; len as usize];
@@ -344,7 +356,7 @@ impl Runtime {
                     return EIO;
                 }
                 let app = self.apps[i].as_mut().unwrap();
-                if app.space.write(&mut self.k, &mut self.pool, a[0].into(), &b) { len as i32 } else { EFAULT }
+                if app.space.write(&mut self.k, &mut self.pool, v[0], &b) { len as i32 } else { EFAULT }
             }
             // exit, exit_group
             1 | 248 => {
@@ -353,31 +365,31 @@ impl Runtime {
             }
             20 => self.apps[i].as_ref().unwrap().pid as i32,
             37 => self.kill(i, a[0] as i32, a[1]),
-            174 => self.sigaction(i, a[0], a[1], a[3]),
+            174 => self.sigaction(i, a[0], v[1], a[3]),
             _ => ENOSYS,
         }
     }
 
     /// syscall.rs `sigaction` (setting an action).
-    fn sigaction(&mut self, i: usize, sig: u32, act: u32, size: u32) -> i32 {
+    fn sigaction(&mut self, i: usize, sig: u32, act: Va, size: u32) -> i32 {
         if signal::bit(sig) == 0 || size != 8 {
             return EINVAL;
         }
         if act == 0 {
             return 0;
         }
-        let mut b = [0u8; 20];
+        let mut b = [0u8; super::arch::compat::SIGACTION];
         {
             let app = self.apps[i].as_mut().unwrap();
-            if !app.space.read(&mut self.k, &mut self.pool, act.into(), &mut b) {
+            if !app.space.read(&mut self.k, &mut self.pool, act, &mut b) {
                 return EFAULT;
             }
         }
         if signal::bit(sig) & signal::UNBLOCKABLE != 0 {
             return EINVAL;
         }
-        let w = |k: usize| u32::from_le_bytes(b[k * 4..k * 4 + 4].try_into().unwrap());
-        let action = signal::Action { handler: w(0).into(), flags: w(1), restorer: w(2).into(), mask: u64::from(w(3)) | u64::from(w(4)) << 32 };
+        let a = super::arch::compat::sigaction(&b).unwrap();
+        let action = signal::Action { handler: a.handler, flags: a.flags as u32, restorer: a.restorer, mask: a.mask };
         self.apps[i].as_mut().unwrap().sig.set_action(sig, action);
         0
     }
@@ -418,7 +430,7 @@ impl Runtime {
             let app = self.apps[k].as_mut().unwrap();
             let action = app.sig.action(sig);
             match signal::disposition(&action, sig) {
-                signal::Disposition::Handle => app.delivered.push((sig, action.handler as u32)),
+                signal::Disposition::Handle => app.delivered.push((sig, action.handler)),
                 signal::Disposition::Terminate { core } => {
                     crate::log!("{} (pid {}) killed by signal {}", app.name, app.pid, sig);
                     let (pid, ppid, status) = (app.pid, app.sig.ppid, signal::signaled(sig, core));
@@ -435,7 +447,7 @@ impl Runtime {
     }
 
     /// syscall.rs `open`.
-    fn open(&mut self, i: usize, dirfd: i32, path_ptr: u32, flags: u32) -> i32 {
+    fn open(&mut self, i: usize, dirfd: i32, path_ptr: Va, flags: u32) -> i32 {
         let path = match self.at(i, dirfd, path_ptr) { Ok(p) => p, Err(e) => return e };
         let mode = shield::open_mode(flags, self.fs.stat(&path).is_some());
         match self.gate_open(i, &path, flags) {
@@ -470,7 +482,7 @@ impl Runtime {
         self.new_fd(i, File::Regular { path, flags, pos: 0 })
     }
 
-    fn read(&mut self, i: usize, fd: i32, buf: u32, len: u32) -> i32 {
+    fn read(&mut self, i: usize, fd: i32, buf: Va, len: Va) -> i32 {
         let mic_revoked = match self.apps[i].as_ref().unwrap().fds.get(fd as usize) {
             Some(Some(File::Device { node, revoked, .. })) if node == "mic" => Some(*revoked),
             _ => None,
@@ -496,14 +508,14 @@ impl Runtime {
         };
         let app = self.apps[i].as_mut().unwrap();
         // Copies into app memory go by the app's own regions (procmgr.rs `write`).
-        if app.space.write(&mut self.k, &mut self.pool, buf.into(), &data) { data.len() as i32 } else { EFAULT }
+        if app.space.write(&mut self.k, &mut self.pool, buf, &data) { data.len() as i32 } else { EFAULT }
     }
 
-    fn write(&mut self, i: usize, fd: i32, buf: u32, len: u32) -> i32 {
+    fn write(&mut self, i: usize, fd: i32, buf: Va, len: Va) -> i32 {
         let mut data = alloc::vec![0u8; len.min(64 << 10) as usize];
         {
             let app = self.apps[i].as_mut().unwrap();
-            if !app.space.read(&mut self.k, &mut self.pool, buf.into(), &mut data) {
+            if !app.space.read(&mut self.k, &mut self.pool, buf, &mut data) {
                 return EFAULT;
             }
         }
@@ -538,31 +550,30 @@ impl Runtime {
     }
 
     /// syscall.rs `mmap` (anonymous and file mappings).
-    fn mmap(&mut self, i: usize, addr: u32, len: u32, prot: u32, flags: u32, fd: i32, offset: u32) -> i32 {
-        if len == 0 || len > 0x8000_0000 {
-            return EINVAL;
+    fn mmap(&mut self, i: usize, addr: Va, len: Va, prot: u32, flags: u32, fd: i32, offset: u32) -> Result<Va, i32> {
+        if len == 0 || len > vma::USER_TOP {
+            return Err(EINVAL);
         }
-        if prot & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr, len }) != Gate::Allow {
-            return EACCES;
+        if prot & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: telemetry(addr), len: telemetry(len) }) != Gate::Allow {
+            return Err(EACCES);
         }
-        let len = align_up(len, 4096);
-        let (addr, len) = (u64::from(addr), u64::from(len));
+        let Some(len) = round_up(len, 4096) else { return Err(EINVAL) };
         let fixed = flags & MAP_FIXED != 0;
         let app = self.apps[i].as_mut().unwrap();
         let start = if fixed {
-            if addr & 0xfff != 0 || addr.checked_add(len).map_or(true, |e| e > u64::from(USER_TOP)) {
-                return EINVAL;
+            if addr & 0xfff != 0 || addr.checked_add(len).map_or(true, |e| e > vma::USER_TOP) {
+                return Err(EINVAL);
             }
             addr
         } else {
             match app.space.free_range(len) {
                 Some(a) => a,
-                None => return ENOMEM,
+                None => return Err(ENOMEM),
             }
         };
         // The W^X policy (vma.rs).
         if app.space.refuses(start, start + len, prot & 7) {
-            return EACCES;
+            return Err(EACCES);
         }
         if fixed {
             app.space.remove(&mut self.k, &mut self.pool, start, start + len);
@@ -571,11 +582,11 @@ impl Runtime {
         if flags & MAP_ANONYMOUS == 0 {
             let (path, fflags) = match app.fds.get(fd as usize).and_then(|f| f.as_ref()) {
                 Some(File::Regular { path, flags, .. }) => (path.clone(), *flags),
-                Some(_) => return ENODEV,
-                None => return EBADF,
+                Some(_) => return Err(ENODEV),
+                None => return Err(EBADF),
             };
             if !shield::fd_reads(fflags) {
-                return EACCES;
+                return Err(EACCES);
             }
             let data = self.fs.contents(&path).map(|c| {
                 let s = (offset as usize).min(c.len());
@@ -584,19 +595,18 @@ impl Runtime {
             if let Some(data) = data {
                 let app = self.apps[i].as_mut().unwrap();
                 if !app.space.poke(&mut self.k, &mut self.pool, start, &data) {
-                    return ENOMEM;
+                    return Err(ENOMEM);
                 }
             }
         }
-        start as i32
+        Ok(start)
     }
 
     /// The app reads, writes or runs the byte at `va`: what the MMU and then
     /// the runtime's fault handler make of it (mod.rs, FAULT_VM). The fake
     /// hardware holds the mappings procmgr.rs made; an access they do not
     /// serve is a fault, which `Space::fault` resolves or refuses.
-    pub fn touch(&mut self, i: usize, va: u32, access: Access) -> Touched {
-        let va = u64::from(va);
+    pub fn touch(&mut self, i: usize, va: Va, access: Access) -> Touched {
         let (write, exec) = (access == Access::Write, access == Access::Exec);
         let pd = self.apps[i].as_ref().unwrap().space.pd;
         if sys::mmu(pd, va, write, exec).is_ok() {
@@ -635,7 +645,7 @@ impl Runtime {
         let action = app.sig.action(sig);
         app.thread.faults += 1;
         if action.handler > signal::SIG_IGN && app.thread.blocked & signal::bit(sig) == 0 && app.thread.faults <= signal::FAULT_LIMIT {
-            app.delivered.push((sig, action.handler as u32));
+            app.delivered.push((sig, action.handler));
             return Touched::Signal(sig, code);
         }
         crate::log!("{} (pid {}): bad memory access ({:?}) at {:#x}", app.name, app.pid, access, va);

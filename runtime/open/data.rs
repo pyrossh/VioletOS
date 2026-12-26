@@ -10,10 +10,9 @@
 //! What is sent when, what happens when a save fails and what a sync
 //! reports is decided in services/storage/writeback.rs, which the host tests
 //! run against the real Storage server; this file is its link to Storage,
-//! through Runtime's Storage lane and the window. It runs in the 32-bit Open
-//! Runtime and, on AArch64, in the file bridge (services/files, built with
-//! `--cfg files_bridge`), whose /data it is there: the AArch64 Open Runtime
-//! asks the bridge instead (datalink.rs, with these names).
+//! through Runtime's Storage lane and the window. It runs in the file bridge
+//! (services/files), whose /data it is; the Open Runtime asks the bridge
+//! (datalink.rs, with these names).
 use crate::log;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -76,7 +75,7 @@ mod edge {
     use crate::protocol::*;
 
     /// The 64 KiB window shared with Storage (also appstore.rs's and update.rs's;
-    /// one at a time): the Open Runtime's on AArch32, the file bridge's on AArch64.
+    /// one at a time).
     pub const WINDOW: *mut u8 = super::super::sys::STORAGE_WINDOW as *mut u8;
 
     /// The background write-back's request on its way to Storage (its
@@ -422,10 +421,7 @@ impl View for Fs {
         Fs::loaded_remote(self, path, size, mtime);
     }
     fn evict_clean(&mut self, path: &str) {
-        #[cfg(any(files_bridge, not(target_os = "none")))]
         Fs::evict_clean(self, path);
-        #[cfg(not(any(files_bridge, not(target_os = "none"))))]
-        let _ = path;
     }
 }
 
@@ -449,14 +445,7 @@ pub fn load_counted(fs: &mut Fs) -> (usize, i32) {
     for _ in 0..3 {
         // The bridge holds the system's own names; the apps' files stay
         // on the volume (services/files/server.rs `stored`).
-        #[cfg(any(files_bridge, not(target_os = "none")))]
-        {
-            found = saver().load_system(fs, &mut Storage(0));
-        }
-        #[cfg(not(any(files_bridge, not(target_os = "none"))))]
-        {
-            found = saver().load(fs, &mut Storage(0));
-        }
+        found = saver().load_system(fs, &mut Storage(0));
         if !matches!(found, Err(e) if e != writeback::ENXIO) {
             break;
         }
@@ -471,7 +460,6 @@ pub fn load_counted(fs: &mut Fs) -> (usize, i32) {
 /// One request to Storage about a file the bridge does not hold (an app's:
 /// writeback.rs `direct`), for the app `who`; the answer's data is copied
 /// to the start of `out` and its length returned with the answer.
-#[cfg(any(files_bridge, not(target_os = "none")))]
 #[allow(clippy::too_many_arguments)]
 pub fn direct(fs: &mut Fs, op: u32, flags: u32, offset: u64, mode: u32, time: u32, path: &[u8], path2: &[u8], who: &[u8], data: &[u8], out: &mut [u8]) -> Result<(writeback::Reply, usize), i32> {
     let mut port = Storage(0);
@@ -484,7 +472,6 @@ pub fn direct(fs: &mut Fs, op: u32, flags: u32, offset: u64, mode: u32, time: u3
 /// An app's read or write of an open file handed to Storage and not waited
 /// for (the answer: `job_take`). False: not now (the write-back's own
 /// request or an earlier one is on its way, or there is no volume).
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn direct_send(op: u32, flags: u32, offset: u64, mode: u32, time: u32, handle: u64, data: &[u8]) -> bool {
     if job_busy() {
         return false;
@@ -493,27 +480,23 @@ pub fn direct_send(op: u32, flags: u32, offset: u64, mode: u32, time: u32, handl
     job_send(&r, &handle.to_le_bytes(), data)
 }
 /// Its answer, once Storage gave it.
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn direct_take() -> Option<(writeback::Reply, Vec<u8>)> {
     let got = job_take()?;
     saver().direct_landed(got.0.status);
     Some(got)
 }
 /// Is the write-back sending a file in pieces just now?
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn staging() -> bool {
     saver().staging()
 }
 
 /// Stream a chunk of a disk-backed `/data` file directly from Storage (VioletFS).
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn read_chunk(fs: &mut Fs, path: &str, offset: u64, max_len: usize) -> Result<Vec<u8>, i32> {
     saver().read_chunk(fs, &mut Storage(0), path, offset, max_len)
 }
 
 /// Mutate a disk-only file in Storage. The bridge keeps only its current
 /// metadata. A short write is progress, including when quota stops it.
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn write_at(fs: &mut Fs, path: &str, at: u64, append: bool, data: &[u8], now: u32) -> Result<super::fileops::Written, i32> {
     let Some(size) = fs.remote_size(path).filter(|_| !data.is_empty()) else {
         return fs.write_at(path, at, append, data, now);
@@ -527,7 +510,6 @@ pub fn write_at(fs: &mut Fs, path: &str, at: u64, append: bool, data: &[u8], now
     Ok(super::fileops::Written { count, end })
 }
 
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn resize(fs: &mut Fs, path: &str, len: u64, now: u32) -> Result<(), i32> {
     if fs.remote_size(path).is_none() {
         return fs.resize(path, len, now);
@@ -541,7 +523,6 @@ pub fn resize(fs: &mut Fs, path: &str, len: u64, now: u32) -> Result<(), i32> {
 }
 
 /// Materialize a disk-backed `/data` file into RAM before renaming it.
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn materialize(fs: &mut Fs, path: &str) -> Result<(), i32> {
     let Some(size) = fs.remote_size(path) else { return Ok(()) };
     if size > isize::MAX as u64 {
@@ -675,7 +656,6 @@ pub fn flush(fs: &mut Fs) {
 /// heap empty: the write-back's request with Storage is heard, and the
 /// write-back and the sync allowance start afresh, unloaded (what they held
 /// was on the heap, which is not freed but forgotten).
-#[cfg(any(files_bridge, not(target_os = "none")))]
 pub fn after_fault() {
     settle();
     unsafe {
@@ -685,15 +665,5 @@ pub fn after_fault() {
     }
 }
 
-// The volume key and the installed apps' extent: the Open Runtime's, not the
-// file bridge's (which relays them for it on AArch64: datalink.rs).
-#[cfg(all(target_os = "none", not(files_bridge)))]
-#[path = "volume.rs"]
-mod volume;
-#[cfg(all(target_os = "none", not(files_bridge)))]
-pub use volume::{log_rate, unlock, AppWindow};
-
 #[cfg(target_os = "none")]
 pub fn wipe_credential_window() { for b in storage_window() { unsafe { core::ptr::write_volatile(b,0) } } }
-#[cfg(all(target_os = "none", not(files_bridge)))]
-pub use volume::credential_call;

@@ -1,31 +1,15 @@
 #pragma once
 /* What the supervisor's address-space code needs to know about the
    architecture, in one place: the kernel objects, the frame sizes, the
-   capability depth, the argument registers and the generic timer. AArch32 is
-   what VioletOS ships; every AArch32 definition here is what the code said
-   before this header existed, so the 32-bit image is unchanged. AArch64 is
-   the port in progress (runtime/arch/README.md): main's 64-bit kernel
-   (kernel/sel4/aarch64) at EL1, four-level page tables, 48-bit addresses.
-
-   The page-table side of AArch64 is in memory.h: there the supervisor has
-   no per-section bookkeeping any more, a mapping makes the tables it lacks
-   (vm_page_map below). */
+   capability depth, the argument registers and the generic timer. The kernel
+   (kernel/sel4/aarch64) runs at EL1 with four-level page tables and 48-bit
+   addresses. A mapping makes the page tables it lacks (vm_page_map below;
+   memory.h allocates them). */
 #include <sel4/sel4.h>
 
 /* The depth of every capability address in a CNode the supervisor names: the
    whole word, as the kernel's guard arithmetic expects. */
 #define SEL4_DEPTH seL4_WordBits
-
-/* VIOLET_HOST_MODEL_AARCH64: the host test of memory.h's AArch64 allocator
-   (system/supervisor/tests/memory_test.c) on any host, against a model of
-   the kernel. Nothing else defines it. */
-#if defined(__aarch64__) || defined(VIOLET_HOST_MODEL_AARCH64)
-#define VM_AARCH64 1
-#else
-#define VM_AARCH64 0
-#endif
-
-#if VM_AARCH64
 
 /* A process's address space: one top-level table. */
 #define VM_VSPACE_OBJECT seL4_ARM_VSpaceObject
@@ -33,8 +17,8 @@
 #define VM_ARG0 x0
 #define VM_ARG1 x1
 #define VM_ARG2 x2
-/* AArch64 has no 64 KiB frame: a window the AArch32 code maps as one 64 KiB
-   frame is sixteen 4 KiB pages. seL4_ARM_LargePageObject is 2 MiB here. */
+/* AArch64 has no 64 KiB frame: a 64 KiB window is sixteen 4 KiB pages.
+   seL4_ARM_LargePageObject is 2 MiB. */
 #define VM_64K_OBJECT seL4_ARM_SmallPageObject
 #define VM_64K_STEP 0x1000u
 /* The frame sizes, largest first, and their object types. */
@@ -97,40 +81,12 @@ static inline seL4_Error vm_page_map(seL4_CPtr frame, seL4_CPtr vspace, seL4_Wor
 }
 #define seL4_ARM_Page_Map(frame, vspace, va, rights, attributes) vm_page_map(frame, vspace, va, rights, attributes)
 
-#else /* AArch32 */
-
-#define VM_VSPACE_OBJECT seL4_ARM_PageDirectoryObject
-#define VM_ARG0 r0
-#define VM_ARG1 r1
-#define VM_ARG2 r2
-#define VM_64K_OBJECT seL4_ARM_LargePageObject
-#define VM_64K_STEP 65536u
-
-static inline unsigned long long vm_counter(void) {
-  unsigned lo, hi;
-  __asm__ volatile("isb; mrrc p15,1,%0,%1,c14" : "=r"(lo), "=r"(hi));
-  return ((unsigned long long)hi << 32) | lo;
-}
-static inline unsigned vm_counter_frequency(void) {
-  unsigned freq;
-  __asm__ volatile("mrc p15,0,%0,c14,c0,0" : "=r"(freq));
-  return freq;
-}
-static inline void vm_ptimer_program(unsigned ticks) {
-  if (ticks) __asm__ volatile("mcr p15, 0, %0, c14, c2, 0" ::"r"(ticks)); // CNTP_TVAL
-  __asm__ volatile("mcr p15, 0, %0, c14, c2, 1" ::"r"(ticks ? 1u : 0u)); // CNTP_CTL
-  __asm__ volatile("isb");
-}
-static inline void vm_wait_for_interrupt(void) { __asm__ volatile("dsb; wfi" ::: "memory"); }
-
-#endif
-
 /* Whether the supervisor's threads may program the physical timer (PPI 30)
    the timekeeper uses (VM_USER_TIMER), and whether every user thread may
-   (VM_TIMER_EVERYONE). Both 32-bit kernels export it to every thread
-   (KernelArmExportPTMRUser), so an app can stop it: the timekeeper runs with
-   its guard, and without the timekeeper the Open Runtime programs it itself.
-   The AArch64 kernels give it only to threads with seL4_TCBFlag_ellisTimer
+   (VM_TIMER_EVERYONE). A kernel that exports it to every thread
+   (KernelArmExportPTMRUser) lets an app stop it: the timekeeper then runs
+   with its guard, and without the timekeeper the Open Runtime programs it
+   itself. VioletOS's kernels give it only to threads with seL4_TCBFlag_ellisTimer
    (kernel/sel4/aarch64/ellis-timer.patch): the root thread from boot, the
    timekeeper by vm_timer_grant; an app's access traps. */
 #if defined(CONFIG_EXPORT_PTMR_USER)

@@ -1,4 +1,4 @@
-//! The Bluetooth service (component 23, AArch64): the HCI multiplexer and
+//! The Bluetooth service (component 23): the HCI multiplexer and
 //! the Bluetooth host, outside the Open Runtime. See README.md beside this
 //! file.
 //!
@@ -27,7 +27,7 @@ pub use seal::sha256;
 /// The controller's pages and the multiplexer (runtime/open/hcimux.rs).
 #[path = "../../runtime/open/hci.rs"]
 pub mod hci;
-/// The host (services/bluetooth) and its pass, as the Open Runtime ran it.
+/// The host (services/bluetooth) and its pass.
 #[path = "../../runtime/open/bluetooth.rs"]
 pub mod bluetooth;
 #[path = "proto.rs"]

@@ -28,16 +28,9 @@
 //!   code): every static PIE does so before main (tools/relro_seal.rs).
 use alloc::vec::Vec;
 
-/// The runtime serves AArch64 programs (built for aarch64-unknown-none, the
-/// 64-bit Open Runtime): every app is then an ELF64 AArch64 program placed by
-/// `Layout64`, the 47-bit layout below, above 4 GiB. False on the host and for
-/// the AArch32 runtime.
-pub const WIDE: bool = cfg!(all(target_arch = "aarch64", target_os = "none"));
-
-/// An address in an app, of either ABI: 64 bits wide everywhere in the
-/// runtime (regions, pages, copies, the loader), so an AArch64 address is
-/// never cut to 32 and an AArch32 one is the same number. Every rule here
-/// works on whole addresses: a range that would wrap is refused, not cut.
+/// An address in an app: 64 bits wide everywhere in the runtime (regions,
+/// pages, copies, the loader), never cut to 32. Every rule here works on
+/// whole addresses: a range that would wrap is refused, not cut.
 pub type Va = u64;
 
 pub const PROT_READ: u32 = 1;
@@ -52,17 +45,29 @@ pub const PROT_EXEC: u32 = 4;
 /// (procmgr.rs `set`). Only the Open Runtime sets it (syscall.rs `mmap`).
 pub const PROT_JIT: u32 = 0x10;
 
-/// App address-space layout: the fixed bounds the random layout stays within.
-pub const MMAP_BASE: Va = 0x4000_0000;
-pub const MMAP_TOP: Va = 0xb000_0000;
-pub const STACK_TOP: Va = 0xbf00_0000;
+/// App address-space layout: the fixed bounds the random layout stays
+/// within (the kernel gives user space 47 bits, runtime/arch
+/// AARCH64.user_top). Sparse and wide: the PIE, its heap, mmap, the stack
+/// and the trampoline page each move within their own band, every band lies
+/// above 4 GiB (so an address cut to 32 bits anywhere in the runtime faults
+/// instead of reaching other memory), and the mmap band leaves tens of TiB
+/// for the PROT_NONE reservations a JavaScript engine makes (LibJS reserves
+/// 64 GiB and more).
+pub const PIE_BASE: Va = 0x1000_0000_0000;
+pub const MMAP_BASE: Va = 0x2000_0000_0000;
+pub const MMAP_TOP: Va = 0x7000_0000_0000;
+pub const STACK_TOP: Va = 0x7ff0_0000_0000;
 pub const STACK_SIZE: Va = 8 << 20;
 /// The trampoline page (thread i starts at stubs + 8 * i) is one of these pages.
-pub const STUBS_BASE: Va = 0xbf10_0000;
-pub const STUBS_PAGES: Va = 224;
-/// Highest address an app may use; the kernel starts at 0xe0000000.
-pub const USER_TOP: Va = 0xc000_0000;
-const PIE_BASE: Va = 0x0040_0000;
+pub const STUBS_BASE: Va = 0x7ff8_0000_0000;
+pub const STUBS_PAGES: Va = 4096;
+/// Highest address an app may use.
+pub const USER_TOP: Va = 0x8000_0000_0000;
+/// Random bits of each band, in WINDOW steps.
+pub const PIE_BITS: u32 = 24;
+pub const BRK_BITS: u32 = 12;
+pub const MMAP_BITS: u32 = 28;
+pub const STACK_BITS: u32 = 22;
 /// The W^X policy's unit, and the layout's: 64 KiB.
 const WINDOW: Va = 0x1_0000;
 
@@ -79,9 +84,8 @@ pub const HW_R: u8 = 1;
 pub const HW_RW: u8 = 3;
 pub const HW_RX: u8 = 5;
 
-/// The mapping for a page whose regions' protections OR to `prot`. ARMv7
-/// short descriptors have no write-only or execute-only pages, so both imply
-/// read. Write wins over execute: a page is never both (the policy below
+/// The mapping for a page whose regions' protections OR to `prot`. No page
+/// is write-only or execute-only: both imply read. Write wins over execute: a page is never both (the policy below
 /// keeps the two out of one page; this is the backstop).
 pub fn hardware(prot: u32) -> u8 {
     if prot & 7 == 0 {
@@ -103,14 +107,12 @@ pub enum Access {
 }
 
 /// The access behind a seL4 VM fault: message register 2 is nonzero for an
-/// instruction fetch, register 3 is the fault status register (the kernel is
-/// not built as a hypervisor, so it is the raw DFSR, whose bit 11 is set for a write).
-/// On AArch64 (`WIDE`) it is ESR_EL1, whose WnR is bit 6.
+/// instruction fetch, register 3 is the fault status register, ESR_EL1, whose
+/// WnR (bit 6) is set for a write.
 pub fn access(prefetch: u32, fsr: u32) -> Access {
-    let wnr = if WIDE { 1 << 6 } else { 1 << 11 };
     if prefetch != 0 {
         Access::Exec
-    } else if fsr & wnr != 0 {
+    } else if fsr & (1 << 6) != 0 {
         Access::Write
     } else {
         Access::Read
@@ -382,8 +384,7 @@ pub fn carve(vmas: &mut Vec<Vma>, start: Va, end: Va) {
 
 /// Where a program's parts go. Everything is a multiple of 64 KiB (the
 /// policy's window) except the stack pointer's padding. The bounds of the
-/// ABI's address space come with it: the AArch32 one below 3 GiB, or
-/// `Layout64`'s (`From<Layout64>`).
+/// address space come with it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
     /// Load address of a position-independent executable (ET_DYN).
@@ -409,101 +410,25 @@ impl Layout {
         Layout { pie_base: PIE_BASE, brk_gap: 0, mmap_top: MMAP_TOP, stack_top: STACK_TOP, stack_pad: 0, stubs: STUBS_BASE,
                  mmap_base: MMAP_BASE, user_top: USER_TOP }
     }
-    /// The layout of the ABI this runtime serves, before randomization.
-    pub fn native() -> Layout {
-        if WIDE { Layout64::fixed().into() } else { Layout::fixed() }
-    }
-    /// A random layout for the ABI this runtime serves: `Layout64` for an
-    /// AArch64 runtime (`WIDE`), `random` otherwise.
-    pub fn native_random(bytes: &[u8]) -> Layout {
-        if WIDE { Layout64::random(bytes).into() } else { Layout::random(bytes) }
-    }
-
-    /// A layout from 24 random bytes: 12 bits of 64 KiB steps for the PIE
-    /// base and for mmap, 11 for the stack (plus 8 bits of 16-byte padding),
-    /// 8 for the heap gap, and one of 224 trampoline pages.
+    /// A layout from 24 random bytes, in WINDOW steps: 24 bits for the PIE
+    /// base, 12 for the heap gap, 28 for mmap, 22 for the stack (plus 8 bits
+    /// of 16-byte padding), and one of 4096 trampoline pages.
     pub fn random(bytes: &[u8]) -> Layout {
         // Six little-endian words; a short slice leaves the rest zero.
         let mut r = [0 as Va; 6];
         for (word, b) in r.iter_mut().zip(bytes.chunks_exact(4)) {
             *word = Va::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         }
+        let steps = |v: Va, bits: u32| (v & ((1 << bits) - 1)) * WINDOW;
         Layout {
-            pie_base: PIE_BASE + (r[0] & 0xfff) * WINDOW,
-            brk_gap: (r[1] & 0xff) * WINDOW,
-            mmap_top: MMAP_TOP - (r[2] & 0xfff) * WINDOW,
-            stack_top: STACK_TOP - (r[3] & 0x7ff) * WINDOW,
+            pie_base: PIE_BASE + steps(r[0], PIE_BITS),
+            brk_gap: steps(r[1], BRK_BITS),
+            mmap_top: MMAP_TOP - steps(r[2], MMAP_BITS),
+            stack_top: STACK_TOP - steps(r[3], STACK_BITS),
             stack_pad: (r[4] & 0xff) * 16,
             stubs: STUBS_BASE + (r[5] % STUBS_PAGES) * WINDOW,
             mmap_base: MMAP_BASE,
             user_top: USER_TOP,
         }
-    }
-}
-
-// ---- the AArch64 layout ----
-
-/// An AArch64 app's address space (the kernel gives user space 47 bits,
-/// runtime/arch AARCH64.user_top). Sparse and wide: the PIE, its heap, mmap,
-/// the stack and the trampoline page each move within their own band, every
-/// band lies above 4 GiB (so an address cut to 32 bits anywhere in the
-/// runtime faults instead of reaching other memory), and the mmap band leaves
-/// tens of TiB for the PROT_NONE reservations a JavaScript engine makes
-/// (LibJS reserves 64 GiB and more). Units are WINDOW (64 KiB), as above, so
-/// the W^X window rule holds unchanged.
-pub const USER_TOP64: u64 = 0x8000_0000_0000;
-pub const PIE_BASE64: u64 = 0x1000_0000_0000;
-pub const MMAP_BASE64: u64 = 0x2000_0000_0000;
-pub const MMAP_TOP64: u64 = 0x7000_0000_0000;
-pub const STACK_TOP64: u64 = 0x7ff0_0000_0000;
-pub const STUBS_BASE64: u64 = 0x7ff8_0000_0000;
-pub const STUBS_PAGES64: u64 = 4096;
-/// Random bits of each band, in WINDOW steps.
-pub const PIE_BITS64: u32 = 24;
-pub const BRK_BITS64: u32 = 12;
-pub const MMAP_BITS64: u32 = 28;
-pub const STACK_BITS64: u32 = 22;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Layout64 {
-    pub pie_base: u64,
-    pub brk_gap: u64,
-    pub mmap_top: u64,
-    pub stack_top: u64,
-    pub stack_pad: u64,
-    pub stubs: u64,
-}
-
-impl Layout64 {
-    pub const fn fixed() -> Layout64 {
-        Layout64 { pie_base: PIE_BASE64, brk_gap: 0, mmap_top: MMAP_TOP64, stack_top: STACK_TOP64, stack_pad: 0, stubs: STUBS_BASE64 }
-    }
-    /// A layout from 24 random bytes, as `Layout::random`: 24 bits for the
-    /// PIE base, 12 for the heap gap, 28 for mmap, 22 for the stack (plus 8
-    /// bits of 16-byte padding), and one of 4096 trampoline pages.
-    pub fn random(bytes: &[u8]) -> Layout64 {
-        let mut r = [0u64; 6];
-        for (word, b) in r.iter_mut().zip(bytes.chunks_exact(4)) {
-            *word = u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        }
-        let w = WINDOW;
-        let bits = |v: u64, n: u32| v & ((1u64 << n) - 1);
-        Layout64 {
-            pie_base: PIE_BASE64 + bits(r[0], PIE_BITS64) * w,
-            brk_gap: bits(r[1], BRK_BITS64) * w,
-            mmap_top: MMAP_TOP64 - bits(r[2], MMAP_BITS64) * w,
-            stack_top: STACK_TOP64 - bits(r[3], STACK_BITS64) * w,
-            stack_pad: (r[4] & 0xff) * 16,
-            stubs: STUBS_BASE64 + (r[5] % STUBS_PAGES64) * w,
-        }
-    }
-}
-
-/// An AArch64 app's layout, with its bounds: the program and heap below the
-/// mmap band, mmap from MMAP_BASE64, everything below USER_TOP64.
-impl From<Layout64> for Layout {
-    fn from(l: Layout64) -> Layout {
-        Layout { pie_base: l.pie_base, brk_gap: l.brk_gap, mmap_top: l.mmap_top, stack_top: l.stack_top, stack_pad: l.stack_pad,
-                 stubs: l.stubs, mmap_base: MMAP_BASE64, user_top: USER_TOP64 }
     }
 }

@@ -37,11 +37,15 @@ mod vma;
 mod lifecycle;
 #[path = "../pool.rs"]
 mod pool;
-#[path = "../signal.rs"]
-mod signal;
-// Where AT_SYSINFO_EHDR points in an AArch64 app (procmgr.rs `vdso_ehdr`).
+// The signal gate's words, which the process manager writes into the trampoline page (server.rs `gate64`).
+#[path = "../../arch/signal64.rs"]
+mod signal64;
+// Where AT_SYSINFO_EHDR points in an app (procmgr.rs `vdso_ehdr`).
 #[path = "../../arch/vdso64.rs"]
 mod vdso64;
+// The programs these tests load.
+mod elf64;
+use elf64::elf;
 #[path = "../../../system/procmgr/procmgr.rs"]
 mod procmgr;
 
@@ -85,6 +89,8 @@ mod sys {
     pub const SLOT_KERNEL: u32 = 6;
     pub const SLOT_POOL: u32 = 16;
     pub const SLOT_REPLY: u32 = 31;
+    /// seL4_FailedLookup: a page's mapping found a table missing.
+    pub const FAILED_LOOKUP: i32 = 6;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum Object {
@@ -119,9 +125,11 @@ mod sys {
         caps: BTreeMap<u32, Cap>,
         /// Bytes carved from each pool untyped.
         carved: Vec<usize>,
-        tables: BTreeSet<(u32, u64)>,
-        /// Where each page table capability is mapped, and how many were ever made.
-        table_at: BTreeMap<u32, (u32, u64)>,
+        /// The page tables below each root, one per 512 GiB, per GiB and per
+        /// 2 MiB: (pd, the level's shift, the range's number at that size).
+        tables: BTreeSet<(u32, u32, u64)>,
+        /// Where each page table capability is mapped.
+        table_at: BTreeMap<u32, (u32, u32, u64)>,
         /// (pd, va) -> the slot of the capability mapped there.
         mapped: BTreeMap<(u32, u64), u32>,
         memory: Vec<u8>,
@@ -196,7 +204,7 @@ mod sys {
             let cap = match m.caps.get(&src) {
                 Some(Cap::Frame { phys, bytes, .. }) => Cap::Frame { phys: *phys, bytes: *bytes, at: None },
                 Some(Cap::Other) => Cap::Other,
-                None => return Err(6), // seL4_FailedLookup
+                None => return Err(FAILED_LOOKUP),
             };
             m.caps.insert(dest, cap);
             Ok(())
@@ -209,24 +217,27 @@ mod sys {
             Ok(())
         })
     }
+    /// The shifts of the three levels below the root, in the order a walk takes them.
+    const LEVELS: [u32; 3] = [39, 30, 21];
+    /// As seL4: the table lands at the level where the walk to `va` stops.
     pub fn pt_map(pt: u32, pd: u32, va: u64) -> Result<(), i32> {
         with(|m| {
             assert!(!m.table_at.contains_key(&pt), "a page table mapped twice");
-            if m.tables.insert((pd, va >> 20)) {
-                m.table_at.insert(pt, (pd, va >> 20));
-                Ok(())
-            } else {
-                Err(8)
-            }
+            let missing = LEVELS.into_iter().map(|bits| (pd, bits, va >> bits)).find(|t| !m.tables.contains(t));
+            let table = missing.ok_or(8)?; // seL4_DeleteFirst
+            m.tables.insert(table);
+            m.table_at.insert(pt, table);
+            Ok(())
         })
     }
     /// As seL4: the table leaves the address space (and would take any page
     /// still mapped through it along, which the caller must not leave).
     pub fn pt_unmap(pt: u32) -> Result<(), i32> {
         with(|m| {
-            let Some((pd, mib)) = m.table_at.remove(&pt) else { return Err(8) };
-            assert!(!m.mapped.keys().any(|&(d, va)| d == pd && va >> 20 == mib), "a page table unmapped with pages under it");
-            m.tables.remove(&(pd, mib));
+            let Some((pd, bits, at)) = m.table_at.remove(&pt) else { return Err(8) };
+            assert!(!m.mapped.keys().any(|&(d, va)| d == pd && va >> bits == at), "a page table unmapped with pages under it");
+            assert!(!m.tables.iter().any(|&(d, b, n)| d == pd && b < bits && n >> (bits - b) == at), "a page table unmapped with tables under it");
+            m.tables.remove(&(pd, bits, at));
             Ok(())
         })
     }
@@ -241,8 +252,8 @@ mod sys {
         with(|m| {
             let Some(Cap::Frame { phys, bytes, at }) = m.caps.get(&frame).copied() else { return Err(3) };
             assert_eq!(va as usize % bytes, 0, "a {bytes}-byte frame mapped at {va:#x}");
-            if !m.tables.contains(&(pd, va >> 20)) {
-                return Err(6);
+            if LEVELS.iter().any(|&bits| !m.tables.contains(&(pd, bits, va >> bits))) {
+                return Err(FAILED_LOOKUP);
             }
             if pd == SLOT_PD {
                 assert_eq!(va as usize, POOL_VA + phys, "the runtime's map of the pool is linear");
@@ -431,29 +442,6 @@ fn mappings_follow_regions(app: &App) {
     }
 }
 
-/// A 32-bit ARM ELF with the given PT_LOAD segments: (vaddr, file bytes, memsz, PF_* flags).
-fn elf(kind: u16, entry: u32, segments: &[(u32, Vec<u8>, u32, u32)]) -> Vec<u8> {
-    let phnum = segments.len();
-    let mut image = vec![0u8; 52 + 32 * phnum];
-    image[..4].copy_from_slice(b"\x7fELF");
-    image[4] = 1;
-    image[5] = 1;
-    image[16..18].copy_from_slice(&kind.to_le_bytes());
-    image[18..20].copy_from_slice(&40u16.to_le_bytes());
-    image[24..28].copy_from_slice(&entry.to_le_bytes());
-    image[28..32].copy_from_slice(&52u32.to_le_bytes());
-    image[42..44].copy_from_slice(&32u16.to_le_bytes());
-    image[44..46].copy_from_slice(&(phnum as u16).to_le_bytes());
-    for (i, (vaddr, bytes, memsz, flags)) in segments.iter().enumerate() {
-        let offset = image.len() as u32;
-        image.extend_from_slice(bytes);
-        let h = 52 + 32 * i;
-        for (k, w) in [1, offset, *vaddr, *vaddr, bytes.len() as u32, *memsz, *flags, 0x10000].iter().enumerate() {
-            image[h + 4 * k..h + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
-        }
-    }
-    image
-}
 /// Laid out like the shipped apps: constants, code, data + bss, 64 KiB apart.
 fn program() -> Vec<u8> {
     elf(
@@ -466,14 +454,26 @@ fn program() -> Vec<u8> {
         ],
     )
 }
+/// The runtime's bytes in the trampoline region, written as server.rs `gate64` writes them.
+fn gate(w: &mut World, app: &mut App) {
+    let stubs = app.space.layout.stubs;
+    let words: Vec<u8> = signal64::GATE.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for (at, bytes) in [(signal64::GATE_OFFSET, &words[..]), (vdso64::OFFSET, &vdso64::IMAGE[..])] {
+        let to = app.space.resolve(&mut w.k, &mut w.pool, stubs + at).expect("the trampoline region is there");
+        for (n, b) in bytes.iter().enumerate() {
+            unsafe { ((to + n) as *mut u8).write(*b) };
+        }
+    }
+    app.space.sync_code(stubs, stubs + WINDOW);
+}
 fn started(w: &mut World, untyped: u32, image: &[u8]) -> (App, procmgr::Loaded) {
     let mut app = w.app(untyped);
     let args = [String::from("/apps/test")];
     let layout = Layout::fixed();
     let loaded = load(&mut app.space, &mut w.k, &mut w.pool, image, None, &args, &[], [7; 16], layout).unwrap();
-    // As mod.rs `launch` does: the trampoline region, then the first thread's trampoline.
+    // As mod.rs `launch` does: the trampoline region, then the signal gate and the vDSO in it.
     app.space.add(layout.stubs, layout.stubs + WINDOW, RX);
-    app.space.stub(&mut w.k, &mut w.pool, 0, loaded.entry as u32).unwrap();
+    gate(w, &mut app);
     (app, loaded)
 }
 
@@ -492,8 +492,9 @@ fn the_pool_cuts_all_its_memory_into_pages_mapped_in_a_line() {
     assert!(mine.iter().all(|m| m.writable && !m.exec));
     let (retypes, maps, _) = sys::counters();
     assert_eq!(maps as usize, sys::POOL_PAGES);
-    // Frames, and a page table per MiB.
-    assert_eq!(retypes as usize, sys::POOL_PAGES + sys::POOL_MIB);
+    // Frames, and the tables over them: one per 2 MiB under one of each level above.
+    assert_eq!(retypes as usize, sys::POOL_PAGES + sys::POOL_MIB.div_ceil(2) + 2);
+    assert_eq!(sys::tables_mapped(), sys::POOL_MIB.div_ceil(2) + 2);
     // The capability of page i is first + i: pool.cap finds it without a table.
     assert_eq!(w.pool.cap(5) - w.pool.cap(0), 5);
 }
@@ -600,22 +601,23 @@ fn mprotect_of_one_page_is_enforced_for_that_page_only() {
 fn a_page_table_left_without_pages_is_mapped_again_elsewhere() {
     let mut w = world();
     let mut a = w.app(900);
-    // One lazy region of 64 MiB; a 64 KiB piece of each MiB is touched and
+    // One lazy region of 128 MiB; a 64 KiB piece of each 2 MiB is touched and
     // unmapped in turn, as a program that maps and unmaps all over a sparse
     // address space does.
-    let at = w.mmap(&mut a, 64 << 20, RW);
+    let at = w.mmap(&mut a, 128 << 20, RW);
     let start = sys::tables_mapped();
     let mut most = 0;
-    for mib in 0..64u64 {
-        let va = at + (mib << 20);
-        assert!(w.store(&mut a, va, mib as u8), "MiB {mib}");
+    for n in 0..64u64 {
+        let va = at + (n << 21);
+        assert!(w.store(&mut a, va, n as u8), "piece {n}");
         most = most.max(sys::tables_mapped() - start);
         w.munmap(&mut a, va, 0x10000);
     }
-    // Each MiB needed a table while its page was there; none is held once
-    // its last page went, so the 64 took at most two at a time, not 64.
-    assert!(most <= 2, "{most} page tables mapped at once");
-    assert!(sys::tables_mapped() - start <= 1, "tables still mapped with no page under them");
+    // Each 2 MiB needed a last-level table while its page was there; none is
+    // held once its last page went, so the 64 took at most two at a time, not
+    // 64, under the one table of each of the two levels above, which stay.
+    assert!(most <= 2 + 2, "{most} page tables mapped at once");
+    assert!(sys::tables_mapped() - start <= 2 + 1, "tables still mapped with no page under them");
     // The spare tables serve new addresses, and pages under a table keep it.
     for mib in [3u64, 40, 41] {
         assert!(w.store(&mut a, at + (mib << 20) + 0x20000, 7));
@@ -769,36 +771,32 @@ fn filling_a_buffer_faults_once_every_few_pages_and_a_lone_touch_gets_one_page()
 // ---- the trampoline region ----
 
 #[test]
-fn trampolines_and_the_gate_live_on_their_own_pages_of_a_pinned_region() {
+fn the_gate_and_the_vdso_live_on_one_page_of_a_pinned_region() {
     let mut w = world();
-    let (mut a, loaded) = started(&mut w, 900, &program());
+    let (mut a, _) = started(&mut w, 900, &program());
     let stubs = Layout::fixed().stubs;
     let word = |w: &mut World, a: &mut App, va: u64| -> u32 {
         let mut b = [0u8; 4];
         assert!(a.space.read(&mut w.k, &mut w.pool, va, &mut b));
         u32::from_le_bytes(b)
     };
-    assert_eq!(word(&mut w, &mut a, stubs), 0xe51f_f004);
-    assert_eq!(word(&mut w, &mut a, stubs + 4), loaded.entry as u32);
-    // Thread 600's trampoline is 4800 bytes in: on the second 4 KiB page.
-    let far = a.space.stub(&mut w.k, &mut w.pool, 600, 0x1234_5678).unwrap();
-    assert_eq!(far, stubs + 4800);
-    assert_eq!(word(&mut w, &mut a, far + 4), 0x1234_5678);
-    // The signal gate, at the end of the region.
-    let gate = a.space.gate();
-    assert_eq!(gate, stubs + u64::from(signal::GATE_OFFSET));
-    assert_eq!(word(&mut w, &mut a, gate), signal::GATE[0]);
-    assert_eq!(word(&mut w, &mut a, stubs + u64::from(signal::FORK_HELPER)), signal::GATE[18]);
+    // The signal gate and the fork helper, at the end of the region, and the
+    // vDSO before them, where AT_SYSINFO_EHDR points.
+    let (gate, helper) = (stubs + signal64::GATE_OFFSET, stubs + signal64::FORK_HELPER);
+    let vdso = procmgr::vdso_ehdr(&a.space.layout);
+    assert_eq!(word(&mut w, &mut a, gate), signal64::GATE[0]);
+    assert_eq!(word(&mut w, &mut a, helper), signal64::GATE[44]);
+    assert_eq!(word(&mut w, &mut a, vdso).to_le_bytes(), *b"\x7fELF");
     // The app runs them and cannot write them.
-    for va in [stubs, far, gate] {
+    for va in [vdso, gate, helper] {
         assert!(sys::touch(a.space.pd, va, Access::Exec).is_some(), "{va:#x} must be executable");
         assert!(sys::touch(a.space.pd, va, Access::Write).is_none());
         assert!(!w.store(&mut a, va, 0xcc));
         assert!(!a.space.write(&mut w.k, &mut w.pool, va, &[0xcc]));
     }
-    // Only the pages in use have memory: three of sixteen with 4 KiB pages.
+    // Only the page in use has memory.
     let held = sys::mappings(a.space.pd).iter().filter(|m| m.va >= stubs && m.va < stubs + WINDOW).count();
-    assert_eq!(held, if cfg!(page64) { 1 } else { 3 });
+    assert_eq!(held, 1);
     // The whole region is the runtime's: no part can be unmapped, replaced or changed.
     for (s, e) in [(stubs, stubs + 0x1000), (stubs + 0x8000, stubs + 0x9000), (stubs + 0xf000, stubs + WINDOW), (stubs - 0x1000, stubs + 0x1000)] {
         assert!(a.space.pinned(s, e));
@@ -809,11 +807,7 @@ fn trampolines_and_the_gate_live_on_their_own_pages_of_a_pinned_region() {
     let before = a.space.usage().0;
     w.munmap(&mut a, stubs - 0x10000, 0x30000);
     assert_eq!(a.space.usage().0, before, "munmap across the region frees none of it");
-    assert_eq!(word(&mut w, &mut a, stubs), 0xe51f_f004);
-    // A region that is not whole (an app got at it somehow): no thread starts.
-    a.space.vmas.retain(|v| v.start != stubs);
-    a.space.add(stubs, stubs + 0x1000, RX);
-    assert_eq!(a.space.stub(&mut w.k, &mut w.pool, 1, 0), None);
+    assert_eq!(word(&mut w, &mut a, gate), signal64::GATE[0]);
 }
 
 // ---- one app's share, and running out ----
@@ -970,7 +964,7 @@ fn the_shipped_cspaces_hold_every_page_one_mapping_of_each_and_the_objects() {
         assert!(need <= 1 << bits, "board {board}: {need} slots needed, 2^{bits} made");
     }
     // The supervisor makes the process manager's CSpace those sizes
-    // (PROCMGR_BITS: emulator, then handset), and the Open Runtime's its own
+    // (PROCMGR_BITS: emulator, then the two handsets), and the Open Runtime's its own
     // small one (OPEN_BITS, pages.rs RUNTIME_CNODE_BITS).
     let c = include_str!("../../../system/supervisor/supervisor.c");
     let bits = |name: &str| -> Vec<u32> {
@@ -983,7 +977,7 @@ fn the_shipped_cspaces_hold_every_page_one_mapping_of_each_and_the_objects() {
     // Fogona's pool: 2.0 GiB across 6 pieces matching fg_pool[] in fogona_supervisor.h,
     // fitting below SLOT_REPLY (31) and holding all three heaps inside piece 0.
     let fg_pages = pages::pool_pages(pages::BOARD_POOL_BITS_FOGONA);
-    let fg_cnode = pages::BOARD_CNODE_BITS[3];
+    let fg_cnode = pages::BOARD_CNODE_BITS[2];
     let fg_rt_heap = 64 * pages::MIB_PAGES;
     let fg_pm_bytes = pages::manager_heap_bytes(fg_cnode, fg_pages);
     let fg_pm_mib = ((fg_pm_bytes + (1 << 20) - 1) >> 20).max(8);

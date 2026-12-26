@@ -10,13 +10,13 @@ use crate::world::*;
 
 const RW: u32 = 3;
 const ANON: u32 = 0x22;
-const PAGE: u32 = crate::kernel::sys::PAGE as u32;
+const PAGE: u64 = crate::kernel::sys::PAGE as u64;
 
 fn phone() -> World {
     World::boot(Image::new().app("ticker", "").app("jobs", "").app("cache", "").app("pressure", ""))
 }
 /// The app maps `pages` pages and writes to each: resident memory.
-fn allocate(w: &mut World, i: usize, pages: u32) -> Result<u32, Touched> {
+fn allocate(w: &mut World, i: usize, pages: u64) -> Result<u64, Touched> {
     let base = w.app(i).mmap(0, pages * PAGE, RW, ANON, -1).expect("address space");
     for n in 0..pages {
         match w.app(i).touch(base + n * PAGE, Write) {
@@ -95,7 +95,7 @@ fn closing_mic_drops_background_reason_while_agent_with_mic_stays_visible() {
     assert_eq!(w.state(agent), State::Visible);
     assert_eq!(w.state(rec), State::Visible, "active mic keeps app visible");
     // Closing the mic drops the reason so an idle app freezes normally.
-    assert_eq!(w.app(rec).syscall(6, [fd as u32, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(w.app(rec).syscall(6, [fd as u64, 0, 0, 0, 0, 0]), 0);
     w.advance_secs(20);
     assert_eq!(w.state(rec), State::Frozen, "closing mic allows normal freeze");
     assert_eq!(w.state(agent), State::Visible);
@@ -115,7 +115,7 @@ fn low_memory_closes_the_frozen_app_not_the_one_in_front_or_home() {
     w.front(None);
     // Pressure, in front, allocates past the free pool.
     let pressure = w.open_app("pressure");
-    let free = w.rt.pool.available() as u32;
+    let free = w.rt.pool.available() as u64;
     let mark = w.mark();
     allocate(&mut w, pressure, free + 40).expect("the foreground allocation survives");
     let log = w.since(mark);
@@ -148,7 +148,7 @@ fn an_app_behind_that_runs_out_of_memory_is_closed_itself() {
     let mut w = phone();
     let hog = w.open_app("pressure");
     let front = w.open_app("ticker");
-    let free = w.rt.pool.available() as u32;
+    let free = w.rt.pool.available() as u64;
     assert_eq!(allocate(&mut w, hog, free + 8), Err(Touched::Ended(EXIT_CLOSED)));
     assert!(!w.running(hog) && w.running(front) && w.running(w.rt.home.unwrap()));
     assert_eq!(w.logged("closed pressure in the background"), 1);

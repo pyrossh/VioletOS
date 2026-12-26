@@ -11,12 +11,12 @@
 use super::vma::{self, Layout, Va, Vma, PROT_EXEC, PROT_READ, PROT_WRITE};
 use alloc::vec::Vec;
 
-/// The one dynamic loader a program may name: musl's for the ABI this
-/// runtime serves (AArch32 armhf, or AArch64 when vma::WIDE).
-pub const LOADER: &str = if vma::WIDE { LOADER64 } else { LOADER32 };
-pub const LOADER32: &str = "/lib/ld-musl-armhf.so.1";
+/// The one dynamic loader a program may name: musl's, as shipped.
+pub const LOADER: &str = "/lib/ld-musl-aarch64.so.1";
+/// e_machine EM_AARCH64.
+pub const EM_AARCH64: u32 = 183;
 
-/// One PT_LOAD segment, of an ELF32 or ELF64 program, in whole addresses.
+/// One PT_LOAD segment, in whole addresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Seg {
     pub vaddr: Va,
@@ -51,107 +51,6 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// The program headers of a program for the ABI this runtime serves: a
-/// 32-bit ARM executable, or (vma::WIDE) a 64-bit AArch64 one checked by
-/// `plan64`, with its 64-bit addresses whole (vma::Layout64 places it).
-pub fn plan(image: &[u8]) -> Result<Plan, &'static str> {
-    plan_head(image, image.len() as u64)
-}
-
-/// `plan` from the start of a file of `len` bytes: `head` must hold the ELF
-/// header, the program headers and PT_INTERP's path; the segments are
-/// checked against `len`. The process manager (system/procmgr) plans from
-/// the first window of a program the Open Runtime streams to it.
-pub fn plan_head(head: &[u8], len: u64) -> Result<Plan, &'static str> {
-    if vma::WIDE {
-        plan64_in(head, len, vma::USER_TOP64)
-    } else {
-        plan32_in(head, len)
-    }
-}
-
-/// The program headers of a 32-bit little-endian ARM executable.
-pub fn plan32(image: &[u8]) -> Result<Plan, &'static str> {
-    plan32_in(image, image.len() as u64)
-}
-fn plan32_in(image: &[u8], len: u64) -> Result<Plan, &'static str> {
-    if image.len() < 52 || &image[..4] != b"\x7fELF" || image[4] != 1 || image[5] != 1 {
-        return Err("not a 32-bit little-endian ELF file");
-    }
-    let field = |at| u32_at(image, at).ok_or("bad ELF header");
-    let half = |at| u16_at(image, at).ok_or("bad ELF header");
-    if half(18)? != 40 {
-        return Err("not an ARM executable");
-    }
-    let pie = match half(16)? {
-        2 => false,
-        3 => true,
-        _ => return Err("not an executable"),
-    };
-    let (phoff, phentsize, phnum) = (field(28)?, half(42)?, half(44)?);
-    let headers_end = (phentsize as usize).checked_mul(phnum as usize).and_then(|n| n.checked_add(phoff as usize));
-    if phentsize < 32 || headers_end.map_or(true, |e| e > image.len()) {
-        return Err("bad program headers");
-    }
-    let mut p = Plan { pie, entry: field(24)?.into(), phoff: phoff.into(), phentsize, phnum, phdr: None, segs: Vec::new(), interp: false };
-    for i in 0..phnum as usize {
-        let h = phoff as usize + i * phentsize as usize;
-        let w = |k: usize| u32_at(image, h + 4 * k).ok_or("bad program headers");
-        let (ptype, offset, vaddr, filesz, memsz, flags) = (w(0)?, w(1)?, w(2)?, w(4)?, w(5)?, w(6)?);
-        match ptype {
-            1 if memsz != 0 => {
-                let in_file = offset.checked_add(filesz).is_some_and(|e| u64::from(e) <= len);
-                if !in_file || filesz > memsz {
-                    return Err("bad segment");
-                }
-                if vaddr.checked_add(memsz).is_none() {
-                    return Err("segment too high");
-                }
-                if flags & 3 == 3 {
-                    return Err("a segment is writable and executable");
-                }
-                if p.segs.len() >= 16 {
-                    return Err("too many segments");
-                }
-                p.segs.push(Seg { vaddr: vaddr.into(), offset: offset.into(), filesz: filesz.into(), memsz: memsz.into(), flags });
-            }
-            3 => {
-                let path = (offset as usize).checked_add(filesz as usize).and_then(|e| image.get(offset as usize..e));
-                let ok = !p.interp && path.is_some_and(|s| s.len() == LOADER32.len() + 1 && s.ends_with(b"\0") && &s[..LOADER32.len()] == LOADER32.as_bytes());
-                if !ok {
-                    return Err("dynamically linked against an unsupported loader (only /lib/ld-musl-armhf.so.1)");
-                }
-                p.interp = true;
-            }
-            6 => p.phdr = Some(vaddr.into()),
-            _ => {}
-        }
-    }
-    if p.segs.is_empty() {
-        return Err("no loadable segments");
-    }
-    Ok(p)
-}
-
-// ---- AArch64 programs (ELF64) ----
-
-/// Why a dynamically linked program cannot start (procmgr.rs `load` too).
-pub const NO_LOADER: &str = if vma::WIDE {
-    "its dynamic loader /lib/ld-musl-aarch64.so.1 is not in the system image"
-} else {
-    "its dynamic loader /lib/ld-musl-armhf.so.1 is not in the system image"
-};
-pub const NOT_LOADER: &str = if vma::WIDE { "/lib/ld-musl-aarch64.so.1 is not a dynamic loader" } else { "/lib/ld-musl-armhf.so.1 is not a dynamic loader" };
-
-/// The dynamic loader an AArch64 program may name: musl's, as shipped.
-pub const LOADER64: &str = "/lib/ld-musl-aarch64.so.1";
-/// e_machine EM_AARCH64.
-pub const EM_AARCH64: u32 = 183;
-
-/// A 64-bit program's segments and plan are the same types (whole addresses).
-pub type Seg64 = Seg;
-pub type Plan64 = Plan;
-
 fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     let s = b.get(at..at.checked_add(8)?)?;
     let mut w = [0u8; 8];
@@ -159,15 +58,24 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(w))
 }
 
-/// The program headers of a 64-bit little-endian AArch64 executable, with
-/// the checks `plan` makes: in-file and non-overflowing segments, no segment
-/// both writable and executable, at most 16, PT_INTERP naming exactly
-/// LOADER64. A fixed-address (ET_EXEC) program must also lie below
-/// `user_top`; a PIE's segments are checked again where they are placed.
-pub fn plan64(image: &[u8], user_top: Va) -> Result<Plan, &'static str> {
-    plan64_in(image, image.len() as u64, user_top)
+/// Why a dynamically linked program cannot start (procmgr.rs `load` too).
+pub const NO_LOADER: &str = "its dynamic loader /lib/ld-musl-aarch64.so.1 is not in the system image";
+pub const NOT_LOADER: &str = "/lib/ld-musl-aarch64.so.1 is not a dynamic loader";
+
+/// The program headers of a 64-bit little-endian AArch64 executable: in-file
+/// and non-overflowing segments, no segment both writable and executable, at
+/// most 16, PT_INTERP naming exactly LOADER. A fixed-address (ET_EXEC)
+/// program must also lie below USER_TOP; a PIE's segments are checked again
+/// where they are placed (vma::Layout).
+pub fn plan(image: &[u8]) -> Result<Plan, &'static str> {
+    plan_head(image, image.len() as u64)
 }
-fn plan64_in(image: &[u8], len: u64, user_top: Va) -> Result<Plan, &'static str> {
+
+/// `plan` from the start of a file of `len` bytes: `image` must hold the ELF
+/// header, the program headers and PT_INTERP's path; the segments are
+/// checked against `len`. The process manager (system/procmgr) plans from
+/// the first window of a program the Open Runtime streams to it.
+pub fn plan_head(image: &[u8], len: u64) -> Result<Plan, &'static str> {
     if image.len() < 64 || &image[..4] != b"\x7fELF" || image[4] != 2 || image[5] != 1 {
         return Err("not a 64-bit little-endian ELF file");
     }
@@ -199,7 +107,7 @@ fn plan64_in(image: &[u8], len: u64, user_top: Va) -> Result<Plan, &'static str>
                     return Err("bad segment");
                 }
                 let end = vaddr.checked_add(memsz).ok_or("segment too high")?;
-                if !pie && end > user_top {
+                if !pie && end > vma::USER_TOP {
                     return Err("segment too high");
                 }
                 if flags & 3 == 3 {
@@ -212,7 +120,7 @@ fn plan64_in(image: &[u8], len: u64, user_top: Va) -> Result<Plan, &'static str>
             }
             3 => {
                 let path = usize::try_from(offset).ok().and_then(|o| image.get(o..o.checked_add(usize::try_from(filesz).ok()?)?));
-                let ok = !p.interp && path.is_some_and(|s| s.len() == LOADER64.len() + 1 && s.ends_with(b"\0") && &s[..LOADER64.len()] == LOADER64.as_bytes());
+                let ok = !p.interp && path.is_some_and(|s| s.len() == LOADER.len() + 1 && s.ends_with(b"\0") && &s[..LOADER.len()] == LOADER.as_bytes());
                 if !ok {
                     return Err("dynamically linked against an unsupported loader (only /lib/ld-musl-aarch64.so.1)");
                 }

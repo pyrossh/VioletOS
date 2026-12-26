@@ -17,11 +17,11 @@
 //! or change it, so its pool page never returns to the pool while the app lives.
 //! The ELF loader handles static executables (ET_EXEC), static PIE (ET_DYN
 //! without an interpreter) and programs linked against musl's dynamic loader
-//! (PT_INTERP naming /lib/ld-musl-armhf.so.1 only, which is then loaded too,
+//! (PT_INTERP naming /lib/ld-musl-aarch64.so.1 only, which is then loaded too,
 //! at a random address in the mmap area, under the same W^X rules), places
 //! them by a random layout, and builds the Linux initial stack with its
 //! auxiliary vector. The header checks are in ../../runtime/open/elf.rs.
-//! The trampoline page also holds the signal gate (../../runtime/open/signal.rs).
+//! The trampoline page holds the signal gate and the vDSO (../../runtime/arch).
 //! `fork_into` copies an address space for fork(2).
 #[path = "../../runtime/open/elf.rs"]
 pub mod elf;
@@ -29,7 +29,6 @@ pub mod elf;
 #[path = "frames.rs"]
 pub mod frames;
 use super::pool::{page_va, Kernel, Pool};
-use super::signal::{GATE, GATE_OFFSET};
 use super::sys::{self, Object, PAGE, PAGE_BITS};
 use super::syscall::{EACCES, EEXIST, ENOMEM};
 use super::vma::{self, HW_NONE, HW_R, HW_RW, HW_RX};
@@ -225,7 +224,7 @@ impl Space {
             vmas: Vec::new(),
             brk_start: 0,
             brk: 0,
-            layout: Layout::native(),
+            layout: Layout::fixed(),
             spin: (0, 0),
             object_slots: alloc::vec![pd],
             owned: 0,
@@ -240,20 +239,21 @@ impl Space {
         Ok(slot)
     }
 
+    /// The tables over `va` (4 KiB granule, 48-bit address space): below the
+    /// root, one per 512 GiB, one per GiB and one per 2 MiB. Made top down,
+    /// each lands at the level the kernel's walk stops at. Keys: the level in
+    /// the top bits (3, 2, 1), then the index of the range the table covers.
     fn table(&mut self, k: &mut Kernel, va: Va) -> Result<(), i32> {
-        if vma::WIDE {
-            return self.tables64(k, va);
+        for key in [3 << 60 | va >> 39, 2 << 60 | va >> 30, 1 << 60 | va >> 21] {
+            if !self.tables.contains_key(&key) {
+                let pt = self.new_table(k)?;
+                if let Err(e) = sys::pt_map(pt, self.pd, va) {
+                    self.spare_tables.push(pt);
+                    return Err(e);
+                }
+                self.tables.insert(key, pt);
+            }
         }
-        let mib = va >> 20;
-        if self.tables.contains_key(&mib) {
-            return Ok(());
-        }
-        let pt = self.new_table(k)?;
-        if let Err(e) = sys::pt_map(pt, self.pd, mib << 20) {
-            self.spare_tables.push(pt);
-            return Err(e);
-        }
-        self.tables.insert(mib, pt);
         Ok(())
     }
     /// A page table to map: one kept from an address that no longer has
@@ -265,11 +265,11 @@ impl Space {
         }
     }
     /// The last-level table over `va`: its key in `tables`, and the pages
-    /// (first, one past the last) it maps: 2 MiB on AArch64, 1 MiB on AArch32.
+    /// (first, one past the last) it maps: 2 MiB.
     fn leaf(va: Va) -> (u64, u64, u64) {
-        let (key, bits) = if vma::WIDE { (1 << 60 | va >> 21, 21) } else { (va >> 20, 20) };
-        let first = (va >> bits) << (bits - PAGE_BITS);
-        (key, first, first + (1 << (bits - PAGE_BITS)))
+        const BITS: u32 = 21;
+        let first = (va >> BITS) << (BITS - PAGE_BITS);
+        (1 << 60 | va >> BITS, first, first + (1 << (BITS - PAGE_BITS)))
     }
     /// The page at `va` went: if it was the last one under its last-level
     /// table, the table is unmapped and kept (`spare_tables`). A browser's
@@ -290,23 +290,6 @@ impl Space {
                 }
             }
         }
-    }
-    /// AArch64 (4 KiB granule, 48-bit address space): below the root, one
-    /// table per 512 GiB, one per GiB and one per 2 MiB. Made top down, each
-    /// lands at the level the kernel's walk stops at. Keys: the level in the
-    /// top bits (3, 2, 1), then the index of the range the table covers.
-    fn tables64(&mut self, k: &mut Kernel, va: Va) -> Result<(), i32> {
-        for key in [3 << 60 | va >> 39, 2 << 60 | va >> 30, 1 << 60 | va >> 21] {
-            if !self.tables.contains_key(&key) {
-                let pt = self.new_table(k)?;
-                if let Err(e) = sys::pt_map(pt, self.pd, va) {
-                    self.spare_tables.push(pt);
-                    return Err(e);
-                }
-                self.tables.insert(key, pt);
-            }
-        }
-        Ok(())
     }
 
     /// Map pool page `index` at the page holding `va`, with the rights
@@ -566,38 +549,6 @@ impl Space {
     pub fn pinned(&self, start: Va, end: Va) -> bool {
         let stubs = self.layout.stubs;
         start < end && start < stubs.saturating_add(WINDOW) && end > stubs
-    }
-
-    /// Write thread `slot`'s trampoline (`ldr pc, [pc, #-4]`, then `target`)
-    /// and return its address in the app. The page is looked up on every
-    /// call, and only the runtime's whole read-execute region will do: None
-    /// (nothing written) if it is missing or altered, or memory ran out.
-    pub fn stub(&mut self, k: &mut Kernel, pool: &mut Pool, slot: usize, target: u32) -> Option<Va> {
-        let stubs = self.layout.stubs;
-        let whole = Vma { start: stubs, end: stubs.checked_add(WINDOW)?, prot: PROT_READ | PROT_EXEC };
-        if slot >= (GATE_OFFSET / 8) as usize || self.find(stubs) != Some(&whole) {
-            return None;
-        }
-        // The region is WINDOW long; only the pages in use have memory: the
-        // one with this trampoline (8 bytes, 8-aligned: never across pages)
-        // and the last, with the gate.
-        let at = self.page(k, pool, stubs + 8 * slot as Va, true)?;
-        let gate = self.page(k, pool, stubs + Va::from(GATE_OFFSET), true)?;
-        unsafe {
-            (at as *mut u32).write_volatile(0xe51f_f004);
-            ((at + 4) as *mut u32).write_volatile(target);
-            // The signal gate, after the trampolines (rewritten with each: it costs little).
-            for (n, word) in GATE.iter().enumerate() {
-                ((gate + 4 * n) as *mut u32).write_volatile(*word);
-            }
-        }
-        self.sync_code(stubs, whole.end);
-        Some(stubs + 8 * slot as Va)
-    }
-
-    /// Where the signal gate is in the app.
-    pub fn gate(&self) -> Va {
-        self.layout.stubs + Va::from(GATE_OFFSET)
     }
 
     /// fork(2): give `child` (a new, empty space) a copy of this one: its
@@ -935,18 +886,16 @@ const AT_HWCAP2: u32 = 26;
 const AT_EXECFN: u32 = 31;
 pub const AT_SYSINFO_EHDR: u32 = 33;
 
-/// AT_SYSINFO_EHDR of an app with `layout`: an AArch64 app (`wide`) has the
-/// vDSO in its trampoline window (runtime/arch/vdso64.rs, written by
-/// server.rs `gate64`); an AArch32 app has none and no entry.
-pub fn vdso_ehdr(layout: &Layout, wide: bool) -> Option<Va> {
-    wide.then(|| layout.stubs + super::vdso64::OFFSET)
+/// AT_SYSINFO_EHDR of an app with `layout`: the vDSO in its trampoline window
+/// (runtime/arch/vdso64.rs, written by server.rs `gate64`).
+pub fn vdso_ehdr(layout: &Layout) -> Va {
+    layout.stubs + super::vdso64::OFFSET
 }
-/// half, thumb, fast mult, VFP, EDSP, NEON, VFPv3, TLS, VFPv4, IDIVA, IDIVT, VFPD32;
-/// on AArch64 (vma::WIDE) FP and ASIMD, all an ARMv8.0 core is sure to have.
-const HWCAP: u32 = if vma::WIDE { 1 | 2 } else { 2 | 4 | 16 | 64 | 128 | 4096 | 8192 | 32768 | 65536 | 131072 | 262144 | 524288 };
+/// FP and ASIMD: all an ARMv8.0 core is sure to have.
+const HWCAP: u32 = 1 | 2;
 /// AT_PLATFORM, and the bytes of one word of the initial stack.
-const PLATFORM: &[u8] = if vma::WIDE { b"aarch64\0" } else { b"v7l\0" };
-const WORD: Va = if vma::WIDE { 8 } else { 4 };
+const PLATFORM: &[u8] = b"aarch64\0";
+const WORD: Va = 8;
 
 /// The dynamic loader a program needs, if it is dynamically linked: only
 /// elf::LOADER is ever named (a program naming another is refused by `load`).
@@ -1141,17 +1090,14 @@ pub fn load_finish(space: &mut Space, k: &mut Kernel, pool: &mut Pool, l: Loadin
     words.push(0);
     words.extend(&env_ptrs);
     words.push(0);
-    let vdso = vdso_ehdr(&layout, vma::WIDE).map(|at| (AT_SYSINFO_EHDR, at));
-    for (key, value) in aux.into_iter().chain(vdso).chain([(AT_NULL, 0)]) {
+    for (key, value) in aux.into_iter().chain([(AT_SYSINFO_EHDR, vdso_ehdr(&layout)), (AT_NULL, 0)]) {
         words.push(key.into());
         words.push(value);
     }
-    // Words of the app's ABI: AArch64's are 8 bytes, AArch32's 4 (its
-    // addresses are below 4 GiB, so the low word is the whole value).
     sp = (sp - words.len() as Va * WORD) & !15;
     let mut bytes = Vec::with_capacity(words.len() * WORD as usize);
     for w in &words {
-        bytes.extend_from_slice(&w.to_le_bytes()[..WORD as usize]);
+        bytes.extend_from_slice(&w.to_le_bytes());
     }
     if !space.write(k, pool, sp, &bytes) {
         return Err("out of memory building the stack");

@@ -11,7 +11,7 @@
 //! - Within a program, a page it unmaps keeps its frame for the next page it
 //!   maps (zeroed first), so mapping and unmapping in a loop never uses more
 //!   than `MAX_PAGES` frames.
-use super::arch::{self, Elf, Kernel, MapError, Protection, Word, NATIVE};
+use super::arch::{self, Elf, Kernel, MapError, Protection, Word};
 use super::linux::{Memory, PAGE};
 
 /// A program's page at `va` is also mapped in this task at `ALIAS + va`,
@@ -118,7 +118,7 @@ impl<'k, K: Frames> Space<'k, K> {
             }
         };
         let page = self.pages[index];
-        if let Err(error) = arch::map_frame(NATIVE, self.kernel, self.vspace, page.app, va, 12, protection, false).map(|_| ()) {
+        if let Err(error) = arch::map_frame(self.kernel, self.vspace, page.app, va, 12, protection, false).map(|_| ()) {
             self.kernel.unmap(page.alias);
             return Err(error);
         }
@@ -131,7 +131,7 @@ impl<'k, K: Frames> Space<'k, K> {
     }
     fn map_alias(&mut self, alias: usize, va: u64) -> Result<(), MapError> {
         let own = self.kernel.own();
-        arch::map_frame(NATIVE, self.kernel, own, alias, ALIAS + va, 12, Protection::ReadWrite, false).map(|_| ())
+        arch::map_frame(self.kernel, own, alias, ALIAS + va, 12, Protection::ReadWrite, false).map(|_| ())
     }
     /// Copy into the program regardless of its own protection (loading its image).
     pub fn load(&mut self, va: u64, data: &[u8]) -> bool {
@@ -289,7 +289,7 @@ pub fn load<K: Frames>(space: &mut Space<'_, K>, elf: &Elf, args: &[&[u8]], layo
     let aux = if headers != 0 { &aux[..] } else { &aux[3..] };
     let mut top = [0u8; PAGE as usize];
     top[PAGE as usize - 16..].copy_from_slice(&layout.random);
-    let sp = arch::build_stack(NATIVE, &mut top[..PAGE as usize - 16], random_at, args, aux).ok_or("arguments too long")?;
+    let sp = arch::build_stack(&mut top[..PAGE as usize - 16], random_at, args, aux).ok_or("arguments too long")?;
     if !space.load(layout.stack_top - PAGE, &top) {
         return Err("no memory for the stack");
     }

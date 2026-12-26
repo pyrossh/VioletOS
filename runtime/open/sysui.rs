@@ -421,7 +421,7 @@ const NOT_COVERED: u8 = 64;
 const RULES: [(&str, u8); 17] = [
     // Synthetic touches: never from an app, never onto system UI.
     ("bench", USB | NOT_COVERED),
-    // The Bluetooth host from the Mac (btlink.rs `usb`): a developer's client,
+    // The Bluetooth host from the Mac (btremote.rs `usb`): a developer's client,
     // a system one (bonds, pairing, connections encrypted with the bonds'
     // keys), so never while the phone is locked.
     ("bt", USB | NOT_LOCKED),

@@ -7,10 +7,10 @@
 //!   (`0x4912_9000..0x4912_cfff`), and 64 KiB log+large-response window
 //!   (`0x4913_0000`) are mapped `seL4_AllRights` in `OPEN_RT`.
 //! - Display touch rings (`0x4912_0000..0x4912_2fff`) are NEVER mapped here.
-//! - Built with `#[cfg(all(qemu_board, target_arch = "aarch64"))]`; physical Moto
-//!   and Fogona phones compile to zero-sized no-op stubs.
+//! - Built with `#[cfg(qemu_board)]`; physical Moto and Fogona phones compile
+//!   to zero-sized no-op stubs.
 
-#[cfg(all(qemu_board, target_arch = "aarch64"))]
+#[cfg(qemu_board)]
 mod imp {
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -1023,7 +1023,7 @@ mod imp {
     }
 }
 
-#[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+#[cfg(not(qemu_board))]
 mod imp {
     use super::super::Runtime;
 

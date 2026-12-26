@@ -4,7 +4,7 @@
 #include "../service_core.h"
 
 int main(void) {
-  // One, two or three cores (the 32-bit image's default is one): all on core 0.
+  // One, two or three cores: all on core 0.
   for (unsigned cores = 0; cores < SERVICE_CORES_NEEDED; cores++) {
     assert(service_core(SERVICE_CORE_STORAGE, cores) == 0);
     assert(service_core(SERVICE_CORE_RADIO, cores) == 0);

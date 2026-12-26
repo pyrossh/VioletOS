@@ -124,39 +124,25 @@ impl Pool {
     pub fn new(k: &mut Kernel, heap_pages: usize) -> Result<(Pool, usize), i32> {
         let first_slot = k.next_slot;
         k.next_slot += POOL_PAGES as u32;
-        let mut mapped_tables = 0usize;
         let mut index = 0u32;
         for (u, &bits) in POOL_BITS.iter().enumerate() {
             for _ in 0..1u32 << (bits - PAGE_BITS) {
                 retype(SLOT_POOL + u as u32, PAGE_OBJECT, PAGE_BITS, first_slot + index)?;
                 let va = (POOL_VA + index as usize * PAGE) as u64;
-                // AArch32: one second-level table per 1 MiB, made before its
-                // first page. AArch64 has up to three levels below the root and
-                // a last-level table covers 2 MiB, so the page's mapping says
-                // which level is missing (FailedLookup) and one is made there.
-                #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
-                if va & 0xf_ffff == 0 {
-                    let pt = k.object(SLOT_KERNEL, Object::PageTable, 0)?;
-                    pt_map(pt, SLOT_PD, va)?;
-                    mapped_tables += 1;
-                }
                 // Writable, never executable: this is app-controlled data (and
                 // the runtime's heap) inside the runtime's own address space.
-                #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
-                page_map(first_slot + index, SLOT_PD, va, true, false)?;
-                #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-                {
-                    let mut levels = 0;
-                    loop {
-                        match page_map(first_slot + index, SLOT_PD, va, true, false) {
-                            Err(e) if e == FAILED_LOOKUP && levels < 3 => {
-                                let pt = k.object(SLOT_KERNEL, Object::PageTable, 0)?;
-                                pt_map(pt, SLOT_PD, va)?;
-                                mapped_tables += 1;
-                                levels += 1;
-                            }
-                            result => break result?,
+                // Up to three tables are below the root and a last-level one
+                // covers 2 MiB, so the page's mapping says which level is
+                // missing (FailedLookup) and one is made there.
+                let mut levels = 0;
+                loop {
+                    match page_map(first_slot + index, SLOT_PD, va, true, false) {
+                        Err(e) if e == FAILED_LOOKUP && levels < 3 => {
+                            let pt = k.object(SLOT_KERNEL, Object::PageTable, 0)?;
+                            pt_map(pt, SLOT_PD, va)?;
+                            levels += 1;
                         }
+                        result => break result?,
                     }
                 }
                 index += 1;
@@ -166,7 +152,6 @@ impl Pool {
         // above allocated, because the heap did not exist yet.
         unsafe { super::heap::HEAP.add(POOL_VA, heap_pages * PAGE) };
         let free = (heap_pages as u32..POOL_PAGES as u32).rev().collect();
-        let _ = mapped_tables;
         let map = super::lifecycle::PageMap::new(heap_pages..POOL_PAGES);
         let app_pages = POOL_PAGES - heap_pages;
         Ok((Pool { first_slot, free, total: POOL_PAGES, map, app_pages, refused: 0 }, heap_pages * PAGE))

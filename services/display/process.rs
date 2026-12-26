@@ -172,8 +172,8 @@ const STATUS_MAGIC: u32 = 0x3153_4456;
 const PUBLISH_NS: u64 = 100_000_000;
 /// Capability slots (supervisor.c, Display's block in `wire` and the
 /// handset's touch wiring): Touch's endpoint, Storage's, this process's own
-/// VSpace (to clean scanout on AArch32), and the Open Runtime's notification
-/// (to wake it for a touch on its rows, handset).
+/// VSpace, and the Open Runtime's notification (to wake it for a touch on
+/// its rows, handset).
 const SLOT_TOUCH: u32 = 4;
 const SLOT_STORAGE: u32 = 5;
 const SLOT_VSPACE: u32 = 6;
@@ -321,7 +321,6 @@ fn mdss_r32(addr: usize) -> u32 {
 
 fn mdss_w32(addr: usize, val: u32) {
     unsafe { (addr as *mut u32).write_volatile(val) };
-    #[cfg(target_arch = "aarch64")]
     unsafe {
         core::arch::asm!("dsb sy");
     }
@@ -356,7 +355,6 @@ fn fg_dcs_brightness(percent: u32) -> u32 {
     unsafe {
         (packet as *mut u32).write_volatile(w0);
         ((packet + 4) as *mut u32).write_volatile(w1);
-        #[cfg(target_arch = "aarch64")]
         core::arch::asm!("dsb sy");
     }
     let ctrl = mdss_r32(FG_DSI0 + FG_DSI_CTRL);
@@ -457,7 +455,6 @@ fn fg_clear_layer_ext() {
 /// [a, end) by address, then wait for it. EL0 may (the kernel sets
 /// SCTLR_EL1.UCI, CONFIG_AARCH64_USER_CACHE_ENABLE), on a read-only mapping
 /// too: neither throws data away.
-#[cfg(target_arch = "aarch64")]
 unsafe fn dcache(mut a: usize, end: usize, invalidate: bool) {
     let ctr: u64;
     core::arch::asm!("mrs {0}, ctr_el0", out(reg) ctr);
@@ -549,7 +546,6 @@ impl Board {
     }
 
     fn invalidate_open(&mut self, buf: usize, y0: u32, y1: u32) {
-        #[cfg(target_arch = "aarch64")]
         if y0 < y1 {
             let idx = buf & 1;
             let want = Rect::new(0, y0, W, y1.min(scene::H));
@@ -698,11 +694,6 @@ impl Board {
         for y in r.y0..r.y1 {
             let at = (y * W + r.x0) as usize * 4;
             let (src, dst) = ((src_base + at) as *const u32, (dst_base + at) as *mut u32);
-            #[cfg(target_arch = "arm")]
-            unsafe {
-                blit::copy(core::slice::from_raw_parts_mut(dst, n), core::slice::from_raw_parts(src, n));
-            }
-            #[cfg(not(target_arch = "arm"))]
             unsafe {
                 copy64(dst, src, n);
             }
@@ -732,7 +723,7 @@ impl Board {
         // Start at 100% brightness on boot (DCS 0x51 = 0x666).
         self.set_brightness(100);
         let mut e = planes::Engine::read(&mut |r| ovl(r));
-        if cfg!(all(display_overlay, target_arch = "aarch64")) {
+        if cfg!(display_overlay) {
             let record = |i: usize| unsafe { ((M4U_RECORD + 4 * i) as *const u32).read_volatile() };
             let larb = |n: usize| unsafe { ((LARB0 + 0x380 + 4 * n) as *const u32).read_volatile() };
             self.writable = planes::confined([record(0), record(1), record(2)], [larb(0), larb(1), larb(2), larb(3)]);
@@ -745,7 +736,6 @@ impl Board {
             for &(reg, value) in writes.iter() {
                 unsafe { ((OVL + reg) as *mut u32).write_volatile(value) };
             }
-            #[cfg(target_arch = "aarch64")]
             unsafe {
                 core::arch::asm!("dsb sy");
             }
@@ -905,7 +895,6 @@ impl Board {
             for &(reg, value) in p.iter() {
                 unsafe { ((OVL + reg) as *mut u32).write_volatile(value) };
             }
-            #[cfg(target_arch = "aarch64")]
             unsafe {
                 core::arch::asm!("dsb sy");
             }
@@ -1067,24 +1056,14 @@ fn decode_multi_words(words: &[u32; MT_WORDS]) -> Option<server::TouchSample> {
 /// The counter (64 bits) and its rate.
 fn counter() -> (u64, u64) {
     let (count, freq): (u64, u64);
-    #[cfg(target_arch = "aarch64")]
     unsafe {
         core::arch::asm!("isb; mrs {0}, cntvct_el0", out(reg) count);
         core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) freq);
-    }
-    #[cfg(target_arch = "arm")]
-    unsafe {
-        let (lo, hi, f): (u32, u32, u32);
-        core::arch::asm!("isb; mrrc p15, 1, {0}, {1}, c14", out(reg) lo, out(reg) hi);
-        core::arch::asm!("mrc p15, 0, {0}, c14, c0, 0", out(reg) f);
-        count = (hi as u64) << 32 | lo as u64;
-        freq = f as u64;
     }
     (count, freq.max(1))
 }
 
 /// Copy `n` pixels, 32 bytes a pass (as runtime/open/sel4.c `open_copy`).
-#[cfg(target_arch = "aarch64")]
 unsafe fn copy64(mut dst: *mut u32, mut src: *const u32, mut n: usize) {
     // Both surfaces start on page boundaries and use the same row offset.
     // Align the pair transfers even when a dirty rectangle starts partway
@@ -1151,13 +1130,7 @@ impl Hardware for Board {
         for y in r.y0..r.y1 {
             let at = (y * W + r.x0) as usize * 4;
             let (src, dst) = ((surface + at) as *const u32, (dst_base + at) as *mut u32);
-            // NEON on AArch32 (blit.rs), and
-            // 32 bytes a pass with load/store pairs on AArch64.
-            #[cfg(target_arch = "arm")]
-            unsafe {
-                blit::copy(core::slice::from_raw_parts_mut(dst, n), core::slice::from_raw_parts(src, n));
-            }
-            #[cfg(not(target_arch = "arm"))]
+            // 32 bytes a pass with load/store pairs.
             unsafe {
                 copy64(dst, src, n);
             }
@@ -1184,11 +1157,6 @@ impl Hardware for Board {
         }
         // (the buffer written next: with page-flipped scanout, not the one shown)
         let dst = (self.fb_back_va() + (y * W + x0) as usize * 4) as *mut u32;
-        #[cfg(target_arch = "arm")]
-        unsafe {
-            blit::copy(core::slice::from_raw_parts_mut(dst, px.len()), px);
-        }
-        #[cfg(not(target_arch = "arm"))]
         unsafe {
             copy64(dst, px.as_ptr(), px.len());
         }
@@ -1199,7 +1167,6 @@ impl Hardware for Board {
         }
         let idx = buf & 1;
         if !self.gpu_dma[idx] {
-            #[cfg(target_arch = "aarch64")]
             {
                 let surface = OPEN_SURFACE[idx];
                 let (mut a, end) = (surface + (r.y0 * W) as usize * 4, surface + (r.y1 * W) as usize * 4);
@@ -1227,7 +1194,7 @@ impl Hardware for Board {
         // cache (the call returns once its fence passed). Lines it may still
         // hold of them, strays next to rows it drew, go now: read back they
         // would be stale, and written back over the GPU's pixels.
-        #[cfg(all(fogona_cached_scanout, target_arch = "aarch64"))]
+        #[cfg(fogona_cached_scanout)]
         if ok {
             for (s0, s1) in self.touched.swept(r.y0, r.y1) {
                 unsafe { dcache(SCANOUT + (s0 * W) as usize * 4, SCANOUT + (s1 * W) as usize * 4, true) };
@@ -1243,7 +1210,6 @@ impl Hardware for Board {
         // stay in the cache.)
         #[cfg(fogona_cached_scanout)]
         if y0 < y1 {
-            #[cfg(target_arch = "aarch64")]
             unsafe {
                 dcache(SCANOUT + (y0 * W) as usize * 4, SCANOUT + (y1.min(scene::H) * W) as usize * 4, true);
             }
@@ -1254,7 +1220,6 @@ impl Hardware for Board {
             return;
         }
         let (mut a, end) = (SCANOUT + (y0 * W) as usize * 4, SCANOUT + (y1 * W) as usize * 4);
-        #[cfg(target_arch = "aarch64")]
         unsafe {
             // EL0 may clean by address (the kernel sets SCTLR_EL1.UCI,
             // CONFIG_AARCH64_USER_CACHE_ENABLE): no system call a line.
@@ -1267,13 +1232,6 @@ impl Hardware for Board {
                 a += line;
             }
             core::arch::asm!("dsb sy");
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        while a < end {
-            // One 64 KiB frame at a time (the kernel refuses a range across one).
-            let next = ((a & !0xffff) + 0x10000).min(end);
-            unsafe { vspace_clean(SLOT_VSPACE, a, next) };
-            a = next;
         }
     }
     #[cfg(frame_doorbell)]
@@ -1345,7 +1303,6 @@ impl Hardware for Board {
         for &(reg, value) in e.program(n, rows, OPEN_SURFACE_PA[buf & 1], ovl(planes::ovl::SRC_CON)).iter() {
             unsafe { ((OVL + reg) as *mut u32).write_volatile(value) };
         }
-        #[cfg(target_arch = "aarch64")]
         unsafe {
             core::arch::asm!("dsb sy");
         }
@@ -1357,7 +1314,6 @@ impl Hardware for Board {
         // Display maps them read-only, which a clean by address needs (EL0, as
         // for scanout in `clean`). Whole rows: one contiguous range. On Fogona,
         // GPU-DMA-written surfaces are already in DRAM so cache clean is skipped.
-        #[cfg(target_arch = "aarch64")]
         if ((cfg!(moto_board) && self.engine.is_some()) || (FLIPS && self.zc_ready)) && r.y0 < r.y1 {
             let idx = buf & 1;
             if cfg!(fogona_board) && self.gpu_dma[idx] {
@@ -1448,14 +1404,11 @@ impl Hardware for Board {
         unsafe {
             ((DSI0 + DSI_VM_CMD_DATA0) as *mut u32).write_volatile(data0);
             ((DSI0 + DSI_VM_CMD_CON) as *mut u32).write_volatile(con);
-            #[cfg(target_arch = "aarch64")]
             core::arch::asm!("dsb sy");
             let start = ((DSI0 + DSI_START) as *const u32).read_volatile();
             ((DSI0 + DSI_START) as *mut u32).write_volatile(start & !DSI_VM_CMD_START);
-            #[cfg(target_arch = "aarch64")]
             core::arch::asm!("dsb sy");
             ((DSI0 + DSI_START) as *mut u32).write_volatile(start | DSI_VM_CMD_START);
-            #[cfg(target_arch = "aarch64")]
             core::arch::asm!("dsb sy");
         }
     }
@@ -1818,7 +1771,6 @@ impl server::Board for Board {
             fence(SeqCst);
             unsafe { (STATUS as *mut u32).add(USB_WORD).write_volatile(word) };
             fence(SeqCst);
-            #[cfg(target_arch = "aarch64")]
             unsafe {
                 core::arch::asm!("dsb sy");
             }

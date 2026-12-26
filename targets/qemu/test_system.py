@@ -608,6 +608,8 @@ AARCH64_ABI = [
     "abi64: /data marker kept true read back true",
     "abi64: short writes and open readers passed",
     "abi64: a thread spinning in user code took its signal true",
+    "abi64: a signal ended a 3 s sleep with the time left true",
+    "abi64: a blocked read ran the handler and went on waiting true",
     "abi64: fork while another thread writes: 5 of 5 children saw one instant",
     "re:abi64: another app's fsync took \\d+ ms, this app's slowest call \\d+ ms meanwhile: answered beside it true",
     "abi64: fault endpoint receive refused true",
@@ -702,7 +704,7 @@ out = everything()[start:]
 for line in ABI:
     if not (re.search(line[3:], out) if line.startswith("re:") else line in out):
         fail(f"abi64 did not print {line!r}")
-for found in re.finditer(r"abi64: (a thread spinning|fork while|another app's fsync).*", out):
+for found in re.finditer(r"abi64: (a thread spinning|a signal ended|a blocked read|fork while|another app's fsync).*", out):
     print(f"AArch64 SMP: {found.group(0)}", file=sys.stderr)
 for found in re.finditer(r".*(fault endpoint|a forged message|fault 1 at pc|network bridge|the echo failed).*", out):
     print(f"AArch64 fault endpoint: {found.group(0).strip()}", file=sys.stderr)

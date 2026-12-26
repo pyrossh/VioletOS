@@ -1,7 +1,7 @@
 //! The Linux AArch64 signal frame (arch/arm64 `struct rt_sigframe`), the
 //! signal gate that runs a handler and returns through `rt_sigreturn`, and the
 //! fork helper beside it. Pure code: the Open Runtime writes the bytes into
-//! the app's stack itself (runtime/open/signal.rs holds the AArch32 frame).
+//! the app's stack itself (runtime/open/abi64.rs).
 //!
 //! Layout (byte offsets from the frame, which is where `sp` points while the
 //! handler runs):
@@ -98,7 +98,7 @@ fn get32(b: &[u8], at: usize) -> u32 {
 }
 
 /// A 64-bit siginfo_t: si_signo, si_errno, si_code, then the union at 16
-/// (8-aligned on AArch64, unlike AArch32's 12), filled with `fields` as
+/// (8-aligned), filled with `fields` as
 /// 32-bit words (si_pid, si_uid, si_status, ...).
 pub fn siginfo(signo: u32, code: i32, fields: &[u32]) -> [u8; 128] {
     let mut b = [0u8; 128];
@@ -233,7 +233,7 @@ pub fn gate_entry(regs: &Regs, signo: u32, frame: u64, handler: u64, gate: u64) 
 }
 
 /// The AArch64 signal gate, at GATE_OFFSET in the app's trampoline page
-/// (read-execute, as on AArch32). Entered as `gate_entry` sets the registers.
+/// (read-execute). Entered as `gate_entry` sets the registers.
 /// x10-x12 are scratch: rt_sigreturn restores every register from the frame.
 pub const GATE_OFFSET: u64 = 0xff00;
 pub const GATE: [u32; 47] = [
@@ -281,8 +281,8 @@ pub const GATE: [u32; 47] = [
     0xd2801168, // mov x8, #139             (rt_sigreturn)
     0xd4000001, // svc #0
     0xd4200000, // brk #0
-    // The fork helper (FORK_HELPER), called by the gate like a handler, as
-    // on AArch32: the frame then holds the caller's registers and SIMD state,
+    // The fork helper (FORK_HELPER), called by the gate like a handler:
+    // the frame then holds the caller's registers and SIMD state,
     // fork copies them into the child, and both return through the gate.
     0xd29e0008, // mov x8, #0xf000          (FORK_NR)
     0xd4000001, // svc #0

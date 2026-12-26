@@ -194,10 +194,10 @@ impl Runtime {
             thread: signal::Thread::new(0),
             delivered: Vec::new(),
             low_memory: 0,
-            scratch: scratch as u32,
+            scratch,
             random: at_random,
-            entry: loaded.entry as u32,
-            sp: loaded.sp as u32,
+            entry: loaded.entry,
+            sp: loaded.sp,
             frame_color: None,
         });
         Ok(slot)

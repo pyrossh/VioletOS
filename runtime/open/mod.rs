@@ -7,18 +7,17 @@
 pub mod abi;
 #[cfg(target_os = "none")]
 mod credential_runtime;
-#[cfg(target_arch = "aarch64")]
 pub mod abi64;
-/// What differs between AArch32 and AArch64 (runtime/arch), pure code.
+/// The AArch64 user ABI (runtime/arch), pure code.
 #[path = "../arch/mod.rs"]
 pub mod arch;
 pub mod contain;
 pub mod appstore;
 pub mod bundle;
 pub mod cmsg;
-// /data and its write-back to Storage: on AArch64 in the file bridge
-// (component 29, services/files), which datalink.rs asks; on AArch32 here.
-#[cfg_attr(target_arch = "aarch64", path = "datalink.rs")]
+// /data and its write-back to Storage are the file bridge's (component 29,
+// services/files), which datalink.rs asks.
+#[path = "datalink.rs"]
 pub mod data;
 #[cfg(any(moto_board, fogona_board))]
 pub mod display;
@@ -36,30 +35,21 @@ mod location;
 pub mod frames;
 pub mod fs;
 pub mod fileops;
-/// The files apps see by path (fs.rs here, /data in the file bridge on AArch64).
+/// The files apps see by path (fs.rs here, /data in the file bridge).
 pub mod vfs;
 pub use vfs::{Files, Who};
-// The Bluetooth controller's HCI and the host: on AArch64 in the Bluetooth
-// service (component 23, services/bluetooth), which btremote.rs asks under
-// hci.rs's and btlink.rs's names; on AArch32 here.
-#[cfg(not(target_arch = "aarch64"))]
-pub mod hci;
-/// The Bluetooth host (services/bluetooth) and its place in the runtime.
-#[cfg(not(target_arch = "aarch64"))]
-pub mod bluetooth;
-#[cfg(not(target_arch = "aarch64"))]
-pub mod btlink;
-#[cfg(target_arch = "aarch64")]
+// The Bluetooth controller's HCI and the host are the Bluetooth service's
+// (component 23, services/bluetooth), which btremote.rs asks as `hci` and
+// `btlink`.
 pub mod btremote;
-#[cfg(target_arch = "aarch64")]
 pub use btremote::{btlink, hci};
 pub mod heap;
 pub mod inflate;
 pub mod iov;
 pub mod names;
-// Open apps' sockets and the resolver: on AArch64 in the network bridge
-// (component 28, services/net), which netlink.rs asks; on AArch32 here.
-#[cfg_attr(target_arch = "aarch64", path = "netlink.rs")]
+// Open apps' sockets and the resolver are the network bridge's (component
+// 28, services/net), which netlink.rs asks.
+#[path = "netlink.rs"]
 pub mod net;
 pub mod loopback;
 pub mod sockaddr;
@@ -93,7 +83,6 @@ pub mod lifecycle;
 pub mod meter;
 pub mod waitset;
 pub mod vma;
-#[allow(dead_code)] // (32-bit: /data is in the runtime, nothing is mapped from Storage)
 mod mapsync;
 pub mod signal;
 pub mod entropy;
@@ -386,7 +375,7 @@ pub struct Runtime {
     /// The apps frozen when the waits were last looked at (a change looks at all of them).
     frozen_seen: u32,
     usb_serial: u32,
-    #[cfg(all(qemu_board, target_arch = "aarch64"))]
+    #[cfg(qemu_board)]
     resume_gen: u32,
     /// Audio is installed, so its PCM ring is mapped at 0x09100000.
     pub audio: bool,
@@ -531,24 +520,22 @@ impl Runtime {
         unsafe { heap::HEAP.add(sys::POOL_VA, boot.heap_pages * sys::PAGE) };
         let mut pool = Pool { total: boot.total, app_pages: boot.app_pages };
         log!("memory: the process manager holds the pool ({} MiB for apps, {} app slots); this process sees its heap and the screen surfaces only", boot.app_pages / sys::MIB_PAGES, boot.slots);
-        #[cfg(target_arch = "aarch64")]
         log!("net: the network bridge (component 28) answers (online {}); it holds the socket pages and the resolver, this process maps neither", net::Net::new(true).online());
         // Emulator test images only (cfg net_fault_probe): the bridge faults
         // on a request, the supervisor starts it alone again, this call gets
         // EIO and the next is answered (services/net/process.rs).
-        #[cfg(all(target_arch = "aarch64", net_fault_probe))]
+        #[cfg(net_fault_probe)]
         {
             let (got, online) = net::probe_fault();
             log!("net: a fault in the network bridge (probe) restarted it alone: the request got {}, then online {}", got, online);
         }
-        #[cfg(target_arch = "aarch64")]
         match btlink::boot() {
             Some(on) => log!("bluetooth: the Bluetooth service (component 23) answers (controller {}); it holds the HCI pages, the host and the bonds, this process maps none of them", if on { "on" } else { "off" }),
             None => log!("bluetooth: the Bluetooth service (component 23) does not answer"),
         }
         // Emulator test images only (cfg bt_fault_probe): the same for the
         // Bluetooth service (services/bluetooth/process.rs).
-        #[cfg(all(target_arch = "aarch64", bt_fault_probe))]
+        #[cfg(bt_fault_probe)]
         {
             let (got, answered) = btlink::probe_fault();
             log!("bluetooth: a fault in the Bluetooth service (probe) restarted it alone: the request got {}, then {}", got, if answered { "answered" } else { "silent" });
@@ -606,7 +593,6 @@ impl Runtime {
         // bridge's start count (0 if it never answered the unlock), and
         // Runtime's answer to this process for Storage's lane and its
         // private files (DENIED, 1, while the bridge runs).
-        #[cfg(target_arch = "aarch64")]
         log!(
             "files: the file bridge (component 29) answers (start {}); Runtime refuses this process Storage's lane ({}) and files ({})",
             data::starts(),
@@ -624,7 +610,7 @@ impl Runtime {
             // Emulator test images only (cfg files_fault_probe): the file
             // bridge faults on a request, the supervisor starts it alone
             // again, this call gets EIO and /data is read into it again.
-            #[cfg(all(target_arch = "aarch64", files_fault_probe))]
+            #[cfg(files_fault_probe)]
             {
                 let got = data::probe_fault();
                 log!("files: a fault in the file bridge (probe) restarted it alone: the request got {}, then {} restart, /data kept {}", got, data::restarts(), data::kept());
@@ -672,7 +658,7 @@ impl Runtime {
             meter: meter::Meter { current: meter::OTHER, ..Default::default() },
             waits: waitset::WaitSet::default(),
             frozen_seen: 0,
-            #[cfg(all(qemu_board, target_arch = "aarch64"))]
+            #[cfg(qemu_board)]
             resume_gen: 0,
             audio: false,
             camera: false,
@@ -785,7 +771,7 @@ impl Runtime {
         if self.foreground != Some(h) || !self.focused || self.shell_moving() || trusted_ui::covers() {
             return;
         }
-        #[cfg(all(qemu_board, target_arch = "aarch64"))]
+        #[cfg(qemu_board)]
         if self.hotswap.ready && self.hotswap.is_hot(now) {
             return;
         }
@@ -857,14 +843,14 @@ impl Runtime {
     }
 
     /// Whether `path` (with content digest `digest`) is an active,
-    /// `VHSP`-authenticated dev hot-swap binary on AArch64 QEMU. Always
-    /// false on physical handsets and 32-bit builds.
+    /// `VHSP`-authenticated dev hot-swap binary on QEMU. Always
+    /// false on physical handsets.
     pub(crate) fn is_hotswap_authentic(&self, path: &str, digest: &[u8; 32]) -> bool {
-        #[cfg(all(qemu_board, target_arch = "aarch64"))]
+        #[cfg(qemu_board)]
         {
             return self.hotswap.is_authentic(path, digest);
         }
-        #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+        #[cfg(not(qemu_board))]
         {
             let _ = (path, digest);
             false
@@ -884,25 +870,25 @@ impl Runtime {
         self.is_hotswap_authentic(path, digest) || self.is_overlay_authentic(path, digest)
     }
 
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub fn hotswap_init_boot(&mut self) {}
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub fn hotswap_on_warm_restart(&mut self) {}
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub fn hotswap_has_request(&self) -> bool { false }
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub fn hotswap_poll(&mut self, _now_ns: u64) {}
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub(crate) fn on_hotswap_present(&mut self, _i: usize, _buf_idx: u32) -> Option<abi::PresentRect> { None }
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub(crate) fn on_hotswap_flushed(&mut self, _i: usize) {}
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     #[inline(always)]
     pub(crate) fn on_hotswap_reaped(&mut self, _slot: usize, _path: &str, _pid: u32, _exit_code: Option<i32>, _was_home: bool, _was_front: bool) {}
 
@@ -1029,8 +1015,7 @@ impl Runtime {
         }
         let mut random = [0u8; 16];
         random.copy_from_slice(&drawn[..16]);
-        // AArch64 apps: vma::Layout64, the 47-bit layout above 4 GiB.
-        let layout = procmgr::Layout::native_random(&drawn[16..]);
+        let layout = procmgr::Layout::random(&drawn[16..]);
         let untyped = self.untypeds[index];
         let k = &mut self.k;
         // A new address space with its CNode, one app's share of the pool at
@@ -1068,10 +1053,7 @@ impl Runtime {
         // The app has the page read-execute; the runtime writes it through its own mapping.
         space.add(layout.stubs, layout.stubs + procmgr::WINDOW, procmgr::PROT_READ | procmgr::PROT_EXEC);
         // AArch64: the A64 signal gate, at the end of the same page (abi64.rs).
-        #[cfg(target_arch = "aarch64")]
         let gate = abi64::install_gate(&mut space, k, &mut self.pool);
-        #[cfg(not(target_arch = "aarch64"))]
-        let gate = true;
         let Some(_) = space.resolve(k, &mut self.pool, layout.stubs).filter(|_| gate) else {
             self.release_objects(index, core::mem::take(&mut space.object_slots));
             return Err(String::from("out of memory"));
@@ -1108,13 +1090,7 @@ impl Runtime {
             app.fds.push(Some(Rc::new(RefCell::new(device::OpenFile::new(device::Kind::Log, 2)))));
         }
         self.apps[index] = Some(app);
-        #[cfg(not(target_arch = "aarch64"))]
-        let started = match (u32::try_from(loaded.sp), u32::try_from(loaded.entry)) {
-            (Ok(sp), Ok(entry)) => self.spawn(index, pid, sys::Regs { sp, ..Default::default() }, entry),
-            _ => Err(-22),
-        };
-        #[cfg(target_arch = "aarch64")]
-        let started = self.spawn64(index, pid, arch::NATIVE.start_context(loaded.entry, loaded.sp, 0, 0));
+        let started = self.spawn64(index, pid, arch::start_context(loaded.entry, loaded.sp, 0, 0));
         if let Err(e) = started {
             self.reap(index);
             return Err(alloc::format!("thread: {}", e));
@@ -1137,13 +1113,9 @@ impl Runtime {
         Ok(index)
     }
 
-    /// Create a thread in app `index` that starts at `target` (bit 0 selects
-    /// Thumb) with `regs`. seL4 clears the Thumb bit in a written CPSR, so the
-    /// thread starts at its ARM-mode trampoline, which jumps there.
-    pub fn spawn(&mut self, index: usize, tid: u32, mut regs: sys::Regs, target: u32) -> Result<usize, i32> {
-        if vma::WIDE {
-            return Err(-22); // the AArch32 register form: spawn64
-        }
+    /// Create a thread in app `index` that starts with context `c` (its pc,
+    /// sp, x0 and tpidr_el0 set).
+    pub fn spawn64(&mut self, index: usize, tid: u32, c: arch::Context) -> Result<usize, i32> {
         let tier = self.tier_of(index);
         let app = self.apps[index].as_mut().unwrap();
         // A thread that ended (exit, a vfork child after execve) leaves its
@@ -1153,71 +1125,6 @@ impl Runtime {
         let slot = reuse.unwrap_or(app.threads.len());
         let tier = sys::tier_thread(tier, slot);
         // The app's CNode holds one badged fault endpoint per thread.
-        if slot >= (1 << APP_CNODE_BITS) - 2 {
-            return Err(-11);
-        }
-        let k = &mut self.k;
-        if let Some(s) = reuse {
-            let (tcb, sc) = (app.threads[s].tcb, app.threads[s].sc);
-            if sys::mcs() || sys::cores() > 1 {
-                sys::tcb_schedule(tcb, sc, 0, tier)?;
-            }
-            let stub = app.space.stub(k, &mut self.pool, slot, target).and_then(|s| u32::try_from(s).ok()).ok_or(-12)?;
-            (regs.pc, regs.cpsr) = (stub, 0x10);
-            let t = &mut app.threads[s];
-            (t.tid, t.wait, t.deadline, t.saved, t.clear_tid, t.alive) = (tid, None, None, [0; 9], 0, true);
-            t.sig = signal::Thread::new(0);
-            sys::tcb_write(tcb, true, &regs)?;
-            return Ok(slot);
-        }
-        // The process manager makes the thread in the app's kernel memory,
-        // its fault endpoint badged in the app's CNode, and gives this
-        // process a copy (MCS: and of its scheduling context).
-        let (tcb, sc) = app.space.thread(k, slot, badge(index, slot), sys::mcs())?;
-        if sys::mcs() {
-            let fault = k.slot();
-            sys::mint_into(sys::SLOT_CNODE, fault, sys::CNODE_BITS, sys::SLOT_FAULT_EP, badge(index, slot), memory::proto::FAULT_EP_RIGHTS)?;
-            let r = sys::tcb_schedule(tcb, sc, fault, tier);
-            sys::delete(fault);
-            k.release(fault);
-            r?;
-        } else if sys::cores() > 1 {
-            // Without MCS: just the core.
-            sys::tcb_schedule(tcb, 0, 0, tier)?;
-        }
-        // The trampoline page is looked up each time, never through a kept
-        // address: no thread starts if the runtime's page is not there.
-        let stub = app.space.stub(k, &mut self.pool, slot, target).and_then(|s| u32::try_from(s).ok()).ok_or(-12)?;
-        regs.pc = stub;
-        regs.cpsr = 0x10;
-        app.threads.push(Thread {
-            tid,
-            tcb,
-            reply: None,
-            wait: None,
-            deadline: None,
-            saved: [0; 9],
-            clear_tid: 0,
-            alive: true,
-            slot: slot as u32,
-            sc,
-            sig: signal::Thread::new(0),
-        });
-        sys::tcb_write(tcb, true, &regs)?;
-        Ok(slot)
-    }
-
-    /// AArch64: create a thread in app `index` that starts with context `c`
-    /// (its pc, sp, x0 and tpidr_el0 set). A64 code needs no trampoline: the
-    /// kernel starts it where the context says. The slot, kernel objects and
-    /// scheduling are `spawn`'s.
-    #[cfg(target_arch = "aarch64")]
-    pub fn spawn64(&mut self, index: usize, tid: u32, c: arch::Context) -> Result<usize, i32> {
-        let tier = self.tier_of(index);
-        let app = self.apps[index].as_mut().unwrap();
-        let reuse = app.threads.iter().position(|t| !t.alive && t.reply.is_none());
-        let slot = reuse.unwrap_or(app.threads.len());
-        let tier = sys::tier_thread(tier, slot);
         if slot >= (1 << APP_CNODE_BITS) - 2 {
             return Err(-11);
         }
@@ -1232,8 +1139,10 @@ impl Runtime {
             t.sig = signal::Thread::new(0);
             tcb
         } else {
+            // The process manager makes the thread in the app's kernel memory,
+            // its fault endpoint badged in the app's CNode, and gives this
+            // process a copy. (The kernel is built without MCS: kernel/sel4/aarch64.)
             let (tcb, _) = app.space.thread(k, slot, badge(index, slot), false)?;
-            // (The AArch64 kernel is built without MCS: kernel/sel4/aarch64.)
             if sys::cores() > 1 {
                 sys::tcb_schedule(tcb, 0, 0, tier)?;
             }
@@ -1305,7 +1214,6 @@ impl Runtime {
     pub fn reap(&mut self, index: usize) {
         // What it wrote into its shared file mappings is the files' (as an
         // exit unmaps them on Linux), while its memory is still there.
-        #[cfg(target_arch = "aarch64")]
         if self.apps[index].as_ref().is_some_and(|a| !a.shared_files.is_empty()) {
             self.sync_shared(index, 0, vma::Va::MAX, true);
         }
@@ -1433,9 +1341,8 @@ impl Runtime {
         }
         let mut mrs = t.saved;
         if result == trusted_ui::RESTART {
-            // Back onto the svc (saved[8] is past it: 4 bytes in ARM, 2 in Thumb): the call runs again as made.
-            let thumb = sys::tcb_read(t.tcb).is_ok_and(|r| signal::thumb(r.cpsr));
-            mrs[8] = mrs[8].wrapping_sub(if thumb { 2 } else { 4 });
+            // Back onto the svc (saved[8] is past it): the call runs again as made.
+            mrs[8] = mrs[8].wrapping_sub(4);
         } else {
             mrs[0] = result as u32;
         }
@@ -1471,23 +1378,14 @@ impl Runtime {
             unsafe { ((r.mrs[0] & 0xffc) as usize as *mut u32).write_volatile(0) };
         }
         match r.label {
-            #[cfg(target_arch = "aarch64")]
             sys::FAULT_UNKNOWN_SYSCALL => {
                 if let Some(mrs) = self.enter64(index, &r) {
                     self.syscall(index, slot, &mrs);
                     self.sync_twin_dirty();
                 }
             }
-            #[cfg(not(target_arch = "aarch64"))]
-            sys::FAULT_UNKNOWN_SYSCALL => {
-                self.syscall(index, slot, &r.mrs);
-                self.sync_twin_dirty();
-            }
             sys::FAULT_VM => {
-                #[cfg(target_arch = "aarch64")]
                 let (pc, addr) = (sys::wide()[0], arch::enter64::fault_address(sys::wide()[1]));
-                #[cfg(not(target_arch = "aarch64"))]
-                let (pc, addr) = (r.mrs[0], vma::Va::from(r.mrs[1]));
                 // Read, write or instruction fetch: the region must allow it (vma.rs).
                 let access = vma::access(r.mrs[2], r.mrs[3]);
                 let waiter = memory::pagein::Waiter { app: index, pid: self.apps[index].as_ref().unwrap().pid, slot };
@@ -1795,7 +1693,7 @@ impl Runtime {
         }
         // The panel's scan line, sampled for 200 ms (frames seen, period).
         // "@sys frames" or "@sys bench tap X Y N": measurements, answered in the log;
-        // "@sys bt LINE": a line for the Bluetooth host (btlink.rs), its answers logged as "bt-usb:".
+        // "@sys bt LINE": a line for the Bluetooth host (btremote.rs), its answers logged as "bt-usb:".
         if let Some(line) = path.strip_prefix("@sys ") {
             // "@sys trace NAME" logs the failed calls of /apps/NAME's programs; "@sys trace" stops.
             if line == "tracedump" {
@@ -1937,9 +1835,6 @@ impl Runtime {
             log!("data-push saved {} ({} bytes)", path, offset);
             return true;
         }
-        #[cfg(all(target_os = "none", not(target_arch = "aarch64")))]
-        let rt_who = ();
-        #[cfg(not(all(target_os = "none", not(target_arch = "aarch64"))))]
         let rt_who = vfs::Who { owner: String::new(), origin: 0, manifest: String::new() };
         if offset == 0 && !append {
             let _ = self.fs.mkdir("/data");
@@ -2221,7 +2116,7 @@ impl Runtime {
         (ok, false)
     }
 
-    #[cfg(any(moto_board, fogona_board, all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(any(moto_board, fogona_board, qemu_board))]
     fn usb_installs(&mut self) {
         let control = 0x0950_0000 as *mut u32;
         let (commit, done) = unsafe { (control.read_volatile(), control.add(1).read_volatile()) };
@@ -2299,14 +2194,14 @@ impl Runtime {
             control.add(1).write_volatile(commit);
         }
     }
-    #[cfg(not(any(moto_board, fogona_board, all(qemu_board, target_arch = "aarch64"))))]
+    #[cfg(not(any(moto_board, fogona_board, qemu_board)))]
     fn usb_installs(&mut self) {}
 
     /// Poll the QEMU AArch64 shared-RAM `RSM1` resume control block (`0x0950_0F00`,
     /// PA `0x4910_0F00`). Strictly gated to `qemu_board + aarch64` so Fogona's
     /// overlapping socket page is never touched. Fast-path cost when unchanged
     /// is a single volatile `u32` load.
-    #[cfg(all(qemu_board, target_arch = "aarch64"))]
+    #[cfg(qemu_board)]
     pub fn poll_resume_info(&mut self) {
         let base = resume::RSM1_VA as *const u32;
         let magic = unsafe { base.read_volatile() };
@@ -2335,7 +2230,7 @@ impl Runtime {
             }
         }
     }
-    #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+    #[cfg(not(qemu_board))]
     pub fn poll_resume_info(&mut self) {}
 
     fn poll_runtime(&mut self) {
@@ -2365,7 +2260,7 @@ impl Runtime {
         }
         // Bluetooth sharing (hci.rs): its own clean-up after an app closed.
         hci::tick();
-        // The Bluetooth host (btlink.rs): HCI both ways, bonds, HID input.
+        // The Bluetooth host (btremote.rs): HCI both ways, bonds, HID input.
         btlink::tick(self);
         // Network time (timesync.rs).
         // Each request draws its own 64 bits; none if the generator is unseeded.
@@ -2375,7 +2270,6 @@ impl Runtime {
             entropy.fill(&mut b).then(|| u64::from_le_bytes(b))
         });
         // The new wall clock, if it moved, to every AArch64 app's vDSO.
-        #[cfg(target_arch = "aarch64")]
         self.publish_clock();
         self.usb_requests();
         self.usb_installs();
@@ -2485,7 +2379,7 @@ impl Runtime {
     /// app on screen has core 1 and its other processes cores 2 and 3
     /// (cores.rs), so a change of app in front moves both.
     fn set_tiers(&mut self) {
-        #[cfg(all(qemu_board, target_arch = "aarch64"))]
+        #[cfg(qemu_board)]
         let front = self
             .hotswap
             .pending
@@ -2494,7 +2388,7 @@ impl Runtime {
             .map(|p| p.new_slot)
             .or(self.foreground)
             .filter(|_| self.focused);
-        #[cfg(not(all(qemu_board, target_arch = "aarch64")))]
+        #[cfg(not(qemu_board))]
         let front = self.foreground.filter(|_| self.focused);
         if front == self.tiered || (!sys::mcs() && sys::cores() == 1) {
             return;
@@ -2538,7 +2432,7 @@ impl Runtime {
         if self.usb_install_ns != 0 && self.last_poll.wrapping_sub(self.usb_install_ns) < 1_000_000_000 {
             return 1_000_000;
         }
-        #[cfg(all(qemu_board, target_arch = "aarch64"))]
+        #[cfg(qemu_board)]
         if self.hotswap.ready && self.hotswap.is_hot(self.last_poll) {
             return 1_000_000;
         }
@@ -2546,7 +2440,7 @@ impl Runtime {
             return 50_000_000;
         }
         if self.ring.live() {
-            #[cfg(all(qemu_board, target_arch = "aarch64"))]
+            #[cfg(qemu_board)]
             if self.hotswap.ready && self.focused {
                 return 8_000_000;
             }
@@ -2894,7 +2788,7 @@ impl Runtime {
         if !sys::timer_ready() {
             return sys::yield_now();
         }
-        #[cfg(all(qemu_board, target_arch = "aarch64"))]
+        #[cfg(qemu_board)]
         if self.hotswap.ready && self.hotswap_has_request() {
             return;
         }
@@ -3008,7 +2902,7 @@ impl Runtime {
         } else if data::busy() || data::waiting() {
             wake = wake.min(now + 1_000_000); // Storage's next piece or answer to the write-back
         }
-        #[cfg(all(qemu_board, target_arch = "aarch64"))]
+        #[cfg(qemu_board)]
         if let Some(d) = self.hotswap.next_deadline() {
             wake = wake.min(d);
         }
@@ -3365,8 +3259,7 @@ impl Stats {
 
 /// Enough heap to report a failed start before the process manager has
 /// mapped this process's heap (memory::boot, HEAP_PAGES): 1 KiB, nothing
-/// else is allocated before it. Zeroed data counts in the package, and the
-/// 32-bit handset's catalog is full.
+/// else is allocated before it. Zeroed data counts in the package.
 static mut BOOT_HEAP: [u64; 128] = [0; 128];
 
 /// Recovery's view of the runtime (contain.rs `recover`).

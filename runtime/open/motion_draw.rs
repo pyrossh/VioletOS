@@ -203,7 +203,7 @@ mod scalar {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(target_feature = "neon")]
 mod simd {
     use core::arch::aarch64::*;
 
@@ -409,7 +409,7 @@ mod simd {
     }
 }
 
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[cfg(not(target_feature = "neon"))]
 use scalar as simd;
 
 /// Rows `rows` of the half-size frame `out` (HW x HH) from `src`: each pixel the mean of the
@@ -648,50 +648,6 @@ pub fn draw<A: Frame + ?Sized, B: Frame + ?Sized>(
 
 /// Draw one frame into `dst` (W x H), optionally restricted to dirty rectangle `clip`.
 // (Its scratch rows are kept out of the caller's frame: never inlined.)
-#[cfg(small_catalog)]
-#[inline(never)]
-pub fn draw_clipped<A: Frame + ?Sized, B: Frame + ?Sized>(
-    dst: &mut [u32],
-    plan: &Plan,
-    clip: Option<Rect>,
-    app: Option<&A>,
-    home: &B,
-    _small: Option<&[u32]>,
-    _face_row: impl Fn(i32) -> i32,
-) {
-    let (wi, hi) = (W as i32, H as i32);
-    let (cy0, cy1) = match clip {
-        Some(c) => (c.y.max(plan.band as i32).clamp(0, hi), (c.y + c.h).clamp(0, hi)),
-        None => (plan.band as i32, hi),
-    };
-    let r = plan.rect;
-    let keep = plan.keep.min(32);
-    let hole = plan.hole.map(|(h, g)| (h, dim(g, keep)));
-    let start = r.x.clamp(0, wi) as usize;
-    let end = (r.x + r.w).clamp(start as i32, wi) as usize;
-    let rw = r.w.max(1);
-    let mut app_row = [0u32; W];
-    for y in cy0..cy1 {
-        let row = &mut dst[y as usize * W..(y as usize + 1) * W];
-        if !plan.over {
-            home_span(home, row, y as usize, 0, W, keep, hole);
-        }
-        if y >= r.y && y < r.y + r.h && start < end {
-            if let Some(app) = app {
-                let sy = ((y - r.y) * wi / rw).clamp(0, hi - 1) as usize;
-                app.read(sy, 0, &mut app_row);
-                for x in start..end {
-                    let sx = ((x as i32 - r.x) * wi / rw).clamp(0, wi - 1) as usize;
-                    row[x] = app_row[sx];
-                }
-            }
-        }
-    }
-}
-
-/// Draw one frame into `dst` (W x H), optionally restricted to dirty rectangle `clip`.
-// (Its scratch rows are kept out of the caller's frame: never inlined.)
-#[cfg(not(small_catalog))]
 #[inline(never)]
 pub fn draw_clipped<A: Frame + ?Sized, B: Frame + ?Sized>(
     dst: &mut [u32],

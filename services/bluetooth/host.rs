@@ -3,7 +3,7 @@
 //! Pure: H4 packets in and out (it is one client of the HCI multiplexer,
 //! runtime/open/hcimux.rs), time and random bytes handed in, text lines to
 //! and from its clients, the bond store as bytes. runtime/open/bluetooth.rs
-//! joins it to the Open Runtime; README.md beside this file says what it
+//! runs its pass in the Bluetooth service; README.md beside this file says what it
 //! does and does not do.
 use super::gatt::{self, Found, Served, Uuid};
 use super::hid;
@@ -1890,7 +1890,7 @@ impl Host {
         }
     }
 
-    // ---- the bond store (/data/.bluetooth) ----
+    // ---- the bond store (/data/.bluetooth-sealed) ----
 
     /// The store as text: "violet-bt 1", "irk HEX", then a line per bond:
     /// "bond ADDR LTK IRK|- A|U H|D NAMEHEX".

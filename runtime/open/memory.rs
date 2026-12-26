@@ -225,7 +225,7 @@ impl Space {
     /// entries are slot numbers now).
     pub fn new<K>(_k: &mut K, slot: u32) -> Result<Space, i32> {
         status(&call(request(NEW, slot as usize, 0, 0, &[])))?;
-        Ok(Space { near: Near::default(), index: slot as usize, vmas: Vec::new(), brk_start: 0, brk: 0, layout: Layout::native(), object_slots: Vec::new(), files: Vec::new() })
+        Ok(Space { near: Near::default(), index: slot as usize, vmas: Vec::new(), brk_start: 0, brk: 0, layout: Layout::fixed(), object_slots: Vec::new(), files: Vec::new() })
     }
     /// Read the process manager's regions, break and layout (after a load
     /// or fork): as many requests as the regions take windows.
@@ -305,17 +305,8 @@ impl Space {
         let stubs = self.layout.stubs;
         start < end && start < stubs.saturating_add(WINDOW) && end > stubs
     }
-    /// Thread `slot`'s trampoline to `target`, written by the process manager.
-    pub fn stub<K, P>(&mut self, _k: &mut K, _p: &mut P, slot: usize, target: u32) -> Option<Va> {
-        let r = call(request(STUB, self.index, slot as u32, 0, &[u64::from(target)]));
-        status(&r).ok()?;
-        Some(words(&r)[0])
-    }
-    pub fn gate(&self) -> Va {
-        self.layout.stubs + Va::from(super::signal::GATE_OFFSET)
-    }
     /// New clock data for this app's vDSO (procmgr server.rs `clock64`):
-    /// false if it has none (an AArch32 app, or one not started yet).
+    /// false if it has none (not started yet).
     pub fn clock64(&self, hz: u64, wall: u64) -> bool {
         status(&call(request(CLOCK64, self.index, 0, 0, &[hz, wall]))).is_ok()
     }
@@ -1043,7 +1034,7 @@ pub fn load<K, P>(space: &mut Space, _k: &mut K, _p: &mut P, image: &[u8], inter
     Ok(Loaded { entry: w[0], sp: w[1] })
 }
 
-/// AArch64: the A64 signal gate in the trampoline page (abi64.rs), and the
+/// The signal gate in the trampoline page (abi64.rs), and the
 /// vDSO with its clock data before it: counter frequency `hz`, wall-clock
 /// base `wall` (../arch/vdso64.rs).
 pub fn install_gate<K, P>(space: &mut Space, _k: &mut K, _p: &mut P, hz: u64, wall: u64) -> bool {

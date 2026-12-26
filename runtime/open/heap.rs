@@ -27,7 +27,7 @@ static FREE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::
 pub const LOW_BYTES: usize = 4 << 20;
 
 const ALIGN: usize = 8;
-// Two words: the block's start and its size (8 bytes on AArch32, 16 on AArch64).
+// Two words: the block's start and its size.
 const HEADER: usize = 2 * core::mem::size_of::<usize>();
 fn round(n: usize) -> usize {
     (n + ALIGN - 1) & !(ALIGN - 1)

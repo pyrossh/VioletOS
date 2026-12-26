@@ -116,9 +116,7 @@ impl Report {
 }
 
 /// The pin a report is about, by its PPID: "PM6125 GPIO9 (PPID 0x0c8)".
-#[cfg(not(small_catalog))]
 struct PinName(u16);
-#[cfg(not(small_catalog))]
 impl core::fmt::Display for PinName {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         if (0x0c0..=0x0c8).contains(&self.0) {
@@ -131,7 +129,6 @@ impl core::fmt::Display for PinName {
 
 /// One log line: the state, why not, the APID the table gives the pin, and every byte read
 /// (ff: not read), and the level last read back when there is one.
-#[cfg(not(small_catalog))]
 impl core::fmt::Display for Report {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         let r = &self.0;
@@ -188,7 +185,6 @@ impl core::fmt::Display for Report {
 
 /// Power's second report (GET POWER_HAPTIC|1, services/power/motor.rs `Arbiter::report`): the
 /// SPMI arbiter's version and features word, and every APID of a PM6125 GPIO in its table.
-#[cfg(not(small_catalog))]
 pub struct Table {
     pub version: u32,
     pub features: u32,
@@ -196,7 +192,6 @@ pub struct Table {
 }
 
 /// One log line: the arbiter, how many APIDs were searched, and the GPIO block by APID.
-#[cfg(not(small_catalog))]
 impl core::fmt::Display for Table {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         let w = &self.words;
@@ -222,8 +217,7 @@ impl core::fmt::Display for Table {
     }
 }
 
-// (9 Dec) the 32-bit QEMU image has one 1 MiB catalog window and no motor: no lane to Power, no reports
-#[cfg(all(not(test), not(small_catalog)))]
+#[cfg(not(test))]
 mod lane {
     use super::{encode, pattern, rank, Limiter, Report, Table};
     use super::super::sys;
@@ -310,13 +304,9 @@ mod lane {
 
 /// Play `kind` on the motor, without waiting for it. False when it is unknown or there is no
 /// motor to play it on; true also when the gap rule let it pass by.
-#[cfg(all(not(test), not(small_catalog)))]
+#[cfg(not(test))]
 pub fn play(kind: &str) -> bool {
     lane::play(kind)
-}
-#[cfg(all(not(test), small_catalog))]
-pub fn play(_kind: &str) -> bool {
-    false
 }
 
 #[cfg(test)]

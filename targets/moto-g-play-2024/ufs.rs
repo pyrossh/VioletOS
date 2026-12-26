@@ -711,7 +711,6 @@ const LINE: usize = 64;
 /// seL4 sets SCTLR_EL1.UCI, as the G Pure's eMMC DMA relies on too.
 #[allow(dead_code)]
 fn civac(va: usize, len: usize) {
-    #[cfg(target_arch = "aarch64")]
     {
         let mut a = va & !(LINE - 1);
         while a < va + len {

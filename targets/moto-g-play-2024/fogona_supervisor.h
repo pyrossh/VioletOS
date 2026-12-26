@@ -2586,7 +2586,6 @@ static void fogona_map_devices(void) {
     }
     if (d.pa == FG_PA_TLMM_GPIO80) {
       seL4_CPtr copy = next_slot++;
-      ensure_table(&bootstrap, FG_VA_TLMM_GPIO80);
       check(seL4_CNode_Copy(seL4_CapInitThreadCNode, copy, SEL4_DEPTH,
                             seL4_CapInitThreadCNode, d.frame, SEL4_DEPTH, seL4_AllRights));
       check(seL4_ARM_Page_Map(copy, bootstrap.pd, FG_VA_TLMM_GPIO80,
@@ -2617,7 +2616,6 @@ static void fogona_map_devices(void) {
     if (k == 0u || k == 4u || k == 6u) {
       unsigned ro_va = k == 0u ? FG_VA_MDSS_HW_RO : k == 4u ? FG_VA_MDSS_DMA0_RO : FG_VA_MDSS_INTF1_RO;
       seL4_CPtr ro_copy = next_slot++;
-      ensure_table(&bootstrap, ro_va);
       check(seL4_CNode_Copy(seL4_CapInitThreadCNode, ro_copy, SEL4_DEPTH,
                             seL4_CapInitThreadCNode, fg_mdss_caps[k], SEL4_DEPTH, seL4_CanRead));
       check(seL4_ARM_Page_Map(ro_copy, bootstrap.pd, ro_va, seL4_CanRead, seL4_ARM_ExecuteNever));

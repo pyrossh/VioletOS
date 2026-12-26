@@ -388,7 +388,7 @@ const ON_TRIAL: u32 = 0x4149_5254;
 /// service's sealing key: HMAC(device root key, mount.rs BLUETOOTH_SEAL),
 /// written once the volume is open. The Open Runtime, which carries the
 /// sealed bond store to /data, never sees it.
-#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+#[cfg(target_os = "none")]
 fn publish_bluetooth_key() {
     static mut DONE: bool = false;
     if unsafe { DONE } {
@@ -428,18 +428,9 @@ fn apps(d: &mut Disk, write: bool, first: usize, count: usize) -> Message {
 /// Seconds since boot, from the generic timer (the passcode's back-off).
 fn seconds() -> u64 {
     let (count, freq): (u64, u64);
-    #[cfg(target_arch = "aarch64")]
     unsafe {
         core::arch::asm!("isb; mrs {0}, cntvct_el0", out(reg) count);
         core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) freq);
-    }
-    #[cfg(target_arch = "arm")]
-    unsafe {
-        let (lo, hi, f): (u32, u32, u32);
-        core::arch::asm!("isb; mrrc p15, 1, {0}, {1}, c14", out(reg) lo, out(reg) hi);
-        core::arch::asm!("mrc p15, 0, {0}, c14, c0, 0", out(reg) f);
-        count = (hi as u64) << 32 | lo as u64;
-        freq = f as u64;
     }
     count / freq.max(1)
 }
@@ -524,7 +515,7 @@ pub extern "C" fn storage_task() {
     unsafe { READY_PAGE.write_volatile(SERVING) };
     loop {
         // Before each request: the volume may have opened in the last one.
-        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        #[cfg(target_os = "none")]
         publish_bluetooth_key();
         // What the disk's runs moved (DISK_INFO's rate), for the
         // supervisor's status (the Moto G Play's USB status).
