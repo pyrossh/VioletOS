@@ -59,9 +59,9 @@ class TestPreprocessorAndExpr(unittest.TestCase):
         self.assertEqual(lines[8], "int c = 3;")
 
     def test_eval_c_expr_operators(self) -> None:
-        env = {"PAGE": 4096, "BASE": 0x100000, "VM_AARCH64": 1}
+        env = {"PAGE": 4096, "BASE": 0x100000, "VM_USER_TIMER": 1}
         self.assertEqual(eval_c_expr("BASE + 4u * PAGE", env), 0x104000)
-        self.assertEqual(eval_c_expr("VM_AARCH64 ? 21 : 20", env), 21)
+        self.assertEqual(eval_c_expr("VM_USER_TIMER ? 21 : 20", env), 21)
         self.assertEqual(eval_c_expr("1u << 26", env), 1 << 26)
         self.assertEqual(eval_c_expr("!0", env), 1)
         self.assertEqual(eval_c_expr("!1", env), 0)

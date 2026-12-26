@@ -87,7 +87,6 @@ class FogonaConfig:
     def macros(self) -> Dict[str, int]:
         m: Dict[str, int] = {
             "__aarch64__": 1,
-            "VM_AARCH64": 1,
             "VIOLET_QEMU": 1,
             "VIOLET_FOGONA": 1,
             "VIOLET_TIMEKEEPER": 1,

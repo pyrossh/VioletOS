@@ -18,8 +18,7 @@ seL4_IPCBuffer *__sel4_ipc_buffer;
 char __sel4_print_error;
 extern const unsigned char builtin_catalog[], builtin_catalog_end[];
 extern const struct package recovery_manager;
-// size_t, as platform/sel4/loader/strings.c defines them: a 32-bit
-// length would leave the upper half of the register undefined.
+// size_t, as platform/sel4/loader/strings.c defines them.
 extern int memcmp(const void *, const void *, size_t);
 extern void *memset(void *, int, size_t);
 extern void *memcpy(void *, const void *, size_t);
@@ -210,7 +209,7 @@ enum { OPEN_WINDOW = 0xc0000, SERVICE_WINDOW = 0x80000 };
 // has a notification of its own bound to it: the timekeeper's deadlines and
 // Touch's signal end its receive, so the trusted UI's idle lock, passcode
 // check and touches under an overlay do not wait for the Open Runtime.
-enum { DISPLAY_SLOT_TOUCH = 4, DISPLAY_SLOT_STORAGE = 5, DISPLAY_SLOT_VSPACE = 6, DISPLAY_SLOT_OPEN_WAKE = 7,
+enum { DISPLAY_SLOT_TOUCH = 4, DISPLAY_SLOT_STORAGE = 5, DISPLAY_SLOT_OPEN_WAKE = 7,
        DISPLAY_SLOT_FRAME_IRQ = 8, DISPLAY_SLOT_GPU = 9,
        DISPLAY_FRAME_BADGE = 1u << 25, DISPLAY_TOUCH_BADGE = 1u << 26 };
 static seL4_CPtr display_note;
@@ -2434,8 +2433,6 @@ static void wire(void) {
   if (procs[DISPLAY].task.pd) {
     struct task *d = &procs[DISPLAY].task;
     grant(d, DISPLAY_SLOT_TOUCH, procs[TOUCH].ep, DISPLAY, false);
-    check(seL4_CNode_Copy(d->caps, DISPLAY_SLOT_VSPACE, CAP_BITS, seL4_CapInitThreadCNode, d->pd, SEL4_DEPTH,
-                          seL4_AllRights));
     if (procs[STORAGE].package) {
       grant(d, DISPLAY_SLOT_STORAGE, procs[STORAGE].ep, DISPLAY, false);
       unsigned window = create(ram, seL4_ARM_SmallPageObject);

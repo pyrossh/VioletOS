@@ -171,12 +171,10 @@ const OPEN_SURFACES_BYTES: u32 = 0x0100_0000;
 const STATUS_MAGIC: u32 = 0x3153_4456;
 const PUBLISH_NS: u64 = 100_000_000;
 /// Capability slots (supervisor.c, Display's block in `wire` and the
-/// handset's touch wiring): Touch's endpoint, Storage's, this process's own
-/// VSpace, and the Open Runtime's notification (to wake it for a touch on
-/// its rows, handset).
+/// handset's touch wiring): Touch's endpoint, Storage's, and the Open
+/// Runtime's notification (to wake it for a touch on its rows, handset).
 const SLOT_TOUCH: u32 = 4;
 const SLOT_STORAGE: u32 = 5;
-const SLOT_VSPACE: u32 = 6;
 const SLOT_OPEN_WAKE: u32 = 7;
 /// Handset: the display engine's end-of-frame interrupt (DISP_OVL0's, GIC
 /// 249), for putting a surface on the hardware layer between frames.
@@ -214,7 +212,6 @@ const UART_CR: usize = 0x030;
 const UART_IMSC: usize = 0x038;
 
 extern "C" {
-    fn vspace_clean(cap: u32, start: usize, end: usize) -> i32;
     /// The supervisor's timekeeper (runtime/transport.c): whether it serves
     /// this process, and a signal `ms` from now on the bound notification.
     fn timekeeper_live() -> u32;

@@ -14,12 +14,12 @@ Together, Layer 1 proves that the **seL4 capability topology** makes untrusted c
 ### Source-Driven Extraction (Zero Drift)
 
 Instead of verifying a hand-written model that can drift from the C supervisor, `tools/cap_verify/extract.py`:
-- Preprocesses the actual C sources with exact Fogona feature flags (`FOGONA_WLAN_LOADER`, `FOGONA_DAILY_AUDIO`, `FOGONA_FP_SERVICE`, `FOGONA_GPU`, `VM_AARCH64=1`, `VIOLET_QEMU=1`, `VIOLET_FOGONA=1`, `CONFIG_KERNEL_MCS=0`, `VIOLET_MOTO=0`), supporting `full`, `daily`, and `minimal` profiles.
+- Preprocesses the actual C sources with exact Fogona feature flags (`FOGONA_WLAN_LOADER`, `FOGONA_DAILY_AUDIO`, `FOGONA_FP_SERVICE`, `FOGONA_GPU`, `VIOLET_QEMU=1`, `VIOLET_FOGONA=1`, `CONFIG_KERNEL_MCS=0`, `VIOLET_MOTO=0`), supporting `full`, `daily`, and `minimal` profiles.
 - Extracts all `enum` constants, `#define` addresses, static device/pool/SMC tables (`fg_low_devices[]`, `fg_gpu_low_devices[]`, `fg_ram_devices[]`, `fg_pool[]`, `fp_smc_caps[]`), and helper implementations (`grant()`, `give_open()`, `give_pm()`, `map_shared()`, `map_lane()`, `share_with_open()`, `share_with_open_attrs()`, `surface()`, `open_surface()`, `camera_frames()`).
 - Symbolically executes `wire()` and its Fogona wiring callees (`fogona_wire_devices`, `fogona_map_devices`, `fogona_open_memory`, `fogona_display_map`, `procmgr_setup`, `open_runtime`, `workers`, `timekeeper_*`), deriving framebuffer (`FG_PA_FB`, `FG_PA_FB1`), `/apps` initfs, and GPU DRAM/pool ranges directly from parsed C loop bounds and mapping calls, while recording exact `file:line` provenance and SHA-256 hashes of all parsed C sources.
 - Models dynamic `OPEN_APP` processes explicitly (pages retyped solely from `PROCMGR`'s `fg_pool[]`, kernel objects from `PM_SLOT_KERNEL`, badged `Write|GrantReply` on `fault_ep`).
 
-On `fogona-full`, this extracts **28 components**, **435 kernel/physical objects**, and **650 capability edges**.
+On `fogona-full`, this extracts **28 components**, **436 kernel/physical objects**, and **646 capability edges**.
 
 ### Exact Authority Fixpoint & Theorems
 
@@ -36,7 +36,7 @@ On `fogona-full`, this extracts **28 components**, **435 kernel/physical objects
 
 ### CapDL Bridge (`tools/cap_verify/fogona.cdl`)
 
-`tools/cap_verify/capdl.py` emits a valid AArch64 CapDL (`.cdl`) specification directly from the extracted graph, with 100% referential integrity (all 435 objects declared, all referenced targets valid, zero unresolved `0x0` VAs, and source SHA-256 provenance recorded in the header).
+`tools/cap_verify/capdl.py` emits a valid AArch64 CapDL (`.cdl`) specification directly from the extracted graph, with 100% referential integrity (all 436 objects declared, all referenced targets valid, zero unresolved `0x0` VAs, and source SHA-256 provenance recorded in the header).
 
 ---
 

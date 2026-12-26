@@ -7,7 +7,7 @@
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 
 /// Guest virtual addresses mapped by `system/supervisor/supervisor.c` inside `AUDIO`
-/// when `VM_AARCH64 && !defined(VIOLET_FOGONA)`.
+/// (not with `VIOLET_FOGONA`).
 pub const VAUD_H2G_VA: usize = 0x0910_0000; // PA 0x491A_0000 (4 KiB, RO to Audio)
 pub const VAUD_G2H_VA: usize = 0x0910_4000; // PA 0x491A_4000 (4 KiB, RW to Audio)
 pub const VAUD_RING_VA: usize = 0x0911_0000; // PA 0x491B_0000..0x491C_FFFF (128 KiB, RW to Audio)
