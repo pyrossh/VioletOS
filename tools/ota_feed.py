@@ -186,13 +186,15 @@ def generate_test_tls(cert_dir, host):
             "-subj", "/CN=VioletOS Local OTA Test CA",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash",
             "-out", str(ca_pem),
         )
     if not server_pem.exists() or not server_key.exists() or not host_stamp.exists() or host_stamp.read_text().strip() != host:
         csr, ext = d / "server.csr", d / "server.ext"
         _openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(server_key))
         _openssl("req", "-new", "-key", str(server_key), "-subj", f"/CN={host}", "-out", str(csr))
-        ext.write_text(f"subjectAltName={_san_entry(host)}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        # Both name the CA's key: Python 3.13 and later refuse a certificate that does not.
+        ext.write_text(f"subjectAltName={_san_entry(host)}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid,issuer\n")
         # Explicit -sha256: LibreSSL defaults to ECDSA-SHA1 otherwise, which rustls rejects.
         _openssl(
             "x509", "-req", "-sha256", "-in", str(csr),
