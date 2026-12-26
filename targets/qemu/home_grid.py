@@ -131,6 +131,7 @@ def leave_to_home(press=lambda: tap(100, 113), timeout=10):
     until("back on Home", lambda: home_shown() > n, timeout)
 HOME_SCROLL_LIMIT = int(_os.environ.get("HOME_SCROLL_LIMIT", "0"))
 _AT_REST = "home: tiles rest at "
+_PULL_ENDED = "home: pull "
 _home_scroll = 0
 def _drag(y0, y1, settle=0.15):
     import time as _t
@@ -237,15 +238,18 @@ def open_icon(name):
         # (the icon is on the screen, below the band and above the foot, long before it is at 800)
         if abs(step) < 20:
             break
-        rested = everything().count(_AT_REST)
+        rested, pulled = everything().count(_AT_REST), everything().count(_PULL_ENDED)
         if step > 0:
             _drag(900, 900 - (step + SLOP_PX))
         else:
             _drag(400, 400 + (-step + SLOP_PX))
         # A guest that saw the samples late takes the drag for a throw, and the tiles go on
-        # after the finger: Home says where they came to rest.
-        until("Home's tiles at rest", lambda: everything().count(_AT_REST) > rested, 10)
-        _home_scroll = int(everything().rsplit(_AT_REST, 1)[1].split()[0])
+        # after the finger: Home says where they came to rest. A drag that reaches the top is
+        # from there on the pull to search, which lets go again: the tiles are at the top.
+        until("Home's tiles at rest",
+              lambda: everything().count(_AT_REST) > rested or everything().count(_PULL_ENDED) > pulled, 10)
+        _home_scroll = (int(everything().rsplit(_AT_REST, 1)[1].split()[0])
+                        if everything().count(_AT_REST) > rested else 0)
     _home_shown_seen = home_shown()
     _home_opened_app = True
     tap(x, y - _home_scroll)
