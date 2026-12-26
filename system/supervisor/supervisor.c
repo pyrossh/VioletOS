@@ -2992,8 +2992,11 @@ static unsigned stalled(unsigned timeout) {
     unsigned since = SUSPEND_SINCE(box[1020]);
     unsigned deadline=timeout;
 #if defined(VIOLET_MOTO) || defined(FOGONA_WLAN_LOADER)
-    // Firmware start, scan, WPA2 and DHCP run on one worker with individual deadlines.
-    if (lane==RADIO) deadline=ticks_per_ms*60000u;
+    // Firmware start, scan, WPA2 and DHCP run on one worker with individual
+    // deadlines: 60 s, or as much of it as the signed comparison below holds.
+    // At QEMU's 62.5 MHz it does not hold 60 s: they came out negative, and
+    // a Radio at work during this check was taken for one that hangs.
+    if (lane == RADIO) deadline = ticks_per_ms < 0x70000000u / 60000u ? ticks_per_ms * 60000u : 0x70000000u;
 #endif
     if (since && (int)(now - since) > (int)deadline)
       return lane;
