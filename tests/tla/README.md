@@ -24,7 +24,7 @@ Each file starts with the code it follows and what it leaves out.
 
 ## What each part of the system could cost you
 
-The system is 27 programs that the kernel keeps apart. The last model asks what somebody has who takes one of them over, by a bug nobody knows of. An evil app, a thief, a stranger who sends updates and a computer on the cable are always there as well. The other parts still do what the smaller models prove of them.
+The kernel keeps the system's 26 programs apart from each other and from the apps. The last model asks what somebody has who takes one of them over, by a bug nobody knows of. An evil app, a thief, a stranger who sends updates and a computer on the cable are always there as well. The other parts still do what the smaller models prove of them.
 
 This is not a list of holes. It says what one would be worth, and so where a bug matters most:
 
@@ -49,7 +49,7 @@ The table is the checker's own answer. `test_tla.py` compares it, and prints the
 
 ### Known to be open
 
-- **An installed app's program, if Runtime is taken over.** The programs' directory is sealed, but Storage reads whichever sectors Runtime names, and a directory without a seal is taken if it is newer than the last one, because systems from before the seal write none. So Runtime can have the directory read from the bytes of an evil app, and other programs then stand in the installed apps' places (tried on the host, with the shipped code). Storage could prevent that: take such a directory only if it finds it in its place on the flash itself, and let nothing without a seal be written there.
+- **An installed app's program, if Runtime is taken over.** The programs' directory is sealed, but Storage reads whichever sectors Runtime names, and a directory without a seal is taken if it is newer than the last one, because systems from before the seal write none. So Runtime can have the directory read from the bytes of an evil app, and other programs then stand in the installed apps' places (tried on the host, with the shipped code). Storage could prevent that: take such a directory only if it finds it in its place on the flash itself, and let nothing without a seal be written there. (An app packed with `vbundle.py --whole-hash` would stay open: its pages are checked at the start, not when they are read.)
 - **Mobile data on the Moto G Play.** In a build with it, `RADIO` belongs in the first row. Radio drives the chip that moves the data, and two of that chip's three streams go past the IOMMU (`fogona_ipa_smmu_map` in the [loader](../../targets/moto-g-play-2024/loader/loader.c)). A chip of this kind can usually copy any memory it reaches; nobody has tried it here.
 - **Opening the lock with a finger.** Settings has a switch for it on the Moto G Play, but no finger opens the phone today: the fingerprint service reports what it does under other numbers than Display reads (`OP_IDENTIFY` is 2, `FP_CMD_IDENTIFY` 4). Before that is mended, the service has to stop learning new fingers on a locked phone: it does so on the Open Runtime's word alone, so whoever had the Open Runtime could add a thief's finger.
 
