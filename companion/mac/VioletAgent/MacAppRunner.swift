@@ -4,7 +4,7 @@ import Darwin
 import Foundation
 import SwiftUI
 
-/// Builds (cached) and runs native VioletOS Rust/Python apps inside a live 720×1600 canvas in Violet Agent.
+/// Builds (cached) and runs native VioletOS Rust apps inside a live 720×1600 canvas in Violet Agent.
 final class MacAppRunner: ObservableObject {
     enum State: Equatable {
         case idle
@@ -109,7 +109,6 @@ final class MacAppRunner: ObservableObject {
                         seq: seq,
                         app: app,
                         executable: executable,
-                        source: source,
                         phoneApps: phoneApps,
                         agentUI: agentUI,
                         agentLine: agentLine,
@@ -260,21 +259,6 @@ final class MacAppRunner: ObservableObject {
             .map { URL(fileURLWithPath: $0) }
     }
 
-    private func findPython() -> URL? {
-        let env = ProcessInfo.processInfo.environment
-        let candidates = [
-            HermeticToolchain.shared.pythonExecutable,
-            env["VIOLET_HOST_PYTHON"],
-            "/opt/homebrew/bin/python3.12",
-            "/opt/homebrew/bin/python3",
-            "/usr/local/bin/python3.12",
-            "/usr/bin/python3",
-        ].compactMap { $0 }
-        return candidates
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-            .map { URL(fileURLWithPath: $0) }
-    }
-
     private func newestMtime(in dir: URL) -> Date {
         let fm = FileManager.default
         var newest = Date.distantPast
@@ -292,7 +276,7 @@ final class MacAppRunner: ObservableObject {
         return newest
     }
 
-    /// Cargo build scripts and native/Python previews run on the Mac. Confine them
+    /// Cargo build scripts and native previews run on the Mac. Confine them
     /// to this phone's data when accessing the companion's private directories.
     private func restrictToPhone(_ process: Process, session: URL? = nil) {
         let profile = """
@@ -325,25 +309,6 @@ final class MacAppRunner: ObservableObject {
 
     private func prepareExecutable(for source: AppSourceKind, appTitle: String, progress: @escaping (String) -> Void) throws -> URL {
         switch source {
-        case .python(let name, let script, _):
-            guard FileManager.default.fileExists(atPath: script.path) else {
-                throw RunnerError.sessionFailed("Python script missing at \(script.path)")
-            }
-            guard findPython() != nil else {
-                throw RunnerError.missingToolchain("Python 3 is not installed on this Mac.")
-            }
-            if let text = try? String(contentsOf: script, encoding: .utf8),
-               text.contains("@VIOLET_APP_BASE_URL@"),
-               let backendURL = resolvedBackendURL(for: name, appDir: script.deletingLastPathComponent()) {
-                let stagedDir = support.appendingPathComponent("host-apps/python", isDirectory: true)
-                try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
-                let staged = stagedDir.appendingPathComponent("\(name).py")
-                try text.replacingOccurrences(of: "@VIOLET_APP_BASE_URL@", with: backendURL)
-                    .write(to: staged, atomically: true, encoding: .utf8)
-                return staged
-            }
-            return script
-
         case .rustWorkspace(let name, let manifest, let pkgDir),
              .rustOpen(let name, let manifest, let pkgDir):
             let isOpen = if case .rustOpen = source { true } else { false }
@@ -445,7 +410,6 @@ final class MacAppRunner: ObservableObject {
         seq: UInt64,
         app: PhoneApp,
         executable: URL,
-        source: AppSourceKind,
         phoneApps: [PhoneApp],
         agentUI: String,
         agentLine: String,
@@ -530,21 +494,8 @@ final class MacAppRunner: ObservableObject {
             env["VIOLET_HOST_SESSION"] = dir.path
             env["VIOLET_HOST_DATA"] = dataRoot.path
             env["VIOLET_HOST_APP"] = app.name
-            if case .python(_, let script, let ws) = source {
-                guard let py = findPython() else {
-                    throw RunnerError.missingToolchain("Python 3 not found.")
-                }
-                child.executableURL = py
-                child.arguments = [script.path]
-                child.currentDirectoryURL = script.deletingLastPathComponent()
-                let pylib = ws.appendingPathComponent("pylib").path
-                let libPy = repo.appendingPathComponent("apps/lib/python").path
-                env["PYTHONPATH"] = "\(libPy):\(pylib)"
-                env["PYTHONDONTWRITEBYTECODE"] = "1"
-            } else {
-                child.executableURL = executable
-                child.currentDirectoryURL = dir
-            }
+            child.executableURL = executable
+            child.currentDirectoryURL = dir
             child.environment = AgentSetupTool.withoutChariot(env)
             restrictToPhone(child, session: dir)
 

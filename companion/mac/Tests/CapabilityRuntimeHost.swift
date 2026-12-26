@@ -308,7 +308,7 @@ enum CapabilityRuntimeHost {
         }
 
         func listApps() async throws -> CapabilityAppsSnapshot {
-            CapabilityAppsSnapshot(online: true, freeBytes: 1024 * 1024, pythonInstalled: true, apps: [], initfsApps: [])
+            CapabilityAppsSnapshot(online: true, freeBytes: 1024 * 1024, apps: [], initfsApps: [])
         }
 
         func glassStatus() async throws -> CapabilityGlassSnapshot {

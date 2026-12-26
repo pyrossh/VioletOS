@@ -88,11 +88,11 @@ enum YourAppsCatalogHost {
 
         // Create temporary workspace artifact to verify local share file discovery after relaunch
         let tmpWorkspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let artifactDir = tmpWorkspace.appendingPathComponent("target/python")
+        let artifactDir = tmpWorkspace.appendingPathComponent("target/agent-out")
         try FileManager.default.createDirectory(at: artifactDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpWorkspace) }
         let dqArtifact = artifactDir.appendingPathComponent("dailyquote")
-        try Data("#!/bin/python3\n".utf8).write(to: dqArtifact)
+        try Data("\u{7F}ELF".utf8).write(to: dqArtifact)
 
         let afterReconnect = YourAppsCatalog.reconcile(
             builds: [],

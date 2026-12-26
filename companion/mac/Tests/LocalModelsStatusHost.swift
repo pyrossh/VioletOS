@@ -59,7 +59,7 @@ enum LocalModelsStatusHost {
             choice: .local,
             port: 8080,
             modelID: "flint",
-            progressDetail: "Compiling Python app",
+            progressDetail: "Compiling Rust app",
             nanoReady: true
         )
         input.appModel = AppModelRuntimeSnapshot(
@@ -101,7 +101,7 @@ enum LocalModelsStatusHost {
         precondition(inkling.state == .running && inkling.isLoaded)
         precondition(inkling.name == "Inkling 2 Mini + DFlash2")
         precondition(inkling.identifier == "inkling-2-mini-q4 (flint)")
-        precondition(inkling.activeTask == "Compiling Python app")
+        precondition(inkling.activeTask == "Compiling Rust app")
         precondition(inkling.detail?.contains("127.0.0.1:8080") == true)
         precondition(inkling.submodels.count == 2)
 
@@ -125,7 +125,7 @@ enum LocalModelsStatusHost {
         precondition(tts.identifier == "gradium/phonon-31m-en")
 
         let builder = entry("local-builder", in: models)
-        precondition(builder.state == .running && builder.isLoaded && builder.activeTask == "Compiling Python app")
+        precondition(builder.state == .running && builder.isLoaded && builder.activeTask == "Compiling Rust app")
 
         let appLLM = entry("phone-app-llm", in: models)
         precondition(appLLM.state == .running && appLLM.isLoaded && appLLM.activeTask == "Answering meals")

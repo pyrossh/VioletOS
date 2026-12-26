@@ -486,7 +486,6 @@ enum HermeticToolchainHost {
         try Data("// stock settings\n".utf8).write(to: settingsApp.appendingPathComponent("src/main.rs"))
         try Data("// stock lib\n".utf8).write(to: libViolet.appendingPathComponent("lib.rs"))
         try Data("#!/usr/bin/env python3\n".utf8).write(to: stockRuntime.appendingPathComponent("tools/violet_emu.py"))
-        try Data("STOCK_FONT_ATLAS".utf8).write(to: stockRuntime.appendingPathComponent("build/violet-font.bin"))
 
         let support = tmp.appendingPathComponent("support", isDirectory: true)
         let tc = HermeticToolchain(fixed: HermeticToolchainContext(
@@ -515,7 +514,6 @@ enum HermeticToolchainHost {
         try fm.removeItem(at: os.root.appendingPathComponent("apps/open/home/src/widgets.rs"))
         try Data("// hacked lib\n".utf8).write(to: os.root.appendingPathComponent("apps/lib/violet/src/lib.rs"))
         try Data("[workspace]\n# dirty\n".utf8).write(to: os.root.appendingPathComponent("apps/Cargo.toml"))
-        try Data("BAD_FONT".utf8).write(to: os.root.appendingPathComponent("build/violet-font.bin"))
         let rogueApp = os.root.appendingPathComponent("apps/open/rogue/src", isDirectory: true)
         try fm.createDirectory(at: rogueApp, withIntermediateDirectories: true)
         try Data("fn main() {}\n".utf8).write(to: rogueApp.appendingPathComponent("main.rs"))
@@ -546,7 +544,6 @@ enum HermeticToolchainHost {
         try check(try os.read(component: "settings", file: "src/main.rs") == "// stock settings\n", "settings main.rs restored")
         try check(try String(contentsOf: os.root.appendingPathComponent("apps/lib/violet/src/lib.rs"), encoding: .utf8) == "// stock lib\n", "lib/violet restored")
         try check(try String(contentsOf: os.root.appendingPathComponent("apps/Cargo.toml"), encoding: .utf8) == "[workspace]\nmembers = [\"open/home\"]\n", "apps/Cargo.toml restored")
-        try check(try String(contentsOf: os.root.appendingPathComponent("build/violet-font.bin"), encoding: .utf8) == "STOCK_FONT_ATLAS", "build/violet-font.bin restored")
         try check(!fm.fileExists(atPath: os.root.appendingPathComponent("apps/open/home/src/blue_missions.rs").path), "untracked source file removed")
         try check(!fm.fileExists(atPath: os.root.appendingPathComponent("apps/open/rogue").path), "untracked rogue app removed")
         try check(!fm.fileExists(atPath: os.root.appendingPathComponent("stray.rs").path), "stray top-level file removed")

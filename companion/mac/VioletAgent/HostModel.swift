@@ -1137,18 +1137,6 @@ final class HostModel: ObservableObject {
         )
     }
 
-    @MainActor func ensureEmulatorPythonAndFont() async throws {
-        // Ask the running guest first. A bundled Python runtime needs no PhoneLink transfer.
-        let ring = Emulator.shared.ramInspector.shmRing
-        if ring.isGuestReady, ring.listApps().json?["pythonReady"] as? Bool == true { return }
-        guard let tenant = emulatorTenant else {
-            throw CapabilityError.unavailable(
-                "Emulator is not paired yet; wait for the emulator to finish booting before installing Python apps."
-            )
-        }
-        try await tenant.ensureEmulatorPythonAndFont()
-    }
-
     @MainActor func syncEmulatorInstalledApp(
         name: String,
         title: String,

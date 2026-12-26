@@ -396,7 +396,7 @@ enum ClaudeCodeHost {
             "builder denies unsupported built-in tools like WebFetch by default"
         )
         expect(
-            CloudPathSandbox.authorizeClaudeTool(name: "Bash", input: ["command": "./build python/tally"], mode: .builder, registeredMCPTools: mcpTools, workspace: workspace, additionalWriteRoots: [osRoot], deniedDirectories: denied),
+            CloudPathSandbox.authorizeClaudeTool(name: "Bash", input: ["command": "./build tally"], mode: .builder, registeredMCPTools: mcpTools, workspace: workspace, additionalWriteRoots: [osRoot], deniedDirectories: denied),
             "builder allows sandboxed workspace Bash command"
         )
         expect(

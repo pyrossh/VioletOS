@@ -262,7 +262,6 @@ enum YourAppsCatalog {
     static func localShareFile(for packageName: String, in workspace: URL?) -> URL? {
         guard let workspace, !packageName.isEmpty, !packageName.contains("/"), !packageName.contains("..") else { return nil }
         let candidates = [
-            "target/python/\(packageName)",
             "target/agent-out/\(packageName)",
             "target/aarch64-unknown-linux-musl/agent/\(packageName)",
             "target/armv7-unknown-linux-musleabihf/agent/\(packageName)",

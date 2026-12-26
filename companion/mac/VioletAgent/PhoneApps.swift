@@ -90,7 +90,6 @@ enum AppRunMode: String, CaseIterable, Identifiable {
 enum AppSourceKind: Equatable {
     case rustWorkspace(name: String, manifest: URL, packageDir: URL)
     case rustOpen(name: String, manifest: URL, packageDir: URL)
-    case python(name: String, script: URL, workspace: URL)
 }
 
 struct AppExecutionCapability {
@@ -103,11 +102,12 @@ struct AppExecutionCapability {
 enum PhoneAppCatalog {
     /// Exact built-in ordering from `apps/open/home/src/ui.rs`.
     static let builtInOrder = ["ladybird", "agent", "music", "bitchat", "settings"]
-    /// Internal/system packages that are not user-launchable custom apps.
+    /// Internal/system packages that are not user-launchable custom apps (`python` and `violetfont` are the packages
+    /// older versions installed for Python apps; a phone may still list them).
     static let internalPackages: Set<String> = ["python", "home", "bitchat", "violetfont"]
 
     /// Whether a `PhoneApp` entry represents a dynamically installed custom app from the phone's package store
-    /// (as opposed to a built-in ROM app or an internal runtime package such as `python` or `violetfont`).
+    /// (as opposed to a built-in ROM app or an internal package).
     static func isInstalledCustomApp(_ app: PhoneApp) -> Bool {
         let name = app.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !name.isEmpty, !app.builtIn, !internalPackages.contains(name) else { return false }
@@ -316,19 +316,10 @@ enum PhoneAppCatalog {
             return .rustOpen(name: name, manifest: openManifest, packageDir: openApp)
         }
 
-        let pyScript = workspace.appendingPathComponent("python").appendingPathComponent(name).appendingPathComponent("main.py")
-        if fm.fileExists(atPath: pyScript.path) {
-            return .python(name: name, script: pyScript, workspace: workspace)
-        }
-
         // Check fetched GitHub repositories in `workspace/github/*`.
         let ghRoot = workspace.appendingPathComponent("github")
         if let dirs = try? fm.contentsOfDirectory(at: ghRoot, includingPropertiesForKeys: nil) {
             for dir in dirs {
-                let py = dir.appendingPathComponent("main.py")
-                if dir.lastPathComponent.lowercased().hasSuffix("-\(name)") && fm.fileExists(atPath: py.path) {
-                    return .python(name: name, script: py, workspace: workspace)
-                }
                 let toml = dir.appendingPathComponent("Cargo.toml")
                 if let text = try? String(contentsOf: toml, encoding: .utf8),
                    text.contains("name = \"\(name)\""),

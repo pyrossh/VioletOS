@@ -1425,16 +1425,16 @@ private struct BuildRow: View {
             return out
         }
         let wrote = build.steps.first { $0.hasPrefix("Wrote it") }
-        let checked = build.steps.contains("Checked it on this Mac")
-        let fixing = build.steps.contains { $0.hasPrefix("Fixing") } && !checked
+        let built = build.steps.contains("Built it on this Mac")
+        let fixing = build.steps.contains { $0.hasPrefix("Fixing") } && !built
         let onPhone = build.installed && build.status == .done
         return [
             PlanStep(id: 0, text: wrote ?? (build.code == nil ? (running ? liveStep : "Write it") : liveStep),
                           state: state(done: wrote != nil && !fixing, now: wrote == nil || fixing), opens: build.code != nil),
-            PlanStep(id: 1, text: checked ? "Checked it on this Mac" : fixing ? "Fixing what the check found" : "Check it on this Mac",
-                          state: state(done: checked, now: wrote != nil && !checked && !fixing)),
+            PlanStep(id: 1, text: built ? "Built it on this Mac" : fixing ? "Fixing what the compiler found" : "Build it on this Mac",
+                          state: state(done: built, now: wrote != nil && !built && !fixing)),
             PlanStep(id: 2, text: onPhone ? installedLabel : build.status == .done ? "Waiting to install in Preview" : "Install in Preview",
-                          state: state(done: onPhone, now: checked && !onPhone && running)),
+                          state: state(done: onPhone, now: built && !onPhone && running)),
         ]
     }
     private var motion: String { "\(build.status)|\(build.steps.count)|\(build.installed)|\(codeOpen)|\(build.code == nil)" }
@@ -1480,7 +1480,7 @@ private struct BuildRow: View {
     private var liveStep: String {
         if let code = build.code, build.detail.hasPrefix("Writing") {
             let n = code.split(separator: "\n", omittingEmptySubsequences: false).count
-            return "Writing main.py · \(n) line\(n == 1 ? "" : "s")"
+            return "Writing main.rs · \(n) line\(n == 1 ? "" : "s")"
         }
         return liveWords
     }

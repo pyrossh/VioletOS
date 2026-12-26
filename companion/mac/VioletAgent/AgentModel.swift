@@ -522,7 +522,6 @@ final class AgentModel: ObservableObject {
     @Published private(set) var phoneAppsSyncedLive = false
     @Published var appBackends: [String: BackendDeployment] = [:]
     @Published var phoneAppsFreeBytes: Int64?
-    @Published var phoneAppsPythonInstalled: Bool?
     @Published var phoneAppsSyncing = false
 
     /// Reconcilable inventory state for the paired phone: distinguishes live sync, offline cache, syncing, and unavailable.
@@ -666,13 +665,6 @@ final class AgentModel: ObservableObject {
     private var phoneHello = false
     private var helloWatch = HelloWatch()
     @Published private(set) var phoneHelloDone = false
-    /// Whether the phone has Python (its hello says); nil until it says.
-    private var phonePython: Bool?
-    private var phonePythonHTTPS: Bool?
-    /// Python was installed but the phone unpacks it only at its next start
-    /// (its heap still held the Python it replaced): don't send it again meanwhile.
-    private var pythonRestartPeer: String?
-    private var pythonAfterRestart: Bool { pythonRestartPeer != nil && pythonRestartPeer == phone?.key }
     @Published private(set) var phoneArch: String?
     @Published private(set) var phoneSupportsStagedOffers = false
     /// From its latest hello, kept while it is away.
@@ -681,9 +673,6 @@ final class AgentModel: ObservableObject {
     @Published private(set) var overlayEnrolled = false
     @Published private(set) var overlayBaseHex: String?
     private var overlayStatusWaiters: [(Bool, String?) -> Void] = []
-    /// The phone counts Python only when it runs there ("python_arch" in its hello):
-    /// its answer is then enough, without this Mac's record of what it sent.
-    private var phoneChecksPython = false
     let support: URL
     let repo: URL
     let workspace: URL
@@ -729,7 +718,7 @@ final class AgentModel: ObservableObject {
     private var timing: [String: Any] = [:]
     /// --say TEXT (repeatable): typed requests once online, --say-gap seconds apart (default 10).
     private var pendingSays: [String] = []
-    /// --say-after-install TEXT: a typed turn once an app (not Python) is installed (tests).
+    /// --say-after-install TEXT: a typed turn once an app is installed (tests).
     private var afterInstall: [String] = []
     /// --install NAME[|TITLE]=PATH (repeatable): install locally built programs after connecting.
     private var pendingInstalls: [(name: String, title: String, path: String)] = []
@@ -740,7 +729,6 @@ final class AgentModel: ObservableObject {
     private var lastPhoneVoiceNotice: (text: String, uptime: TimeInterval)?
     private let logLock = NSLock()
     private let timingsLock = NSLock()
-    private var fontWaiters: [String: [(Bool, String) -> Void]] = [:]
     private var suppressInterruptedAssistantTurn = false
 
     init(host: HostModel, phone: PairedPhone, directory: URL) {
@@ -1798,10 +1786,10 @@ final class AgentModel: ObservableObject {
     You build apps for the user's VioletOS phone, following AGENTS.md in this workspace. Requests come from the \
     voice agent the user is talking with. To install or update an app from GitHub (a repository with the violetos \
     topic), fetch it with get_github_app and follow "Apps from GitHub" in AGENTS.md—NEVER deploy a server or call \
-    deploy_backend when installing from GitHub. Otherwise write or edit the app. Follow the owner's language choice \
-    and keep an existing app's language and name on edits. For a new shared-data app, follow "Full-stack apps" in \
+    deploy_backend when installing from GitHub. Otherwise write or edit the app, always in Rust (the phone runs \
+    no scripts), and keep an existing app's name on edits. For a new shared-data app, follow "Full-stack apps" in \
     AGENTS.md: deploy servers/NAME/worker.mjs with deploy_backend, then put the URL in the app (directly or via \
-    backend_url.txt / @VIOLET_APP_BASE_URL@ / env!("VIOLET_APP_BASE_URL"); ./build automatically injects the saved \
+    backend_url.txt / env!("VIOLET_APP_BASE_URL"); ./build automatically injects the saved \
     URL from backend_url.txt or servers/NAME/deployment.json). On client-only edits to an existing full-stack app, \
     do not call deploy_backend again. Build the app, install it with install_app, then reply with one short plain \
     sentence without raw URLs (links are shown in the companion app). Keep sources in the workspace. Violet handles \
@@ -1941,7 +1929,7 @@ final class AgentModel: ObservableObject {
         guard let choice = building?.choice, let lease = builderLease else { return false }
         return lease.canReuse(
             requestedChoice: choice,
-            requestedArchitecture: pythonArch,
+            requestedArchitecture: buildArch,
             currentGeneration: builderAccountGeneration(for: choice),
             hasLiveThread: builder?.thread != nil,
             isSignedIn: isBuilderSignedIn(for: choice)
@@ -2550,7 +2538,7 @@ final class AgentModel: ObservableObject {
         return true
     }
 
-    /// Installs a Python app written and checked on this Mac (MacChat): reuses `builtBinary` if already built,
+    /// Installs an app written and checked on this Mac (MacChat): reuses `builtBinary` if already built,
     /// syncs into this phone's workspace inside `buildServices.builds`, and deploys via `AppBuildDeployPipeline`.
     func installMacApp(
         name: String,
@@ -2562,7 +2550,9 @@ final class AgentModel: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let binaryURL: URL
-            if let builtBinary, FileManager.default.fileExists(atPath: builtBinary.path) {
+            // An app checked before this phone was paired may be built for another architecture: build it again then.
+            if let builtBinary, let program = try? Data(contentsOf: builtBinary, options: .mappedIfSafe),
+               (try? AppBuildDeployPipeline.validateELFArchitecture(program, expectedArch: self.buildArch, isEmulator: false)) != nil {
                 binaryURL = builtBinary
             } else {
                 let jobID = UUID()
@@ -2570,7 +2560,7 @@ final class AgentModel: ObservableObject {
                     self.host.buildServices.builds.submit(jobID) { [weak self] in
                         Task { @MainActor [weak self] in
                             defer { self?.host.buildServices.builds.finish(jobID) }
-                            let res = await MacAppBuild.run(name, in: folder, phoneKey: self?.phone?.key, workspace: folder)
+                            let res = await MacAppBuild.run(name, in: folder, phoneKey: self?.phone?.key, workspace: folder, arch: self?.buildArch)
                             cont.resume(returning: res)
                         }
                     }
@@ -2653,7 +2643,7 @@ final class AgentModel: ObservableObject {
                     return
                 }
             }
-            let staged: (url: URL, data: Data, isPython: Bool)
+            let staged: (url: URL, data: Data)
             do {
                 staged = try await AppBuildDeployPipeline.stageStandaloneBinary(
                     name: name,
@@ -2687,56 +2677,6 @@ final class AgentModel: ObservableObject {
         }
     }
 
-    /// Ensures Python and the Violet glyph atlas are installed on the emulator before `VBDL1` Python installs (Red-Team #18).
-    @MainActor func ensureEmulatorPythonAndFont() async throws {
-        if !online {
-            // If emulator is booting, wait briefly for LocalCompanion PhoneLink before failing.
-            let deadline = Date().addingTimeInterval(8.0)
-            while !online && Emulator.shared.on && Date() < deadline {
-                try await Task.sleep(for: .milliseconds(200))
-            }
-        }
-        guard online, let peer = phone?.key else {
-            throw CapabilityError.unavailable("Emulator PhoneLink is not online yet; wait for boot to finish before installing Python apps.")
-        }
-
-        if phonePython == nil {
-            let probed: Bool? = await withCheckedContinuation { cont in
-                var finished = false
-                let finish: (Bool?) -> Void = { val in
-                    guard !finished else { return }
-                    finished = true
-                    cont.resume(returning: val)
-                }
-                appLists.append { o in
-                    if let https = o["python_https"] as? Bool { self.phonePythonHTTPS = https }
-                    finish(o["python"] as? Bool)
-                }
-                link.send(["t": "apps"])
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                    finish(nil)
-                }
-            }
-            if phonePython == nil {
-                phonePython = probed ?? false
-            }
-        }
-
-        if !pythonAfterRestart && (phonePython != true || (!phoneChecksPython && !pythonCurrent())) {
-            let pyResult: (Bool, String) = await withCheckedContinuation { cont in
-                installPython { ok, err in
-                    cont.resume(returning: (ok, err))
-                }
-            }
-            guard pyResult.0 else {
-                throw CapabilityError.unavailable("Python could not be installed on the emulator: \(pyResult.1)")
-            }
-        }
-
-        _ = peer
-        try await ensureFontCoalesced(throwOnUnavailable: true)
-    }
-
     @MainActor func syncEmulatorInstalledApp(
         name: String,
         title: String,
@@ -2754,58 +2694,6 @@ final class AgentModel: ObservableObject {
         }
         _ = workspace
         _ = artifactURL
-    }
-
-    @MainActor func ensureFontIfPossible() async throws {
-        try? await ensureFontCoalesced(throwOnUnavailable: false)
-    }
-
-    /// The text atlas Python apps draw with, coalesced per peer via `fontWaiters` (Red-Team #18).
-    @MainActor private func ensureFontCoalesced(throwOnUnavailable: Bool) async throws {
-        guard let peer = phone?.key, online else {
-            if throwOnUnavailable {
-                throw CapabilityError.unavailable("Phone is offline; cannot install Violet text atlas.")
-            }
-            return
-        }
-        let file = support.appendingPathComponent("font-sent.json")
-        let sent = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
-        let primaryRepo = self.repo
-        let fallbackRepo = host.effectiveLocalRepo
-        guard let data = await Task.detached(operation: {
-            FontPackage.make(in: primaryRepo) ?? fallbackRepo.flatMap { FontPackage.make(in: $0) }
-        }).value else {
-            log("text atlas: none on this Mac (build/violet-font.bin); Python apps draw no text where the phone lacks one")
-            return
-        }
-        let digest = sha256(data).hex
-        guard sent[peer] != digest else { return }
-
-        let result: (Bool, String) = await withCheckedContinuation { cont in
-            fontWaiters[peer, default: []].append { ok, err in
-                cont.resume(returning: (ok, err))
-            }
-            guard fontWaiters[peer]?.count == 1 else { return }
-            log("text atlas: installing it on the phone (\(data.count) bytes)")
-            send(name: "violetfont", title: "Violet text", data: data, timeout: 120) { [weak self] ok, error in
-                guard let self else { return }
-                self.log("text atlas: \(ok ? "installed\(error == "after-restart" ? " (after a restart)" : "")" : "failed \(error)")")
-                if ok {
-                    var updated = (try? Data(contentsOf: file)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
-                    updated[peer] = digest
-                    if let json = try? JSONSerialization.data(withJSONObject: updated) {
-                        try? json.write(to: file, options: .atomic)
-                    }
-                }
-                let waiters = self.fontWaiters.removeValue(forKey: peer) ?? []
-                for waiter in waiters {
-                    if self.phone?.key == peer { waiter(ok, error) } else { waiter(false, "phone changed") }
-                }
-            }
-        }
-        if !result.0 && throwOnUnavailable {
-            throw CapabilityError.internalError("Failed to install Violet text font: \(result.1)")
-        }
     }
 
     /// Opens an app on the paired phone (the phone's agent launches it, as when you tap its tile).
@@ -3008,7 +2896,7 @@ final class AgentModel: ObservableObject {
     }
 
     private func runBuild(_ id: UUID) {
-        let arch = pythonArch
+        let arch = buildArch
         guard let choice = building?.choice else { return }
         let canReuseCloud = choice != .local && (builderLease?.canReuse(
             requestedChoice: choice,
@@ -3357,9 +3245,6 @@ final class AgentModel: ObservableObject {
                 }
                 phoneAppsSyncing = false
                 phoneAppsSyncedLive = false
-                phonePython = nil
-                phonePythonHTTPS = nil
-                phoneChecksPython = false
                 phoneMulaw = false
                 if let key = phone?.key {
                     appModel.drop(phone: key)
@@ -4070,8 +3955,6 @@ final class AgentModel: ObservableObject {
             if let base = o["overlay_base"] as? String, !base.isEmpty {
                 overlayBaseHex = base.lowercased()
             }
-            if let https = o["python_https"] as? Bool { phonePythonHTTPS = https }
-            if let checks = o["python_arch"] as? Bool { phoneChecksPython = checks }
             if let m = o["speech_mulaw"] as? Bool { phoneMulaw = m }
             let speakMac = o["speak_mac_replies"] as? Bool ?? false
             phoneSpeakMacReplies = speakMac
@@ -4085,10 +3968,6 @@ final class AgentModel: ObservableObject {
             // Violet Shield runs only while the phone's Settings has it on
             // (an older phone that does not say is treated as off).
             if let enabled = o["shield"] as? Bool { shield.setEnabled(enabled) }
-            if let py = o["python"] as? Bool {
-                phonePython = py
-                if py { pythonRestartPeer = nil }
-            }
             // A phone paired by reading our code is named once it says hello.
             if let rawName = o["name"] as? String, !rawName.isEmpty {
                 let name = PairedPhone.normalizedName(rawName)
@@ -4132,13 +4011,8 @@ final class AgentModel: ObservableObject {
                 }
             }
         case "ensure_python":
-            let peer = phone?.key
-            let reply: (Bool, String) -> Void = { [weak self] ok, result in
-                guard let self, let peer, self.phone?.key == peer else { return }
-                self.link.send(["t": "store_python_result", "ok": ok, "restart": result == "after-restart"])
-            }
-            if pythonAfterRestart { reply(true, "after-restart") }
-            else { installPython(reply) }
+            // An older phone's Store asks for Python; apps are Rust programs now, so say no at once.
+            link.send(["t": "store_python_result", "ok": false, "restart": false])
         case "shield":
             let on = o["on"] as? Bool == true
             log("Violet Shield \(on ? "on" : "off") on the phone")
@@ -4286,7 +4160,7 @@ final class AgentModel: ObservableObject {
                 done(o)
             }
             deliverReadyMission()
-            if o["ok"] as? Bool == true, name != "python" {
+            if o["ok"] as? Bool == true {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.refreshPhoneApps() }
             }
         case "apps":
@@ -4396,7 +4270,7 @@ final class AgentModel: ObservableObject {
                 let apps = (o["apps"] as? [[String: Any]] ?? []).filter { ($0["name"] as? String) != "python" }
                 answer(["ok": true, "apps": apps.map { ["name": $0["name"] ?? "", "title": $0["title"] ?? "",
                                                          "kilobytes": ($0["bytes"] as? Int ?? 0) / 1024] },
-                        "free_kilobytes": (o["free"] as? Int ?? 0) / 1024, "python_installed": o["python"] as? Bool ?? false])
+                        "free_kilobytes": (o["free"] as? Int ?? 0) / 1024])
             }
             link.send(["t": "apps"])
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
@@ -4500,8 +4374,7 @@ final class AgentModel: ObservableObject {
             guard let artifact, let data else { return done(false, error) }
             let rawPath = (args["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let binaryURL = rawPath.isEmpty ? nil : URL(fileURLWithPath: rawPath).standardizedFileURL
-            let language = data.starts(with: Data("#!".utf8)) ? "python" : "apps"
-            let sourceDir = fromBuilder ? self.workspace.appendingPathComponent(language).appendingPathComponent(artifact.name) : nil
+            let sourceDir = fromBuilder ? self.workspace.appendingPathComponent("apps").appendingPathComponent(artifact.name) : nil
             let deployedURL = (self.building?.backend?.ok == true) ? self.building?.backend?.url : nil
             AppBuildDeployPipeline.deploy(
                 AppBuildDeployPipeline.DeployRequest(
@@ -4540,10 +4413,9 @@ final class AgentModel: ObservableObject {
             guard (try? CapabilityPathValidator.validateAppName(name)) != nil else {
                 return done(nil, nil, "Use the app folder name printed by ./build.")
             }
-            let language = data.starts(with: Data("#!".utf8)) ? "python" : "apps"
-            let source = workspace.appendingPathComponent(language).appendingPathComponent(name)
+            let source = workspace.appendingPathComponent("apps").appendingPathComponent(name)
             guard source.resolvingSymlinksInPath().path == workspace.resolvingSymlinksInPath()
-                .appendingPathComponent(language).appendingPathComponent(name).path else {
+                .appendingPathComponent("apps").appendingPathComponent(name).path else {
                 return done(nil, nil, "The app sources must be in this phone's workspace.")
             }
             let deployedURL = (building?.backend?.ok == true) ? building?.backend?.url : nil
@@ -4636,8 +4508,6 @@ final class AgentModel: ObservableObject {
         if let at = requestAt { timing["install_called_s"] = round(started.timeIntervalSince(at) * 10) / 10 }
         timing["name"] = name
         timing["bytes"] = data.count
-        let python = data.starts(with: Data("#!/bin/python3".utf8))
-        timing["language"] = python ? "python" : "rust"
         let finish: (Bool, String) -> Void = { [weak self] ok, error in
             guard let self else { return }
             let secs = Date().timeIntervalSince(started)
@@ -4660,169 +4530,13 @@ final class AgentModel: ObservableObject {
             done(ok, ok ? "Installed \(title) on the phone. It has an icon on the phone's Home screen and survives a restart; the user can tap Open \(title) in the agent."
                      : error == Self.unconfirmedInstall ? error : "The phone could not install it: \(error)")
         }
-        let app = { [weak self] in
-            guard let self, delivery == nil || (self.missionDelivery?.token == delivery && self.online) else { return }
-            self.send(name: name, title: title, data: data, timeout: 90, request: delivery) { ok, error in finish(ok, error) }
-        }
-        if python && phonePython == nil {
-            // Not known yet (the phone's hello may still be on its way): ask it.
-            // Go on once, with the answer or after 15 s: the answer can be lost with the
-            // link, and the phone's hello on reconnecting may say it first.
-            var answered = false
-            let proceed = { [weak self] (python: Bool?) in
-                guard let self, !answered, delivery == nil || self.missionDelivery?.token == delivery else { return }
-                answered = true
-                if let python { self.phonePython = python }
-                if self.phonePython == nil { self.phonePython = false }
-                self.installArtifact(artifact, data: data, args: args, fromBuilder: fromBuilder, delivery: delivery, launchOnSuccess: launchOnSuccess, done)
-            }
-            appLists.append { o in
-                if let https = o["python_https"] as? Bool { self.phonePythonHTTPS = https }
-                proceed(o["python"] as? Bool)
-            }
-            link.send(["t": "apps"])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { proceed(nil) }
-            return
-        }
-        // Installed, but in use only after a restart: the app still goes, and the answer says so.
-        let afterRestart = { (ok: Bool, error: String) in
-            finish(ok, ok ? "Installed \(title) on the phone, but Python on the phone is new: ask the user to restart the phone (hold the power button) before opening \(title)." : error)
-        }
-        if python && pythonAfterRestart {
-            send(name: name, title: title, data: data, timeout: 90, request: delivery) { ok, error in afterRestart(ok, error) }
-        } else if python && (phonePython != true || (!phoneChecksPython && !pythonCurrent()) ||
-                             (AppManifest.needsNetwork(data) && !(phonePythonHTTPS ?? pythonCurrent()))) {
-            installPython { [weak self] ok, error in
-                guard delivery == nil || self?.missionDelivery?.token == delivery else { return }
-                guard ok else {
-                    return finish(false, "Python could not be installed on the phone: \(error)" +
-                                  (error.contains("no room") ? ". The phone's app space is full: say so; the voice agent can offer to remove apps." : ""))
-                }
-                if error == "after-restart" {
-                    self?.send(name: name, title: title, data: data, timeout: 90, request: delivery) { ok, error in afterRestart(ok, error) }
-                } else {
-                    app()
-                }
-            }
-        } else {
-            app()
-        }
+        send(name: name, title: title, data: data, timeout: 90, request: delivery) { ok, error in finish(ok, error) }
     }
 
-    /// The Python package for the phone's architecture (tools/build_python_package.py default_out):
-    /// Older phones omit their architecture, so use the configured build target for them.
-    private var pythonArch: String { phoneArch ?? ProcessInfo.processInfo.environment["VIOLET_ARCH"] ?? "aarch64" }
-    private var pythonPackage: URL {
-        let arch = pythonArch
-        return repo.appendingPathComponent("build/python-package-https-v1-\(arch).vgz")
-    }
+    /// The architecture apps are built for. Older phones omit theirs, so use the configured build target for them.
+    var buildArch: String { phoneArch ?? ProcessInfo.processInfo.environment["VIOLET_ARCH"] ?? "aarch64" }
 
-    /// Which Python package (its SHA-256) this Mac last installed on each phone, by the phone's key.
-    private var pythonSentFile: URL { support.appendingPathComponent("python-sent.json") }
-
-    private func pythonSent() -> [String: String] {
-        (try? Data(contentsOf: pythonSentFile)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
-    }
-
-    /// Whether the phone's Python is the package this Mac has now, for a phone that
-    /// counts any /bin/python3 as Python: one that had another architecture's gets this one.
-    private func pythonCurrent() -> Bool {
-        guard let key = phone?.key, let sent = pythonSent()[key],
-              let data = try? Data(contentsOf: pythonPackage) else { return false }
-        return sent == sha256(data).hex
-    }
-
-    private var pythonWaiters: [String: [(Bool, String) -> Void]] = [:]
-
-    /// Both a store download and an Agent build may need the same Python package.
-    private func installPython(_ completion: @escaping (Bool, String) -> Void) {
-        guard let peer = phone?.key, online else { return completion(false, "phone offline") }
-        pythonWaiters[peer, default: []].append(completion)
-        guard pythonWaiters[peer]?.count == 1 else { return }
-        let done: (Bool, String) -> Void = { [weak self] ok, result in
-            guard let self else { return }
-            let waiters = self.pythonWaiters.removeValue(forKey: peer) ?? []
-            for waiter in waiters {
-                if self.phone?.key == peer { waiter(ok, result) } else { waiter(false, "phone changed") }
-            }
-        }
-        let package = pythonPackage
-        let arch = pythonArch
-        let canBuildPackage = host.hasLocalCheckout
-        log(phonePython == true ? "the phone's Python is not this Mac's package (another architecture or build): installing it again"
-                                : "the phone has no Python yet: installing it first")
-        DispatchQueue.global().async {
-            var buildError = ""
-            if !FileManager.default.fileExists(atPath: package.path) {
-                guard canBuildPackage else {
-                    DispatchQueue.main.async { done(false, "this phone needs a VioletOS system image with Python preinstalled") }
-                    return
-                }
-                let p = Process()
-                let py = HermeticToolchain.shared.pythonExecutable
-                    ?? Emulator.python(in: self.repo)
-                    ?? "/usr/bin/python3"
-                p.executableURL = URL(fileURLWithPath: py)
-                var env = HermeticToolchain.shared.buildEnvironment(
-                    base: ProcessInfo.processInfo.environment,
-                    workspace: self.workspace,
-                    support: self.host.support
-                )
-                let home = NSHomeDirectory()
-                let existingPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-                if (env["VIOLET_TOOLCHAIN_DIR"] ?? "").isEmpty {
-                    env["PATH"] = "\(home)/.cargo/bin:\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:\(existingPath)"
-                } else {
-                    env["PATH"] = "\(existingPath):\(home)/.cargo/bin:\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin"
-                }
-                env["VIOLET_ARCH"] = arch
-                p.environment = env
-                p.arguments = [self.repo.appendingPathComponent("tools/build_python_package.py").path, package.path]
-                let errPipe = Pipe()
-                p.standardOutput = FileHandle.nullDevice
-                p.standardError = errPipe
-                do {
-                    try p.run()
-                    p.waitUntilExit()
-                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    if p.terminationStatus != 0 {
-                        buildError = (String(data: errData, encoding: .utf8) ?? "")
-                            .split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
-                    }
-                } catch {
-                    DispatchQueue.main.async { done(false, "could not start the Python package builder") }
-                    return
-                }
-            }
-            let data = try? Data(contentsOf: package)
-            DispatchQueue.main.async {
-                guard self.phone?.key == peer, self.online else { return done(false, "phone disconnected") }
-                guard let data, !data.isEmpty else {
-                    let detail = buildError.isEmpty ? "tools/build_python_package.py" : buildError
-                    return done(false, "the Python package is missing on the Mac (\(detail))")
-                }
-                let started = Date()
-                self.send(name: "python", title: "Python", data: data, timeout: 600) { ok, error in
-                    self.log("python package: \(ok ? (error == "after-restart" ? "installed; the phone unpacks it at its next start" : "installed") : "failed \(error)") in \(Int(Date().timeIntervalSince(started))) s")
-                    guard self.phone?.key == peer else { return done(false, "phone changed") }
-                    if ok {
-                        if error == "after-restart" {
-                            self.pythonRestartPeer = peer
-                        } else {
-                            self.phonePython = true
-                            self.phonePythonHTTPS = true
-                        }
-                        var sent = self.pythonSent()
-                        sent[peer] = sha256(data).hex
-                        if let json = try? JSONSerialization.data(withJSONObject: sent) { try? json.write(to: self.pythonSentFile, options: .atomic) }
-                    }
-                    done(ok, error)
-                }
-            }
-        }
-    }
-
-    /// Send a program (or a package) to the phone; `done` gets the phone's answer.
+    /// Send a program to the phone; `done` gets the phone's answer.
     /// A bulk record's payload: twelve direct-path fragments less its header.
     static let bulkPiece = 12 * 1200 - 64
 
@@ -4850,12 +4564,12 @@ final class AgentModel: ObservableObject {
         log("sent \(name) (\(data.count) bytes, \(wire.count) on the wire)")
         installs[name] = (request, { o in
             let ok = o["ok"] as? Bool ?? false
-            done(ok, ok && o["restart"] as? Bool == true ? "after-restart" : o["error"] as? String ?? "unknown error")
+            done(ok, o["error"] as? String ?? "unknown error")
         })
         // The whole app is only queued by now, and a slow connection can still be sending it: give it 32 KB/s.
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout + Double(wire.count) / 32_000) { [weak self] in
             guard self?.installs[name]?.0 == request else { return }
-            if let (_, d) = self?.installs.removeValue(forKey: name) { d(["ok": false, "error": ["python", "violetfont"].contains(name) ? "the phone did not answer" : Self.unconfirmedInstall]) }
+            if let (_, d) = self?.installs.removeValue(forKey: name) { d(["ok": false, "error": Self.unconfirmedInstall]) }
             self?.deliverReadyMission()
         }
     }
@@ -4937,7 +4651,6 @@ final class AgentModel: ObservableObject {
     private struct CachedAppsPayload: Codable {
         var apps: [PhoneApp]
         var freeBytes: Int64?
-        var pythonInstalled: Bool?
     }
 
     private func appsCacheURL(for phoneKey: String) -> URL {
@@ -4957,8 +4670,9 @@ final class AgentModel: ObservableObject {
             guard !app.builtIn, let bytes = app.bytes, bytes > 0,
                   app.name != "example", app.name != "tally",
                   app.name.range(of: #"^[a-z0-9_-]{1,12}$"#, options: .regularExpression) != nil else { return false }
-            return resources.fileExists(atPath: workspace.appendingPathComponent("python/\(app.name)/main.py").path)
-                || resources.fileExists(atPath: workspace.appendingPathComponent("apps/\(app.name)/Cargo.toml").path)
+            return resources.fileExists(atPath: workspace.appendingPathComponent("apps/\(app.name)/Cargo.toml").path)
+                // (an app made before apps were Rust only)
+                || resources.fileExists(atPath: workspace.appendingPathComponent("python/\(app.name)/main.py").path)
         }
         if found { recordFirstApp(on: phoneKey) }
     }
@@ -4971,7 +4685,6 @@ final class AgentModel: ObservableObject {
         phoneAppsHasSnapshot = true
         phoneAppsSyncedLive = false
         phoneAppsFreeBytes = cached.freeBytes
-        phoneAppsPythonInstalled = cached.pythonInstalled
         recognizePreviouslyBuiltApp(cached.apps, on: key)
     }
 
@@ -5010,7 +4723,7 @@ final class AgentModel: ObservableObject {
 
     private func saveCachedPhoneApps() {
         guard let key = phone?.key else { return }
-        let payload = CachedAppsPayload(apps: phoneApps, freeBytes: phoneAppsFreeBytes, pythonInstalled: phoneAppsPythonInstalled)
+        let payload = CachedAppsPayload(apps: phoneApps, freeBytes: phoneAppsFreeBytes)
         if let data = try? JSONEncoder().encode(payload) {
             try? data.write(to: appsCacheURL(for: key), options: .atomic)
         }
@@ -5023,7 +4736,6 @@ final class AgentModel: ObservableObject {
 
         var installedRaw: [(name: String, title: String, bytes: Int)] = []
         var freeBytes: Int64?
-        var pyInstalled: Bool?
         var homeRaw: [(package: String, label: String)] = []
         var gotApps = false
         var receivedApps = false
@@ -5043,7 +4755,6 @@ final class AgentModel: ObservableObject {
             phoneAppsHasSnapshot = true
             phoneAppsSyncedLive = true
             phoneAppsFreeBytes = freeBytes
-            phoneAppsPythonInstalled = pyInstalled
             saveCachedPhoneApps()
             if let activeKey { recognizePreviouslyBuiltApp(merged, on: activeKey) }
             log("apps: synced \(merged.count) phone apps")
@@ -5062,7 +4773,6 @@ final class AgentModel: ObservableObject {
             }
             if let f = o["free"] as? Int64 { freeBytes = f }
             else if let f = o["free"] as? Int { freeBytes = Int64(f) }
-            if let py = o["python"] as? Bool { pyInstalled = py }
             gotApps = true
             finishIfReady()
         }

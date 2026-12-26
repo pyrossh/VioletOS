@@ -334,7 +334,7 @@ private final class MockEvalBackend: CapabilityControlBackend, @unchecked Sendab
         CapabilityInitfsSnapshot(path: "", entries: [])
     }
     func listApps() async throws -> CapabilityAppsSnapshot {
-        CapabilityAppsSnapshot(online: true, freeBytes: nil, pythonInstalled: false, apps: [], initfsApps: [])
+        CapabilityAppsSnapshot(online: true, freeBytes: nil, apps: [], initfsApps: [])
     }
     func glassStatus() async throws -> CapabilityGlassSnapshot {
         CapabilityGlassSnapshot(running: false, ready: false, port: 0, baseURL: nil, pid: nil)

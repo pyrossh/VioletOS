@@ -362,7 +362,7 @@ struct PreviewRoot: View {
             steps: ["Wrote it: 340 lines of Rust", "Built it in 11s"], seconds: 52, started: nil, file: URL(fileURLWithPath: "/tmp/moonlander")))),
          ConversationItem(id: "9", at: Date().addingTimeInterval(-3 * 86400), kind: .build(BuildCardState(
             title: "Habit tracker", status: .failed, position: 3, detail: "The build stopped: a missing font. Try again and I’ll use the system one.",
-            steps: ["Wrote it: 180 lines of Python"], seconds: 31, started: nil, retryLabel: "try again")))]
+            steps: ["Wrote it: 180 lines of Rust"], seconds: 31, started: nil, retryLabel: "try again")))]
     }
 
     static func at(_ seconds: Double) -> Date { Date().addingTimeInterval(-400 + seconds) }
@@ -380,7 +380,7 @@ struct PreviewRoot: View {
         ]),
         ChatRecord(id: UUID(), title: "What can my phone run", started: Date().addingTimeInterval(-6 * 86400), ended: Date().addingTimeInterval(-6 * 86400 + 300), lines: [
             SavedLine(user: true, text: "What can my phone run?"),
-            SavedLine(user: false, text: "Rust and Python apps, with the screen, touch, sound and the network. I build them on this Mac."),
+            SavedLine(user: false, text: "Rust apps, with the screen, touch, sound and the network. I build them on this Mac."),
         ]),
     ]
 
@@ -404,7 +404,7 @@ struct PreviewRoot: View {
                 steps: ["Wrote it: 340 lines of Rust", "Built it in 11s"], seconds: 52, started: nil, file: URL(fileURLWithPath: "/tmp/moonlander")))),
             ConversationItem(id: "9", at: Date().addingTimeInterval(-3 * 86400), kind: .build(BuildCardState(
                 title: "Habit tracker", status: .failed, position: 3, detail: "The build stopped: a missing font. Try again and I’ll use the system one.",
-                steps: ["Wrote it: 180 lines of Python"], seconds: 31, started: nil, retryLabel: "try again"))),
+                steps: ["Wrote it: 180 lines of Rust"], seconds: 31, started: nil, retryLabel: "try again"))),
         ]
         s.streaming = "While it builds: the scores are kept on the phone, so a game survives"
         s.queued = [QueuedMessage(text: "Make the numbers bigger too")]

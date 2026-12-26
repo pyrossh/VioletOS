@@ -829,20 +829,17 @@ struct OSBuildAppInput: Codable, Equatable, Sendable {
 struct AppBuildInput: Codable, Equatable, Sendable {
     var name: String
     var title: String?
-    var language: String?
     var workspacePath: String?
     var phoneKey: String?
 
     init(
         name: String,
         title: String? = nil,
-        language: String? = nil,
         workspacePath: String? = nil,
         phoneKey: String? = nil
     ) {
         self.name = name
         self.title = title
-        self.language = language
         self.workspacePath = workspacePath
         self.phoneKey = phoneKey
     }
@@ -1299,12 +1296,11 @@ enum CapabilityCatalog {
             actionDiscriminator: nil,
             lane: .build,
             audiences: [.http, .macChat, .unifiedBuilder, .ui],
-            summary: "Build a workspace app (Python or Rust) for VioletOS inside a managed workspace.",
+            summary: "Build a workspace app (Rust) for VioletOS inside a managed workspace.",
             inputSchema: .object(
                 properties: [
                     "name": .string(description: "App package name (1..12 of a-z, 0-9, _, -)", pattern: "^[a-z0-9_-]{1,12}$"),
                     "title": .string(description: "Optional display title"),
-                    "language": .string(description: "Optional language hint (python or rust)", enumValues: ["python", "rust"]),
                     "workspacePath": .string(description: "Optional managed workspace path"),
                     "phoneKey": .string(description: "Optional target emulator phone key"),
                 ],
@@ -1320,14 +1316,14 @@ enum CapabilityCatalog {
             actionDiscriminator: nil,
             lane: .ramTransfer,
             audiences: [.http, .macChat, .unifiedBuilder, .ui],
-            summary: "Install a user app (VBDL1 bundle, ELF binary, or Python script) onto the running emulator, or patch a built-in ROM app.",
+            summary: "Install a user app (VBDL1 bundle or ELF binary) onto the running emulator, or patch a built-in ROM app.",
             inputSchema: .object(
                 properties: [
                     "name": .string(description: "App package name (1..12 of a-z, 0-9, _, -)", pattern: "^[a-z0-9_-]{1,12}$"),
                     "title": .string(description: "Optional display title"),
                     "bundlePath": .string(description: "Path to pre-packed VBDL1 bundle"),
-                    "binaryPath": .string(description: "Path to ELF binary or Python script"),
-                    "dataBase64": .string(description: "Base64-encoded binary or script"),
+                    "binaryPath": .string(description: "Path to ELF binary"),
+                    "dataBase64": .string(description: "Base64-encoded binary"),
                     "manifestPath": .string(description: "Optional path to manifest.txt"),
                     "manifest": .string(description: "Optional inline manifest text"),
                     "launch": .boolean(description: "Launch app after install", defaultValue: false),

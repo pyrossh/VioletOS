@@ -2240,7 +2240,7 @@ final class Emulator: ObservableObject, CapabilityControlBackend, @unchecked Sen
     }
 
     @MainActor
-    func listAppsSync() -> (online: Bool, freeBytes: Int64?, pythonInstalled: Bool?, apps: [PhoneApp], initfsApps: [(name: String, title: String)]) {
+    func listAppsSync() -> (online: Bool, freeBytes: Int64?, apps: [PhoneApp], initfsApps: [(name: String, title: String)]) {
         let initfsApps = Self.readInitfsHomeApps(initfsURL: resolveSource()?.initfs)
         let tenant = AppDelegate.shared.emulatorTenant
         if ramInspector.shmRing.isGuestReady {
@@ -2257,7 +2257,6 @@ final class Emulator: ObservableObject, CapabilityControlBackend, @unchecked Sen
                 return (
                     online: true,
                     freeBytes: tenant?.phoneAppsFreeBytes,
-                    pythonInstalled: (json["pythonReady"] as? Bool) ?? parsed.contains(where: { $0.name == "python" }),
                     apps: parsed,
                     initfsApps: initfsApps
                 )
@@ -2269,7 +2268,6 @@ final class Emulator: ObservableObject, CapabilityControlBackend, @unchecked Sen
         return (
             online: tenant?.online ?? false,
             freeBytes: tenant?.phoneAppsFreeBytes,
-            pythonInstalled: tenant?.phoneAppsPythonInstalled,
             apps: tenant?.phoneApps ?? [],
             initfsApps: initfsApps
         )
@@ -3977,7 +3975,6 @@ extension Emulator {
         return CapabilityAppsSnapshot(
             online: snap.online,
             freeBytes: snap.freeBytes,
-            pythonInstalled: snap.pythonInstalled,
             apps: apps,
             initfsApps: initfsApps,
             initfsAppNames: initfsAppNames
@@ -4618,13 +4615,6 @@ extension Emulator {
         let resolvedTitle = (explicitTitle?.isEmpty == false ? explicitTitle! : nil)
             ?? (parsed["title"] as? String)
             ?? cleanName
-        let isPythonSource = FileManager.default.fileExists(
-            atPath: validatedWS.appendingPathComponent("python/\(cleanName)/main.py").path
-        )
-        let language = (parsed["language"] as? String)
-            ?? input.language
-            ?? (isPythonSource ? "python" : "rust")
-
         let out: [String: Any] = [
             "ok": true,
             "name": (parsed["name"] as? String) ?? cleanName,
@@ -4632,7 +4622,7 @@ extension Emulator {
             "path": builtPath,
             "bytes": (parsed["bytes"] as? Int) ?? 0,
             "seconds": parsed["seconds"] ?? 0,
-            "language": language,
+            "language": "rust",
             "workspacePath": validatedWS.path,
         ]
         return try Self.encodeCapabilityJSONObject(out)
@@ -4658,10 +4648,7 @@ extension Emulator {
             }
             payload = bundleData
         } else if let binaryData {
-            try EmulatorCPIO.validateAArch64ELF(binaryData)
-            if binaryData.starts(with: Data("#!".utf8)) {
-                try await AppDelegate.shared.ensureEmulatorPythonAndFont()
-            }
+            try EmulatorCPIO.validateAArch64ELF(binaryData, requireELF: true)
             payload = try EmulatorVBDL1.packSingleApp(
                 name: cleanName,
                 binaryData: binaryData,
@@ -4817,19 +4804,13 @@ extension Emulator {
         }
 
         let payload: Data
-        let isPythonApp: Bool
         if let bundleData {
             guard bundleData.starts(with: Data("VBDL1\0\0\0".utf8)) else {
                 throw CapabilityError.invalidArgument("Bundle file is not a valid VBDL1 archive.")
             }
             payload = bundleData
-            isPythonApp = false
         } else if let binaryData {
-            try EmulatorCPIO.validateAArch64ELF(binaryData)
-            isPythonApp = binaryData.starts(with: Data("#!".utf8))
-            if isPythonApp {
-                try await AppDelegate.shared.ensureEmulatorPythonAndFont()
-            }
+            try EmulatorCPIO.validateAArch64ELF(binaryData, requireELF: true)
             payload = try EmulatorVBDL1.packSingleApp(
                 name: cleanName,
                 binaryData: binaryData,

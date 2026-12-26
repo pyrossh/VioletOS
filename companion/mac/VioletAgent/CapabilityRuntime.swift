@@ -221,7 +221,6 @@ struct CapabilityInitfsAppEntry: Codable, Equatable, Sendable {
 struct CapabilityAppsSnapshot: Codable, Equatable, Sendable {
     let online: Bool
     let freeBytes: Int64?
-    let pythonInstalled: Bool?
     let apps: [CapabilityAppEntry]
     let initfsApps: [CapabilityInitfsAppEntry]
     let initfsAppNames: [String]
@@ -229,14 +228,12 @@ struct CapabilityAppsSnapshot: Codable, Equatable, Sendable {
     init(
         online: Bool,
         freeBytes: Int64?,
-        pythonInstalled: Bool?,
         apps: [CapabilityAppEntry],
         initfsApps: [CapabilityInitfsAppEntry],
         initfsAppNames: [String]? = nil
     ) {
         self.online = online
         self.freeBytes = freeBytes
-        self.pythonInstalled = pythonInstalled
         self.apps = apps
         self.initfsApps = initfsApps
         self.initfsAppNames = initfsAppNames ?? initfsApps.map(\.name)
@@ -711,7 +708,6 @@ final class CapabilityCoordinator: @unchecked Sendable {
                 "initfsAppNames": snap.initfsAppNames,
             ]
             if let free = snap.freeBytes { out["freeBytes"] = free }
-            if let py = snap.pythonInstalled { out["pythonInstalled"] = py }
             return .json(try Self.encodeJSONObject(out))
 
         case .glassStatus:

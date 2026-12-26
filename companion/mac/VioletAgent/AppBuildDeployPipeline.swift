@@ -6,7 +6,6 @@ enum AppBuildDeployPipeline {
     struct SyncedWorkspaceArtifact: Sendable {
         let sourceDir: URL?
         let binaryURL: URL
-        let isPython: Bool
     }
 
     struct DeployRequest {
@@ -88,10 +87,9 @@ enum AppBuildDeployPipeline {
             try validateInlineVMF1(data)
         }
 
-        let isPython = data.starts(with: shebangMagic)
-        if isPython, data.range(of: Data("@VIOLET_APP_BASE_URL@".utf8)) != nil {
+        guard !data.starts(with: shebangMagic) else {
             throw CapabilityError.invalidArgument(
-                "The built Python app still contains @VIOLET_APP_BASE_URL@. Set backend_url.txt or embed the HTTPS URL and rebuild."
+                "'\(cleanName)' is a script, and VioletOS apps are compiled Rust programs. Rebuild it in Rust."
             )
         }
 
@@ -227,8 +225,8 @@ enum AppBuildDeployPipeline {
     // MARK: - Workspace Sync (Red-Team #12, #20)
 
     /// Syncs a built app's sources and raw built artifact from a staging/build folder (e.g. `mac-builds/`)
-    /// into the target phone's workspace (`python/<name>`, `target/python/<name>`, `.ppm`).
-    /// Never writes `VBDL1`-wrapped bytes into `target/python/`.
+    /// into the target phone's workspace (`apps/<name>`, `target/agent-out/<name>`).
+    /// Never writes `VBDL1`-wrapped bytes into `target/agent-out/`.
     static func syncBuiltAppToWorkspace(
         name: String,
         from sourceFolder: URL,
@@ -241,7 +239,7 @@ enum AppBuildDeployPipeline {
             let srcFolderStd = sourceFolder.standardizedFileURL
             let dstWorkspaceStd = targetWorkspace.standardizedFileURL
 
-            let srcBinary = (builtBinaryURL ?? srcFolderStd.appendingPathComponent("target/python/\(cleanName)")).standardizedFileURL
+            let srcBinary = (builtBinaryURL ?? srcFolderStd.appendingPathComponent("target/agent-out/\(cleanName)")).standardizedFileURL
             guard fm.fileExists(atPath: srcBinary.path) else {
                 throw CapabilityError.notFound("Built output for '\(cleanName)' not found at \(srcBinary.path).")
             }
@@ -249,40 +247,23 @@ enum AppBuildDeployPipeline {
             guard !binaryHead.isEmpty else {
                 throw CapabilityError.invalidArgument("Built output for '\(cleanName)' is empty.")
             }
-            // Red-Team #20: NEVER store VBDL1-wrapped bytes inside target/python/ or target/agent-out/.
+            // Red-Team #20: NEVER store VBDL1-wrapped bytes inside target/agent-out/.
             guard !binaryHead.starts(with: vbdl1Magic) else {
                 throw CapabilityError.invalidArgument("Refusing to store VBDL1-wrapped archive in workspace build output.")
             }
 
-            let isPython = binaryHead.starts(with: shebangMagic)
-            let dstSourceDir: URL?
-            if isPython {
-                let srcPyDir = srcFolderStd.appendingPathComponent("python/\(cleanName)", isDirectory: true)
-                let dstPyDir = dstWorkspaceStd.appendingPathComponent("python/\(cleanName)", isDirectory: true)
-                if srcFolderStd != dstWorkspaceStd, fm.fileExists(atPath: srcPyDir.path) {
-                    try fm.createDirectory(at: dstPyDir.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if fm.fileExists(atPath: dstPyDir.path) {
-                        try fm.removeItem(at: dstPyDir)
-                    }
-                    try fm.copyItem(at: srcPyDir, to: dstPyDir)
+            let srcRustDir = srcFolderStd.appendingPathComponent("apps/\(cleanName)", isDirectory: true)
+            let dstRustDir = dstWorkspaceStd.appendingPathComponent("apps/\(cleanName)", isDirectory: true)
+            if srcFolderStd != dstWorkspaceStd, fm.fileExists(atPath: srcRustDir.path) {
+                try fm.createDirectory(at: dstRustDir.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: dstRustDir.path) {
+                    try fm.removeItem(at: dstRustDir)
                 }
-                dstSourceDir = fm.fileExists(atPath: dstPyDir.path) ? dstPyDir : nil
-            } else {
-                let srcRustDir = srcFolderStd.appendingPathComponent("apps/\(cleanName)", isDirectory: true)
-                let dstRustDir = dstWorkspaceStd.appendingPathComponent("apps/\(cleanName)", isDirectory: true)
-                if srcFolderStd != dstWorkspaceStd, fm.fileExists(atPath: srcRustDir.path) {
-                    try fm.createDirectory(at: dstRustDir.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if fm.fileExists(atPath: dstRustDir.path) {
-                        try fm.removeItem(at: dstRustDir)
-                    }
-                    try fm.copyItem(at: srcRustDir, to: dstRustDir)
-                }
-                dstSourceDir = fm.fileExists(atPath: dstRustDir.path) ? dstRustDir : nil
+                try fm.copyItem(at: srcRustDir, to: dstRustDir)
             }
+            let dstSourceDir = fm.fileExists(atPath: dstRustDir.path) ? dstRustDir : nil
 
-            let dstBinary = isPython
-                ? dstWorkspaceStd.appendingPathComponent("target/python/\(cleanName)")
-                : dstWorkspaceStd.appendingPathComponent("target/agent-out/\(cleanName)")
+            let dstBinary = dstWorkspaceStd.appendingPathComponent("target/agent-out/\(cleanName)")
             if srcBinary != dstBinary {
                 try fm.createDirectory(at: dstBinary.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if fm.fileExists(atPath: dstBinary.path) {
@@ -291,31 +272,18 @@ enum AppBuildDeployPipeline {
                 try fm.copyItem(at: srcBinary, to: dstBinary)
             }
 
-            if isPython {
-                let srcPPM = srcFolderStd.appendingPathComponent("target/python/\(cleanName).ppm")
-                let dstPPM = dstWorkspaceStd.appendingPathComponent("target/python/\(cleanName).ppm")
-                if srcPPM != dstPPM, fm.fileExists(atPath: srcPPM.path) {
-                    try fm.createDirectory(at: dstPPM.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if fm.fileExists(atPath: dstPPM.path) {
-                        try fm.removeItem(at: dstPPM)
-                    }
-                    try fm.copyItem(at: srcPPM, to: dstPPM)
-                }
-            }
-
-            return SyncedWorkspaceArtifact(sourceDir: dstSourceDir, binaryURL: dstBinary, isPython: isPython)
+            return SyncedWorkspaceArtifact(sourceDir: dstSourceDir, binaryURL: dstBinary)
         }.value
     }
 
-    /// Stages a pre-built standalone binary into a phone's workspace (`target/python/<name>` or `target/agent-out/<name>`).
-    /// Never writes VBDL1 bytes into `target/python/`.
+    /// Stages a pre-built standalone binary into a phone's workspace (`target/agent-out/<name>`, or `target/vbdl/<name>` for a bundle).
     static func stageStandaloneBinary(
         name: String,
         fileURL: URL,
         into workspace: URL,
         expectedArch: String?,
         isEmulator: Bool
-    ) async throws -> (url: URL, data: Data, isPython: Bool) {
+    ) async throws -> (url: URL, data: Data) {
         let cleanName = try CapabilityPathValidator.validateAppName(name)
         return try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
@@ -331,9 +299,8 @@ enum AppBuildDeployPipeline {
                 isEmulator: isEmulator
             )
             let isVBDL = data.starts(with: vbdl1Magic)
-            let isPython = data.starts(with: shebangMagic)
-            // Never place VBDL1 archives into target/python/ (Red-Team #20).
-            let subdir = isPython ? "python" : (isVBDL ? "vbdl" : "agent-out")
+            // Never place VBDL1 archives into target/agent-out/ (Red-Team #20).
+            let subdir = isVBDL ? "vbdl" : "agent-out"
             let dest = workspace.appendingPathComponent("target/\(subdir)/\(cleanName)").standardizedFileURL
             if fileURL.standardizedFileURL != dest {
                 try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -342,7 +309,7 @@ enum AppBuildDeployPipeline {
                 }
                 try fm.copyItem(at: fileURL, to: dest)
             }
-            return (dest, data, isPython)
+            return (dest, data)
         }.value
     }
 
@@ -381,15 +348,11 @@ enum AppBuildDeployPipeline {
         }
 
         let isVBDL = request.binaryData.starts(with: vbdl1Magic)
-        let isPython = request.binaryData.starts(with: shebangMagic)
         let allowRAMBypass = CommandLine.arguments.contains("--wait-direct")
 
         // Physical Fogona handset: SOLE path is PhoneLink. NEVER touch Emulator or ramInspector.
         guard isEmulator, !allowRAMBypass else {
             Task { @MainActor in
-                if isPython {
-                    try? await tenant.ensureFontIfPossible()
-                }
                 let artifact = MissionBuild.Artifact(name: cleanName, title: request.title)
                 tenant.installViaPhoneLink(
                     artifact,
@@ -404,18 +367,8 @@ enum AppBuildDeployPipeline {
             return
         }
 
-        // Emulator path: ensure Python + Violet text font once per disk for Python #! apps,
-        // then deploy over fast shared-RAM VBDL1 on ramTransferLane when attached.
+        // Emulator path: deploy over fast shared-RAM VBDL1 on ramTransferLane when attached.
         Task { @MainActor in
-            if isPython {
-                do {
-                    try await AppDelegate.shared.ensureEmulatorPythonAndFont()
-                } catch {
-                    completion(false, error.localizedDescription)
-                    return
-                }
-            }
-
             if Emulator.shared.ramInspector.isAttached {
                 tenant.missionDeliversDirectly(request.deliveryToken)
                 let context = CapabilityExecutionContext(

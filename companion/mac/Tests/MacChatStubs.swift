@@ -15,7 +15,7 @@ final class MemoryDefaults: UserDefaults {
 
 final class AppDelegate {
     struct Phone { let key: String }
-    struct Tenant { let workspace: URL? }
+    struct Tenant { let workspace: URL?; var buildArch = "aarch64" }
     final class Onboarding { func connectedChatGPT() {} }
     struct Services { let builds = HostJobQueue() }
 
@@ -77,7 +77,7 @@ enum ChatGPTFixture { case signedOut, signedIn, succeeds, cancels, fails, missin
 }
 enum MacAppBuild {
     struct Built { var ok = false; var path: String?; var error = "" }
-    static func run(_ name: String, in folder: URL) async -> Built { Built() }
+    static func run(_ name: String, in folder: URL, arch: String? = nil) async -> Built { Built() }
 }
 enum AppBuildDeployPipeline {
     struct Synced { let binaryURL: URL }

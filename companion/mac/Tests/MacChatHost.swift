@@ -44,6 +44,21 @@ enum MacChatHost {
     }
     private static let sol = "gpt-6.2-sol", terra = "gpt-6.1-terra"
 
+    /// What the Mac writes around an app's one Rust file: a name Cargo takes, its powers and its package.
+    private static func writtenApps() {
+        for (title, name) in [("Score Keeper", "scorekeeper"), ("2048", "app2048"), ("Tally", "my-tally"), ("Build", "my-build"),
+                              ("Incremental", "my-increment"), ("- Notes", "notes"), ("\u{1F3B2}", "app"), ("A very long name indeed", "averylongnam")] {
+            same(MacChat.normalizedAppSlug(from: title), name, "the name of \(title)")
+        }
+        same(MacChat.caps(in: "// caps: net llm, teleport\nfn main() {}"), ["net", "llm"], "only powers the phone knows")
+        same(MacChat.caps(in: "//! A tally.\nfn main() {}"), nil, "no powers asked for")
+        same(MacChat.caps(in: "# caps: net\nfn main() {}"), nil, "a Python comment is not one")
+        check(MacChat.cargoManifest(name: "feed", caps: ["net"]).contains(#"violet = { workspace = true, features = ["net"] }"#), "HTTPS with net")
+        let plain = MacChat.cargoManifest(name: "feed", caps: nil)
+        check(plain.contains("name = \"feed\"") && plain.contains("violet.workspace = true"), "no HTTPS without it")
+        same(MacChat.unfenced("```rust\nfn main() {}\n```"), "fn main() {}", "no fences")
+    }
+
     static func main() throws {
         if CommandLine.arguments.contains("app-server") { return serve() }
         signal(SIGPIPE, SIG_IGN)
@@ -54,6 +69,7 @@ enum MacChatHost {
         }
         setenv("PIXEL_CODEX_BIN", URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path, 1)
         account("ada")
+        writtenApps()
         steerRefused()
         steersRefusedInOrder()
         signInLost()

@@ -659,7 +659,6 @@ struct EmulatorOSWorkspace {
     private static let sharedRootFiles: Set<String> = [
         "apps/Cargo.toml",
         "apps/Cargo.lock",
-        "build/violet-font.bin",
     ]
 
     var context: HermeticToolchainContext { toolchain.context }

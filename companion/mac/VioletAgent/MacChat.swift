@@ -682,7 +682,6 @@ final class MacChat: ObservableObject {
     }
 
     private struct WriterContext {
-        let recipe: String
         let guide: String
         let example: String
         let design: String
@@ -877,7 +876,7 @@ final class MacChat: ObservableObject {
         var position: Double = 1
         /// the source as it streams in
         var code = ""
-        /// the app's folder name (python/NAME)
+        /// the app's folder name (apps/NAME)
         var name = "app"
         /// how often the writer was asked to fix a failed check
         var fixes = 0
@@ -895,16 +894,40 @@ final class MacChat: ObservableObject {
     /// installs a checked app on a paired phone: name, title, the folder it was written in, optional pre-built binary, and callback
     typealias Installer = (_ name: String, _ title: String, _ folder: URL, _ builtBinary: URL?, _ done: @escaping (Bool, String) -> Void) -> Void
 
-    private static func normalizedAppSlug(from title: String) -> String {
+    /// The app's folder, package and phone name. Cargo takes no name that starts with a digit, nor these: its own
+    /// folders, Rust's own crates and the packages every workspace has.
+    static func normalizedAppSlug(from title: String) -> String {
+        let taken: Set<String> = ["build", "deps", "examples", "incremental", "alloc", "core", "proc_macro", "std", "test",
+                                  "example", "tally", "violet"]
         let ascii = title.lowercased().unicodeScalars.filter {
             ($0.value >= 97 && $0.value <= 122)
                 || ($0.value >= 48 && $0.value <= 57)
                 || $0 == "_"
                 || $0 == "-"
         }
-        let raw = String(String.UnicodeScalarView(ascii).prefix(12))
-        let candidate = raw.isEmpty ? "app" : raw
-        return (try? CapabilityPathValidator.validateAppName(candidate)) ?? "app"
+        var name = String(String.UnicodeScalarView(ascii))
+        while name.first == "-" || name.first == "_" { name.removeFirst() }
+        if name.isEmpty { name = "app" }
+        if name.first?.isNumber == true { name = "app" + name }
+        name = String(name.prefix(12))
+        if taken.contains(name) { name = "my-" + name.prefix(9) }
+        return (try? CapabilityPathValidator.validateAppName(name)) ?? "app"
+    }
+
+    /// The Cargo package the writer's one file is built as. HTTPS is linked only into an app that asks for the internet.
+    static func cargoManifest(name: String, caps: [String]?) -> String {
+        let violet = caps?.contains("net") == true
+            ? #"violet = { workspace = true, features = ["net"] }"# : "violet.workspace = true"
+        return """
+        [package]
+        name = "\(name)"
+        version = "0.1.0"
+        edition = "2021"
+
+        [dependencies]
+        \(violet)
+
+        """
     }
 
     func build(title: String, brief: String, phoneKey: String? = nil, install: Installer? = nil) {
@@ -972,20 +995,15 @@ final class MacChat: ObservableObject {
                         if (try? fm.copyItem(at: template, to: folder)) == nil {
                             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                         }
-                        let atlas = repo.appendingPathComponent("build/violet-font.bin")
-                        let pylib = folder.appendingPathComponent("pylib/violet_font.bin")
-                        if fm.fileExists(atPath: atlas.path) {
-                            try? fm.createDirectory(at: pylib.deletingLastPathComponent(), withIntermediateDirectories: true)
-                            try? fm.removeItem(at: pylib)
-                            try? fm.copyItem(at: atlas, to: pylib)
-                        }
-
                         let agents = (try? String(contentsOf: folder.appendingPathComponent("AGENTS.md"), encoding: .utf8))
                             ?? (try? String(contentsOf: repo.appendingPathComponent("tools/agent-workspace/AGENTS.md"), encoding: .utf8)) ?? ""
-                        let recipe = agents.range(of: "## Python recipe").map { String(agents[$0.lowerBound...].prefix(2500)) } ?? ""
-                        let guide = agents.range(of: "### The phone, from Python").map { String(agents[$0.lowerBound...].prefix(3500)) } ?? ""
-                        let example = (try? String(contentsOf: folder.appendingPathComponent("python/tally/main.py"), encoding: .utf8))
-                            ?? (try? String(contentsOf: repo.appendingPathComponent("tools/agent-workspace/pyexample/main.py"), encoding: .utf8)) ?? ""
+                        // The phone and what an app may ask of it; not the steps around them, which are this app's here.
+                        let guide = agents.range(of: "### The phone\n").map { from in
+                            let rest = agents[from.lowerBound...]
+                            return String(rest[..<(rest.range(of: "### Bluetooth LE")?.lowerBound ?? rest.endIndex)])
+                        } ?? ""
+                        let example = (try? String(contentsOf: repo.appendingPathComponent("tools/agent-example/tally/src/main.rs"), encoding: .utf8))
+                            ?? (try? String(contentsOf: folder.appendingPathComponent("apps/tally/src/main.rs"), encoding: .utf8)) ?? ""
                         let design = (try? String(contentsOf: folder.appendingPathComponent("DESIGN.md"), encoding: .utf8))
                             ?? (try? String(contentsOf: repo.appendingPathComponent("tools/agent-workspace/DESIGN.md"), encoding: .utf8)) ?? ""
                         let skillPath = ".agents/skills/violet-app-design/SKILL.md"
@@ -997,7 +1015,6 @@ final class MacChat: ObservableObject {
                             ?? (try? String(contentsOf: repo.appendingPathComponent("tools/agent-workspace/" + briefPath), encoding: .utf8)) ?? ""
                         let briefSkill = briefText.components(separatedBy: "\n---\n").dropFirst().joined(separator: "\n---\n")
                         return .success(WriterContext(
-                            recipe: recipe,
                             guide: guide,
                             example: example,
                             design: design,
@@ -1025,16 +1042,17 @@ final class MacChat: ObservableObject {
                 }
 
                 let writerInstructions = """
-                You write one small app for VioletOS, an open phone system, as one Python file (main.py) for its phone. \
-                Answer with the complete contents of main.py and nothing else: no prose, no markdown fences, no tools. \
-                One screen, readable, with short comments. Use only what the guide and the working example below use. \
+                You write one small app for VioletOS, an open phone system, in Rust, as one file (src/main.rs) for its phone. \
+                Answer with the complete contents of main.rs and nothing else: no prose, no markdown fences, no tools. \
+                One screen, readable, with short comments. Use only `std` and the `violet` crate, and of `violet` only what \
+                the guide and the working example below use: it is compiled as you answer it. \
                 It must look and behave as DESIGN.md says (its values, tiles, the one round key, pressed tiles, kept data, \
-                empty states, undo): never the violet module's old dark colours (BACKGROUND, PANEL, ACCENT). \
-                If it needs the internet or the Mac's model, make its first line `# caps: net` (or `# caps: llm`, or both: \
-                `# caps: net llm`; the other words are audio-out, mic, camera, bluetooth), ask with violet.ask first, and \
-                show a failed request on screen: the check on the Mac has no network.
+                empty states, undo): never the older dark look (violet::colors, violet::header, violet::ui). \
+                If it needs the internet or the Mac's model, make its first line `// caps: net` (or `// caps: llm`, or both: \
+                `// caps: net llm`; the other words are audio-out, mic, camera, bluetooth): that line stands for the \
+                manifest.txt the guide names. Ask with violet::ask first, and show a failed request on screen.
 
-                First, the brief (its result is main.py's docstring):
+                First, the brief (its result is the `//!` comment at the top of main.rs):
                 \(ctx.briefSkill)
 
                 \(ctx.design)
@@ -1042,11 +1060,9 @@ final class MacChat: ObservableObject {
                 Work through this before you answer:
                 \(ctx.skill)
 
-                \(ctx.recipe)
-
                 \(ctx.guide)
 
-                The working example, python/tally/main.py:
+                The working example, apps/tally/src/main.rs:
                 \(ctx.example)
                 """
 
@@ -1142,14 +1158,14 @@ final class MacChat: ObservableObject {
         guard let more = pendingCode.removeValue(forKey: id), !more.isEmpty else { return }
         updateBuild(id) { b in
             if b.code.isEmpty {
-                b.detail = "Writing main.py"
+                b.detail = "Writing main.rs"
                 b.position = 2
             }
             b.code += more
         }
     }
 
-    /// Saves what was written, builds and checks it here; a failed check goes back to the writer (twice at most);
+    /// Saves what was written and builds it here; a failed build goes back to the writer (twice at most);
     /// syncs into the target workspace while inside `buildServices.builds`, then hands off to `AppBuildDeployPipeline`.
     @MainActor private func check(_ id: String, ok: Bool) async {
         guard let b = builds.first(where: { $0.id == id }), b.status == .running else {
@@ -1158,29 +1174,35 @@ final class MacChat: ObservableObject {
             return
         }
         let source = Self.unfenced(b.code)
-        guard ok, source.contains("violet") else {
+        guard ok, source.contains("violet"), source.contains("fn main") else {
             finishWriter(id)
             finishBuildQueueSlot(id)
             return updateBuild(id) { $0.status = .failed; $0.detail = ok ? "The answer wasn’t a whole app. Try again." : "\(self.providerName) didn’t finish writing it. Try again." }
         }
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false).count
-        let app = b.folder.appendingPathComponent("python/\(b.name)")
+        let app = b.folder.appendingPathComponent("apps/\(b.name)")
+        let caps = Self.caps(in: source)
         try? await Task.detached(priority: .userInitiated) {
-            try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
-            try source.write(to: app.appendingPathComponent("main.py"), atomically: true, encoding: .utf8)
+            let files = FileManager.default
+            try files.createDirectory(at: app.appendingPathComponent("src"), withIntermediateDirectories: true)
+            try source.write(to: app.appendingPathComponent("src/main.rs"), atomically: true, encoding: .utf8)
+            try Self.cargoManifest(name: b.name, caps: caps)
+                .write(to: app.appendingPathComponent("Cargo.toml"), atomically: true, encoding: .utf8)
             try b.title.write(to: app.appendingPathComponent("app.txt"), atomically: true, encoding: .utf8)
-            try? FileManager.default.removeItem(at: app.appendingPathComponent("manifest.txt"))
-            if let caps = Self.caps(in: source) {
+            try? files.removeItem(at: app.appendingPathComponent("manifest.txt"))
+            if let caps {
                 try "caps: \(caps.joined(separator: " "))\n".write(to: app.appendingPathComponent("manifest.txt"), atomically: true, encoding: .utf8)
             }
         }.value
         updateBuild(id) { b in
             b.code = source
-            if !b.steps.contains(where: { $0.hasPrefix("Wrote it") }) { b.steps.append("Wrote it: \(lines) lines of Python") }
-            b.detail = "Checking it on this Mac"
+            if !b.steps.contains(where: { $0.hasPrefix("Wrote it") }) { b.steps.append("Wrote it: \(lines) lines of Rust") }
+            b.detail = "Building it on this Mac"
             b.position = 3
         }
-        let built = await MacAppBuild.run(b.name, in: b.folder)
+        let phoneKey = b.phoneKey ?? AppDelegate.shared.shownPhone?.key
+        let arch = phoneKey.flatMap { AppDelegate.shared.tenants[$0]?.buildArch }
+        let built = await MacAppBuild.run(b.name, in: b.folder, arch: arch)
         guard builds.first(where: { $0.id == id })?.status == .running else {
             finishWriter(id)
             finishBuildQueueSlot(id)
@@ -1188,13 +1210,13 @@ final class MacChat: ObservableObject {
         }
         guard built.ok, let builtPath = built.path else {
             if b.fixes < 2, let writer = writers[id] {
-                updateBuild(id) { b in b.fixes += 1; b.code = ""; b.steps.append("Fixing what the check found"); b.detail = "Fixing it" }
-                writer.say("The build failed with this. Answer with the corrected main.py only.\n\n\(built.error)", refused: nil)
+                updateBuild(id) { b in b.fixes += 1; b.code = ""; b.steps.append("Fixing what the compiler found"); b.detail = "Fixing it" }
+                writer.say("The build failed with this. Answer with the whole corrected main.rs only.\n\n\(built.error)", refused: nil)
                 return
             }
             finishWriter(id)
             finishBuildQueueSlot(id)
-            return updateBuild(id) { $0.status = .failed; $0.detail = "It didn’t pass its check: " + String(built.error.suffix(300)) }
+            return updateBuild(id) { $0.status = .failed; $0.detail = "It didn’t build: " + String(built.error.suffix(300)) }
         }
         finishWriter(id)
 
@@ -1203,7 +1225,7 @@ final class MacChat: ObservableObject {
         let builtURL = URL(fileURLWithPath: builtPath)
         var installFolder = b.folder
         var installBinaryURL = builtURL
-        if let key = b.phoneKey ?? AppDelegate.shared.shownPhone?.key,
+        if let key = phoneKey,
            let targetWorkspace = AppDelegate.shared.tenants[key]?.workspace {
             do {
                 let synced = try await AppBuildDeployPipeline.syncBuiltAppToWorkspace(
@@ -1227,7 +1249,7 @@ final class MacChat: ObservableObject {
         guard builds.first(where: { $0.id == id })?.status == .running else { return }
 
         updateBuild(id) { b in
-            b.steps.append("Checked it on this Mac")
+            b.steps.append("Built it on this Mac")
             b.detail = ""
             b.builtBinary = installBinaryURL
         }
@@ -1255,20 +1277,20 @@ final class MacChat: ObservableObject {
         w?.stop()
     }
 
-    /// The source without the fences a model sometimes adds anyway.
-    /// The powers a written app asks for, from a `# caps: net llm` line in its first lines: only the words the
+    /// The powers a written app asks for, from a `// caps: net llm` line in its first lines: only the words the
     /// phone knows, so a stray word cannot fail the build.
     static func caps(in source: String) -> [String]? {
         let known = ["net", "audio-out", "mic", "camera", "bluetooth", "llm"]
         for line in source.split(separator: "\n").prefix(8) {
             let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.hasPrefix("#"), let r = t.range(of: "caps:") else { continue }
+            guard t.hasPrefix("//"), let r = t.range(of: "caps:") else { continue }
             let words = t[r.upperBound...].split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init).filter(known.contains)
             return words.isEmpty ? nil : words
         }
         return nil
     }
 
+    /// The source without the fences a model sometimes adds anyway.
     static func unfenced(_ text: String) -> String {
         var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.first?.hasPrefix("```") == true { lines.removeFirst() }
@@ -1286,7 +1308,7 @@ final class MacChat: ObservableObject {
             && (b.phoneKey == nil || b.phoneKey == phoneKey) {
             inFlightHandOff.insert(b.id)
             let id = b.id
-            let builtBinary = b.builtBinary ?? b.folder.appendingPathComponent("target/python/\(b.name)")
+            let builtBinary = b.builtBinary ?? b.folder.appendingPathComponent("target/agent-out/\(b.name)")
             updateBuild(id) {
                 $0.detail = "Putting it on your phone"
                 $0.status = .running
@@ -1383,7 +1405,7 @@ final class MacChat: ObservableObject {
             card.macPlan = true
             card.deviceID = b.phoneKey
             // the checked app, as ./build wrote it (the program with its manifest): one file a friend can install
-            let built = b.builtBinary ?? b.folder.appendingPathComponent("target/python/\(b.name)")
+            let built = b.builtBinary ?? b.folder.appendingPathComponent("target/agent-out/\(b.name)")
             if b.status == .done, FileManager.default.fileExists(atPath: built.path) { card.file = built }
             out.append(ConversationItem(id: b.id, at: b.started, kind: .build(card)))
         }

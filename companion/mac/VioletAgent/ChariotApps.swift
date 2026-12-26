@@ -38,17 +38,16 @@ enum ChariotApps {
                 try? data.write(to: deploymentFile(for: name, workspace: workspace), options: .atomic)
             }
         }
-        for folder in ["python", "apps"] {
-            let appDir = workspace.appendingPathComponent("\(folder)/\(name)")
-            if fm.fileExists(atPath: appDir.path) {
-                try? (clean + "\n").write(to: appDir.appendingPathComponent("backend_url.txt"),
-                                          atomically: true, encoding: .utf8)
-            }
+        let appDir = workspace.appendingPathComponent("apps/\(name)")
+        if fm.fileExists(atPath: appDir.path) {
+            try? (clean + "\n").write(to: appDir.appendingPathComponent("backend_url.txt"),
+                                      atomically: true, encoding: .utf8)
         }
     }
 
     static func backendURL(for name: String, workspace: URL) -> String? {
-        for folder in ["python", "apps"] {
+        // python/ holds apps from before Rust was the only language: a rewrite keeps the backend its app had.
+        for folder in ["apps", "python"] {
             let file = workspace.appendingPathComponent("\(folder)/\(name)/backend_url.txt")
             if let raw = try? String(contentsOf: file, encoding: .utf8) {
                 let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)

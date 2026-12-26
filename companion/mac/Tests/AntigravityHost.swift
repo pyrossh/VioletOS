@@ -197,7 +197,7 @@ enum AntigravityHost {
         expect(blocked(["CommandLine": "cat \(denied.path)/auth.json"]), "blocks shell command touching denied path")
         expect(blocked(["CommandLine": "tool --config=\(denied.path)/cfg"]), "blocks key=value flag touching denied path")
 
-        expect(!blocked(["Path": workspace.appendingPathComponent("python/tally/main.py").path]), "allows workspace file")
+        expect(!blocked(["Path": workspace.appendingPathComponent("apps/tally/src/main.rs").path]), "allows workspace file")
         expect(!blocked(["Path": osRoot.appendingPathComponent("apps/open/home/src/main.rs").path]), "allows additionalWriteRoots")
         expect(!blocked(["CommandLine": "cargo test -p tally"]), "allows benign command without denied paths")
     }

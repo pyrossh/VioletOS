@@ -128,7 +128,7 @@ struct BuildCardState: Equatable {
     var code: String?
     /// on the phone at the end (false: written on the Mac, waiting for a phone to install it on)
     var installed = true
-    /// the app's name on the phone (python/NAME), to open it there
+    /// the app's name on the phone (apps/NAME), to open it there
     var appName: String?
     /// written by the Mac chat, whose steps are always the same four
     var macPlan = false
