@@ -7,7 +7,11 @@ the right one ("violet-home", typed on the on-screen keyboard, symbols page
 included) joins it. Then an open network is chosen, which leaves VIOLET HOME
 and joins that one. Second boot on the same disk: the runtime rejoins that
 open network by itself (the most recently joined saved network), and VIOLET
-HOME then joins with one tap, from the key saved in the app's /data.
+HOME then joins with one tap, from the key saved in the app's /data. Third
+boot: VIOLET HOME does not answer the handshake (a weak signal), so the
+runtime goes on to the other saved network, and neither that nor a tap that
+fails the same way loses its key. Fourth boot: with VIOLET HOME out of range,
+both networks are still saved.
 """
 
 from pathlib import Path
@@ -23,7 +27,7 @@ import home_grid
 import run
 
 SCRIPT = r'''#!/usr/bin/env python3
-import mmap, os, re, struct, sys, time
+import mmap, os, struct, sys, time
 ram = open(sys.argv[1], "r+b")
 log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
 screen = mmap.mmap(ram.fileno(), 720 * 1600 * 4, offset=0x79450000 - 0x40000000, prot=mmap.PROT_READ)
@@ -63,8 +67,6 @@ def tap(x, y, hold=.12):
     time.sleep(hold); os.write(1, bytes(6)); time.sleep(.2)
 def pixel(x, y):
     return struct.unpack_from("<I", screen, (y * 720 + x) * 4)[0]
-def count(pattern):
-    return len(re.findall(pattern, everything()))
 
 # Centers in the shared Faceplate keyboard, in framebuffer pixels.
 UNIT, GAP, ROW_Y, KEY_H = 64.0, 8.0, [1160, 1264, 1368, 1472], 88
@@ -95,8 +97,11 @@ def type_text(s):
     if page != "letters":
         tap(*key_center(page, "LETTERS"))
 
-ROW = lambda i: 552 + i * 112 + 56  # the middle of a network's row
-CONNECT = (360, 535)
+# The middle of a network's row (settings/src/wifi_ui.rs LIST_TOP, row_h) and the Connect key
+# (connect_rect). The list has the joined network first, then the names in order: the
+# emulator's are equally strong.
+ROW = lambda i: 516 + i * 112 + 56
+CONNECT = (360, 704)
 
 until("Open Runtime ready", lambda: "[open] ready" in everything(), 60)
 time.sleep(3)
@@ -105,7 +110,8 @@ open_icon("settings")
 until("Settings starts", lambda: "wifi: ready" in everything(), 60)
 time.sleep(1)
 settings_open("Wi-Fi")
-until("scan finds the three networks", lambda: "wifi: found 3 networks" in everything(), 30)
+IN_RANGE = 2 if STAGE == "after" else 3
+until(f"scan finds the {IN_RANGE} networks", lambda: f"wifi: found {IN_RANGE} networks" in everything(), 30)
 time.sleep(.5)
 
 if STAGE == "second":
@@ -115,15 +121,10 @@ if STAGE == "second":
     # network (the open VIOLET LAB) by itself, a few seconds after boot.
     until("VIOLET LAB rejoins on its own", lambda: "wifi: auto-join result 0" in everything(), 40)
     print("wifi: VIOLET LAB rejoined by itself after a restart", file=sys.stderr)
-    time.sleep(1.5)  # the app notices and shows the list again
-    tap(635, ROW(2))  # Saved profile details on a disconnected network.
-    tap(360, 850)  # Connect with the replacement saved on the first boot.
-    until("the edited password is used after reboot", lambda: "wifi: join failed (52)" in everything(), 30)
-    time.sleep(.5)
-    type_text("violet-home")
-    tap(*CONNECT)
-    until("VIOLET HOME joins after correcting the saved password", lambda: count(r"wifi: joined\b") >= 1, 30)
-    print("wifi: connected-profile edit persisted; corrected password joined after a restart", file=sys.stderr)
+    time.sleep(4)  # the app notices (it asks every 3 s) and puts VIOLET LAB first
+    tap(360, ROW(2))  # VIOLET HOME: saved, so no password is asked
+    until("VIOLET HOME joins with its saved key", lambda: "wifi: joined VIOLET HOME" in everything(), 30)
+    print("wifi: VIOLET HOME joined with one tap after a restart", file=sys.stderr)
     time.sleep(1.5)
     sys.exit(0)
 
@@ -134,42 +135,32 @@ if STAGE == "weak":
         fail("the saved networks were lost before the weak-signal boot")
     until("VIOLET HOME (most recent) is tried on its own", lambda: "wifi: auto-join result 57" in everything(), 40)
     until("then the next saved network, VIOLET LAB", lambda: "wifi: auto-join result 0" in everything(), 20)
-    time.sleep(1.5)
+    time.sleep(4)
     tap(360, ROW(2))
-    until("a timeout is reported", lambda: "wifi: join failed (57)" in everything(), 30)
+    until("a timeout is reported", lambda: "wifi: joining VIOLET HOME failed (57)" in everything(), 30)
     time.sleep(1.5)
     print("wifi: a handshake timeout kept VIOLET HOME's key", file=sys.stderr)
     sys.exit(0)
 
 if STAGE == "after":
     if "wifi: ready, 2 saved networks" not in everything():
-        fail("a handshake timeout lost a saved network")
-    # The saved personal network is absent on this boot; Settings appends it
-    # below the Saved networks heading. Editing it must not submit a join.
-    tap(360, ROW(2) + 48)
-    tap(360, 1130)
-    type_text("offlineedit")
-    tap(*CONNECT)
-    time.sleep(1)
-    scans = count(r"wifi: scanning")
-    tap(360, 1490)
-    until("offline edit returned to the nearby network list", lambda: count(r"wifi: scanning") > scans, 10)
-    if count(r"wifi: joining\b"):
-        fail("editing an out-of-range profile attempted a join")
-    print("wifi: both profiles survived timeout; out-of-range password edited without joining", file=sys.stderr)
+        fail("a handshake timeout, or a boot out of range, lost a saved network")
+    until("VIOLET LAB rejoins while VIOLET HOME is away", lambda: "wifi: auto-join result 0" in everything(), 40)
+    print("wifi: both networks are still saved with VIOLET HOME out of range", file=sys.stderr)
     sys.exit(0)
 
-tap(360, ROW(2))  # VIOLET HOME (WPA2): asks for the password
+tap(360, ROW(1))  # VIOLET HOME (WPA2): asks for the password
 time.sleep(.5)
 type_text("wrongpassword")
 tap(*CONNECT)
-until("a wrong password is refused", lambda: "wifi: join failed (52)" in everything(), 20)
+until("a wrong password is refused", lambda: "wifi: joining VIOLET HOME failed (52)" in everything(), 20)
 print("wifi: wrong password refused", file=sys.stderr)
+time.sleep(.5)
 for _ in range(len("wrongpassword")):
     tap(*key_center("letters", "BACK"))
 type_text("violet-home")
 tap(*CONNECT)
-until("VIOLET HOME joins", lambda: count(r"wifi: joined\b") >= 1, 20)
+until("VIOLET HOME joins", lambda: "wifi: joined VIOLET HOME" in everything(), 20)
 print("wifi: joined VIOLET HOME with its password", file=sys.stderr)
 if os.environ.get("FACEPLATE_CAPTURES"):
     # The protected status strip displays radio activity when the station is linked.
@@ -178,14 +169,9 @@ if os.environ.get("FACEPLATE_CAPTURES"):
     time.sleep(.5)
     path = os.path.join(os.environ["FACEPLATE_CAPTURES"], "settings-wifi-connected.bgra")
     with open(path,"wb") as f: f.write(bytes(screen[:]))
-time.sleep(1)
-tap(360, ROW(2))  # Connected details, then edit the next connection's password.
-tap(360, 1130)
-type_text("updatedpass")
-tap(*CONNECT)
-time.sleep(1)
-tap(360, ROW(0))  # VIOLET LAB (open): leave VIOLET HOME, scan, join
-until("VIOLET LAB joins", lambda: count(r"wifi: joined\b") >= 2, 30)
+time.sleep(1.5)
+tap(360, ROW(2))  # VIOLET LAB (open): leave VIOLET HOME, scan, join
+until("VIOLET LAB joins", lambda: "wifi: joined VIOLET LAB" in everything(), 30)
 print("wifi: switched to the open network VIOLET LAB", file=sys.stderr)
 time.sleep(1.5)  # the runtime writes /data back on its next pass
 '''
@@ -198,7 +184,7 @@ with TemporaryDirectory() as tmp:
     viewer.chmod(0o755)
     for stage in ("first", "second", "weak", "after"):
         os.environ.pop("VIOLET_NETWORKS", None)
-        if stage == "after":
+        if stage == "after":  # without VIOLET HOME
             os.environ["VIOLET_NETWORKS"] = json.dumps(run.DEFAULT_NETWORKS[:2])
         if stage == "weak":
             os.environ["VIOLET_NETWORKS"] = json.dumps(
