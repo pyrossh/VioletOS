@@ -32,9 +32,13 @@
 //! covered: putting back an older /data record from a saved image of the
 //! disk with the app store of then (docs/encryption-at-rest.md, "Integrity").
 //!
-//! A package is an entry whose data is "VGZ1", the gzip length and the gzip of
-//! a cpio archive (Python: /bin/python3 and /lib). It is unpacked into /bin
-//! and /lib instead of becoming /apps/NAME, and gets no Home icon.
+//! An app is a compiled program (ELF) or a bundle of them; a script is refused.
+//!
+//! Earlier systems also took packages: "VGZ1", the gzip length and the gzip of
+//! a cpio archive for /bin and /lib (Python and its font). This one installs
+//! and unpacks none. One already in the directory is listed as a package, for
+//! an earlier system the phone may roll back to, until the next install writes
+//! the directory without it and its room is free again.
 //!
 //! A program may also be kept compressed: "VZ1\0", its length (u32 LE), then
 //! raw DEFLATE (the form the agent receives it in). /apps/NAME gets the program
@@ -115,7 +119,8 @@ pub struct Entry {
     pub time: u32,
     /// SHA-256 of the program as stored (the hash table's).
     hash: [u8; 32],
-    /// Unpacked into /bin and /lib (not stored in the directory: read from the data).
+    /// Not an app: the protected releases' record, or a package an earlier
+    /// system unpacked (not stored in the directory: read from the data).
     pub package: bool,
     /// Immutable VBDL1 read-only app bundle mounted at `/apps/<name>/...`.
     pub bundle: bool,
@@ -124,6 +129,13 @@ pub struct Entry {
     /// The app's manifest (policy.rs `envelope` or bundle manifest); empty if none.
     pub manifest: String,
     pub protected: Option<Release>,
+}
+
+impl Entry {
+    /// A package an earlier system installed (Python): its room is free to use.
+    fn retired(&self) -> bool {
+        self.package && self.name != PROTECTION_ENTRY
+    }
 }
 
 /// In-flight incremental upload of a VBDL1 bundle (64 KiB chunks from USB/IPC).
@@ -486,13 +498,8 @@ impl Store {
         let mut reclaimed = false;
         // Peek every entry's first sector: VBDL1 bundles are verified in 64
         // KiB streaming chunks and mounted from their metadata prefix without
-        // loading multi-megabyte payloads into RAM, and packages come first.
-        // Unpacking one takes a single block the size of every file in it
-        // (Python's is 14 MB), which this heap (first fit, 36 MiB on AArch64)
-        // still has in one piece only before the other programs are read in.
-        // packages first, each group in the order read (two vectors instead of
-        // sort/partition generics: core's sort is kilobytes of the Open Runtime).
-        let (mut order, mut rest) = (Vec::new(), Vec::new());
+        // loading multi-megabyte payloads into RAM.
+        let mut order = Vec::new();
         for e in dir.entries {
             if e.name == PROTECTION_ENTRY { continue; }
             let sectors = (e.len + 511) / 512;
@@ -505,16 +512,20 @@ impl Store {
                 log!("installed apps: cannot read {}", e.name);
                 continue;
             }
-            if is_package(&head) {
-                order.push((e, head));
-            } else {
-                rest.push((e, head));
-            }
+            order.push((e, head));
         }
-        order.extend(rest);
         for (e, head) in order {
             let sectors = (e.len + 511) / 512;
-            if !is_package(&head) && fs.has_image_app(&e.name) {
+            if is_package(&head) {
+                // An earlier system's (Python): kept as it is, never unpacked.
+                let mut e = e;
+                kept.push(e.clone());
+                e.package = true;
+                log!("installed apps: package {} is not used by this system", e.name);
+                store.entries.push(e);
+                continue;
+            }
+            if fs.has_image_app(&e.name) {
                 if e.protected.is_some() {
                     // Keep the registered release and its guard authenticated
                     // even if an OTA image temporarily occupies its name. The
@@ -590,9 +601,8 @@ impl Store {
                 store.entries.push(e);
                 continue;
             }
-            // Reserved whole: read into a growing vector, a 5 MB package
-            // leaves the blocks it outgrew between it and the free space,
-            // and the block its unpacking needs is no longer there.
+            // Reserved whole: a growing vector would leave the blocks it
+            // outgrew between the program and the free space.
             let mut data = Vec::new();
             if data.try_reserve_exact(sectors as usize * 512).is_err() {
                 log!("installed apps: not enough memory to read {}", e.name);
@@ -617,31 +627,21 @@ impl Store {
                 e.hash = super::sha256(&data);
             }
             kept.push(e.clone());
-            if is_package(&data) {
-                match unpack(fs, &data) {
-                    Ok(n) => log!("installed apps: package {} ({} files)", e.name, n),
-                    Err(why) => {
-                        log!("installed apps: package {}: {}", e.name, why);
-                        continue;
-                    }
+            let decoded = if is_compressed(&data) { expand(&data) } else { Ok(data) };
+            let program = match decoded {
+                Ok(p) => p,
+                Err(why) => {
+                    log!("installed apps: {}: {}", e.name, why);
+                    continue;
                 }
-                e.package = true;
-            } else {
-                let decoded = if is_compressed(&data) { expand(&data) } else { Ok(data) };
-                let program = match decoded {
-                    Ok(p) => p,
-                    Err(why) => {
-                        log!("installed apps: {}: {}", e.name, why);
-                        continue;
-                    }
-                };
-                // Its manifest goes to the policy (manifest.rs); /apps/NAME is the program.
-                let (manifest, program) = unwrap_manifest(program);
-                e.manifest = manifest;
-                let path = app_path(&e.name);
-                if let Some(f) = fs.writable(&path, true, true, 0) {
-                    *f = program;
-                }
+            };
+            // Its manifest goes to the policy (manifest.rs); /apps/NAME is the program.
+            // An earlier system's script stays listed, so it can be removed; it does not start.
+            let (manifest, program) = unwrap_manifest(program);
+            e.manifest = manifest;
+            let path = app_path(&e.name);
+            if let Some(f) = fs.writable(&path, true, true, 0) {
+                *f = program;
             }
             store.entries.push(e);
         }
@@ -751,6 +751,13 @@ impl Store {
         true
     }
 
+    /// Room for a new program: beside the installed ones and the directory's
+    /// table, over an earlier system's package if need be (`upsert_entry` drops it).
+    fn place_program(&self, sectors: u32) -> Option<u32> {
+        let kept: Vec<Entry> = self.entries.iter().filter(|e| !e.retired()).cloned().collect();
+        self.place(&kept, &[self.table], sectors)
+    }
+
     /// First free run of `sectors` after the directories, between the
     /// programs kept and the `other` runs (first, sectors) in use.
     fn place(&self, keep: &[Entry], other: &[(u32, u32)], sectors: u32) -> Option<u32> {
@@ -773,19 +780,25 @@ impl Store {
         (at + sectors <= self.sectors).then_some(at)
     }
 
-    /// Commit the agent's staged program, then publish it at /apps/NAME. The
-    /// flag is set when a package replacing an installed one is stored but its
-    /// files come only after a restart: the heap could not hold it unpacked
-    /// next to the package it replaces, whose files stay until then.
-    pub fn install(&mut self, fs: &mut Fs, m: &mut dyn Medium, name: &str, title: &str, time: u32) -> Result<(usize, bool), &'static str> {
+    /// Commit the agent's staged program, then publish it at /apps/NAME.
+    pub fn install(&mut self, fs: &mut Fs, m: &mut dyn Medium, name: &str, title: &str, time: u32) -> Result<usize, &'static str> {
         self.check_target(fs, name)?;
-        // Taken from the staged file, not copied: a package is megabytes, and
-        // unpacking it needs most of the heap that is left (the agent removes the file).
+        // Taken from the staged file, not copied: a program is megabytes (the agent removes the file).
         let mut data = fs.writable(STAGED, false, false, time).map(core::mem::take).ok_or("no staged program")?;
         self.commit_program(fs, m, name, title, time, &mut data, None)
     }
 
-    /// Persist a raw program (ELF or `#!` script) directly from a staged byte buffer
+    /// Put a package in the directory, as an earlier system did (tests).
+    #[cfg(test)]
+    pub fn put_package(&mut self, m: &mut dyn Medium, name: &str, data: &[u8]) {
+        let first = self.place_program((data.len() as u32).div_ceil(512)).unwrap();
+        assert!(m.write(first, data) && m.flush());
+        let mut entries = self.entries.clone();
+        entries.push(Entry { name: String::from(name), title: String::from(name), first, len: data.len() as u32, crc: crc32(data), hash: super::sha256(data), package: true, ..Entry::default() });
+        assert!(self.commit(m, entries));
+    }
+
+    /// Persist a raw program (ELF) directly from a staged byte buffer
     /// into the app store on `userdata` and mount it at `/apps/<name>`.
     pub fn install_bytes(
         &mut self,
@@ -795,7 +808,7 @@ impl Store {
         title: &str,
         time: u32,
         data: &mut Vec<u8>,
-    ) -> Result<(usize, bool), &'static str> {
+    ) -> Result<usize, &'static str> {
         self.check_target(fs, name)?;
         self.commit_program(fs, m, name, title, time, data, None)
     }
@@ -877,8 +890,8 @@ impl Store {
         result.map(|_| true)
     }
 
-    /// Installers can add ordinary apps. They cannot replace a program, unpack a
-    /// runtime package or touch a transfer in progress in the Agent's staging file.
+    /// Installers can add ordinary apps. They cannot replace a program
+    /// or touch a transfer in progress in the Agent's staging file.
     /// Returns true for a new installation and false for an identical retry.
     pub fn add_app(&mut self, fs: &mut Fs, m: &mut dyn Medium, name: &str, title: &str, digest: &str, time: u32) -> Result<bool, &'static str> {
         self.commit_staged_app(fs, m, name, title, digest, time, false)
@@ -890,7 +903,7 @@ impl Store {
         self.commit_staged_app(fs, m, name, title, digest, time, true)
     }
 
-    fn commit_program(&mut self, fs: &mut Fs, m: &mut dyn Medium, name: &str, title: &str, time: u32, data: &mut Vec<u8>, verified_hash: Option<[u8; 32]>) -> Result<(usize, bool), &'static str> {
+    fn commit_program(&mut self, fs: &mut Fs, m: &mut dyn Medium, name: &str, title: &str, time: u32, data: &mut Vec<u8>, verified_hash: Option<[u8; 32]>) -> Result<usize, &'static str> {
         if self.entries.iter().any(|e| e.name == name && e.protected.is_some()) {
             return Err("protected update requires approval");
         }
@@ -908,10 +921,7 @@ impl Store {
         }
         let sectors = ((data.len() + 511) / 512) as u32;
         // The previous directory still references the old program and table until commit.
-        let first = self.place(&self.entries, &[self.table], sectors).ok_or("no room to stage the program")?;
-        let package = !bundle && is_package(data);
-        let replaces_package = existing.is_some_and(|i| self.entries[i].package);
-        let mut after_restart = false;
+        let first = self.place_program(sectors).ok_or("no room to stage the program")?;
         let bundle_meta = if bundle {
             let meta = super::bundle::parse_metadata(data)?;
             if meta.header.total_size as usize != data.len() {
@@ -923,30 +933,21 @@ impl Store {
         };
         let program = if bundle {
             None
-        } else if package {
-            // Unpacked first: a package that does not unpack is never stored. One
-            // that replaces a package but finds no room to unpack is stored if its
-            // gzip is whole; the restart unpacks it into a fresh heap.
-            match unpack(fs, data) {
-                Ok(_) => {}
-                Err(NO_MEMORY) if replaces_package && package_whole(data) => after_restart = true,
-                Err(why) => return Err(why),
-            }
-            None
         } else if is_compressed(data) {
             Some(expand(data)?)
         } else {
             None
         };
-        // A damaged manifest is refused here, before anything is stored.
+        // A damaged manifest or a script is refused here, before anything is stored.
         let (manifest, entrypoint, program_len) = if let Some(meta) = &bundle_meta {
             (meta.manifest.clone(), meta.entrypoint.clone(), 0)
-        } else if package {
-            (String::new(), String::new(), 0)
         } else {
             let (manifest, body) = super::policy::envelope(program.as_deref().unwrap_or(data));
             if manifest == Some("") && body.is_empty() {
                 return Err("damaged manifest");
+            }
+            if !is_native(body) {
+                return Err(NOT_NATIVE);
             }
             (String::from(manifest.unwrap_or("")), String::new(), body.len())
         };
@@ -961,16 +962,11 @@ impl Store {
             Some(_) if data.len() >= seal_end => super::sha256(&data[..seal_end]),
             _ => whole,
         };
-        let entry = Entry { name: String::from(name), title, first, len: bytes as u32, crc, time, hash, package, bundle, entrypoint, manifest, protected: None };
+        let entry = Entry { name: String::from(name), title, first, len: bytes as u32, crc, time, hash, package: false, bundle, entrypoint, manifest, protected: None };
         self.upsert_entry(m, entry)?;
         if let Some(meta) = bundle_meta {
             let _ = fs.unlink(&path, false);
             mount_bundle(fs, name, first, &meta, data.get(..seal_end).unwrap_or(&[]));
-        } else if package {
-            if replacing_bundle {
-                unmount_bundle(fs, name);
-            }
-            let _ = fs.unlink(&path, false);
         } else {
             if replacing_bundle {
                 unmount_bundle(fs, name);
@@ -982,7 +978,7 @@ impl Store {
             }
         }
         self.titles(fs, None);
-        Ok((bytes, after_restart))
+        Ok(bytes)
     }
 
     /// Stream-install a large VBDL1 bundle directly into the app extent in
@@ -1013,7 +1009,7 @@ impl Store {
             return Err("too many installed apps");
         }
         let sectors = total_len.div_ceil(512);
-        let first = self.place(&self.entries, &[self.table], sectors).ok_or("no room to stage the program")?;
+        let first = self.place_program(sectors).ok_or("no room to stage the program")?;
 
         let chunk_bytes = (WINDOW_SECTORS as usize) * 512;
         let mut buf = alloc::vec![0u8; chunk_bytes];
@@ -1227,7 +1223,7 @@ impl Store {
                 return Err("too many installed apps");
             }
             let sectors = hdr.total_size.div_ceil(512);
-            let first = self.place(&self.entries, &[self.table], sectors).ok_or("no room to stage the program")?;
+            let first = self.place_program(sectors).ok_or("no room to stage the program")?;
             let meta_end = hdr.metadata_end().ok_or("bundle metadata overflow")? as usize;
             let clean_title = clean_title(title);
             self.upload = Some(BundleUpload {
@@ -1409,7 +1405,6 @@ impl Store {
             self.titles(fs, None);
         } else {
             if !was_bundle {
-                // A removed package's files stay until the next restart.
                 let _ = fs.unlink(&path, false);
             }
             self.titles(fs, Some(name));
@@ -1425,6 +1420,8 @@ impl Store {
     #[inline(never)]
     fn upsert_entry(&mut self, m: &mut dyn Medium, entry: Entry) -> Result<(), &'static str> {
         let mut entries = self.entries.clone();
+        // An earlier system's packages go with the first install (see the top of this file).
+        entries.retain(|e| !e.retired());
         if let Some(index) = entries.iter().position(|e| e.name == entry.name) {
             if entries[index].protected.is_some() && entry.protected.is_none() { return Err("protected update requires approval"); }
             entries[index] = entry;
@@ -1482,7 +1479,7 @@ impl Store {
         let mut s = String::new();
         for e in &self.entries {
             if e.name == PROTECTION_ENTRY { continue; }
-            // A package (Python) is marked, so Settings does not offer it as an app.
+            // An earlier system's package is marked, so Settings does not offer it as an app.
             s.push_str(&e.name);
             s.push('\t');
             push_u64(&mut s, u64::from(e.len));
@@ -1493,7 +1490,7 @@ impl Store {
             }
             s.push('\n');
         }
-        let used: u32 = self.entries.iter().map(|e| (e.len + 511) / 512).sum::<u32>() + self.table.1;
+        let used: u32 = self.entries.iter().filter(|e| !e.retired()).map(|e| (e.len + 511) / 512).sum::<u32>() + self.table.1;
         let free = self.sectors.saturating_sub(FIRST_DATA).saturating_sub(used);
         s.push_str(".free\t");
         push_u64(&mut s, u64::from(free) * 512);
@@ -1728,58 +1725,38 @@ fn unwrap_manifest(program: Vec<u8>) -> (String, Vec<u8>) {
     super::policy::split_manifest(program)
 }
 
+/// What an app's program must be: a compiled one. Its language is not in the
+/// file; that apps are written in Rust is the app builder's and the Store's rule.
+pub fn is_native(program: &[u8]) -> bool {
+    program.starts_with(b"\x7fELF")
+}
+
+pub const NOT_NATIVE: &str = "not a compiled program: VioletOS apps are written in Rust, scripts do not run";
+
 pub fn is_package(data: &[u8]) -> bool {
     data.len() > 8 && &data[..4] == b"VGZ1"
-}
-
-/// Where a package may put files: /bin and /lib, never /apps or /data.
-pub fn package_path(path: &str) -> bool {
-    (path.starts_with("/bin/") || path.starts_with("/lib/") || path == "/bin" || path == "/lib") && !path.contains("/../")
-}
-
-/// Unpack a package's archive into the file system. The unpacked bytes stay
-/// for the rest of the boot (the file system refers to them in place).
-const NO_MEMORY: &str = "not enough memory to unpack the package";
-
-/// A package's gzip as far as can be checked without unpacking it: its header,
-/// and a recorded size the boot will take.
-fn package_whole(data: &[u8]) -> bool {
-    let len = word(data, 4) as usize;
-    data.get(8..8 + len).is_some_and(|p| {
-        p.len() >= 18 && p[..3] == [0x1f, 0x8b, 8] && super::inflate::gzip_size(p).is_some_and(|n| n > 0 && n <= 64 << 20)
-    })
-}
-
-fn unpack(fs: &mut Fs, data: &[u8]) -> Result<usize, &'static str> {
-    let len = word(data, 4) as usize;
-    let packed = data.get(8..8 + len).ok_or("package truncated")?;
-    let size = super::inflate::gzip_size(packed).ok_or("package truncated")?;
-    if size > 64 << 20 {
-        return Err("package too large");
-    }
-    // The unpacked archive is one block the size of every file in it (Python's
-    // is 14 MB): asked for, so a heap without that much room in one piece is an
-    // answer to the agent, not the runtime aborting.
-    let mut dest = Vec::new();
-    dest.try_reserve_exact(size).map_err(|_| NO_MEMORY)?;
-    dest.resize(size, 0);
-    let n = super::inflate::gunzip(packed, &mut dest)?;
-    dest.truncate(n);
-    let image: &'static [u8] = alloc::boxed::Box::leak(dest.into_boxed_slice());
-    match fs.add_archive(image, package_path) {
-        0 => Err("package holds no files for /bin or /lib"),
-        n => Ok(n),
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// What an earlier system does with a package: unpack it into /bin and /lib.
+    fn package_path(path: &str) -> bool {
+        (path.starts_with("/bin/") || path.starts_with("/lib/") || path == "/bin" || path == "/lib") && !path.contains("/../")
+    }
+    fn unpack(fs: &mut Fs, data: &[u8]) -> Result<usize, &'static str> {
+        let packed = data.get(8..8 + word(data, 4) as usize).ok_or("package truncated")?;
+        let mut dest = alloc::vec![0; crate::open::inflate::gzip_size(packed).ok_or("package truncated")?];
+        let n = crate::open::inflate::gunzip(packed, &mut dest)?;
+        dest.truncate(n);
+        Ok(fs.add_archive(alloc::boxed::Box::leak(dest.into_boxed_slice()), package_path))
+    }
+
     #[test]
     fn protection_marker_is_an_ordinary_legacy_package() {
         let bytes = protection_data(&[]);
         let mut fs = Fs::new(&[]);
-        assert!(package_whole(&bytes));
+        assert!(is_package(&bytes));
         assert_eq!(unpack(&mut fs, &bytes), Ok(1));
         assert!(fs.contents("/lib/.violet-protected-releases").is_some());
     }
@@ -1807,12 +1784,11 @@ mod tests {
         assert_eq!((d.table, d.tag, d.entries.len()), (None, None, 1));
     }
     #[test]
-    fn packages_stay_in_bin_and_lib() {
-        assert!(package_path("/bin/python3"));
-        assert!(package_path("/lib/python312.zip"));
-        assert!(!package_path("/apps/agent"));
-        assert!(!package_path("/data/agent"));
-        assert!(!package_path("/binx"));
+    fn only_compiled_programs_are_apps() {
+        assert!(is_native(b"\x7fELF\x02"));
+        for script in [&b"#!/bin/python3\nprint(1)\n"[..], b"#!/bin/sh\n", b"print(1)\n", b""] {
+            assert!(!is_native(script));
+        }
     }
     #[test]
     fn crc_matches_zlib() {

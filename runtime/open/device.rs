@@ -4792,14 +4792,11 @@ impl Runtime {
             if installed == super::appstore::INSTALLER || has_image || image || self.book.reserved(name) {
                 return String::from("error a built-in app has that name\n");
             }
-            self.store.install(self.fs.local_mut(), &mut super::data::AppWindow, name, &title, now).map(|(bytes, after_restart)| {
+            self.store.install(self.fs.local_mut(), &mut super::data::AppWindow, name, &title, now).map(|bytes| {
                 self.reap_named(name);
                 self.finish_app_change(name, false);
                 let mut out = String::from("ok ");
                 super::appstore::push_u64(&mut out, bytes as u64);
-                if after_restart {
-                    out.push_str(" after-restart");
-                }
                 out.push('\n');
                 out
             })

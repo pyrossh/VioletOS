@@ -832,12 +832,9 @@ impl Runtime {
             if let Some(ep) = self.fs.local().resolve_app_entry(path) {
                 program = String::from(ep);
             } else {
-                for main in ["main", "main.py"] {
-                    let p = alloc::format!("{}/{}", path, main);
-                    if self.fs.stat(&p).is_some() {
-                        program = p;
-                        break;
-                    }
+                let main = alloc::format!("{}/main", path);
+                if self.fs.stat(&main).is_some() {
+                    program = main;
                 }
             }
         }
@@ -847,15 +844,8 @@ impl Runtime {
                 return Err(alloc::format!("{} not found", procmgr::elf::LOADER));
             }
         } else if let Some(image) = self.fs.contents(&program) {
-            if image.starts_with(b"#!") {
-                let line_end = image.iter().position(|&b| b == b'\n').unwrap_or(image.len());
-                let line = core::str::from_utf8(&image[2..line_end]).map_err(|_| String::from("bad #! line"))?;
-                let interp = line.split_whitespace().next().ok_or_else(|| String::from("empty #! line"))?;
-                if self.fs.contents(interp).is_none() && self.fs.local().bundle_file(interp).is_none() {
-                    return Err(alloc::format!("{} not found", interp));
-                }
-            } else if program.ends_with(".py") && self.fs.contents("/bin/python3").is_none() {
-                return Err(String::from("/bin/python3 not found"));
+            if !appstore::is_native(image) {
+                return Err(String::from(appstore::NOT_NATIVE));
             }
         } else if self.fs.local().bundle_file(&program).is_none() {
             return Err(String::from("not a file"));
@@ -931,8 +921,8 @@ impl Runtime {
         })
     }
 
-    /// Start a program from the file system. Scripts name their interpreter
-    /// on a "#!" line; a ".py" file without one runs under /bin/python3.
+    /// Start a program from the file system. Apps are compiled programs
+    /// (ELF): a script is refused, whatever interpreter it names.
     pub fn launch(&mut self, path: &str, args: &[String], caller: Option<usize>) -> Result<usize, String> {
         self.launch_with_preset(path, args, caller, None, None)
     }
@@ -969,12 +959,9 @@ impl Runtime {
                 program = String::from(ep);
                 app_path = program.clone();
             } else {
-                for main in ["main", "main.py"] {
-                    let p = alloc::format!("{}/{}", path, main);
-                    if self.fs.stat(&p).is_some() {
-                        program = p;
-                        break;
-                    }
+                let main = alloc::format!("{}/main", path);
+                if self.fs.stat(&main).is_some() {
+                    program = main;
                 }
             }
         }
@@ -992,6 +979,9 @@ impl Runtime {
             None if via.is_some() => &[][..],
             None => self.fs.contents(&program).ok_or("not a file")?,
         };
+        if via.is_none() && !appstore::is_native(image) {
+            return Err(String::from(appstore::NOT_NATIVE));
+        }
         let digest = via.or(preset_digest).unwrap_or_else(|| sentinel::sha256(image));
         let authentic = self.is_authentic_layer(&program, &digest);
         let new_hash = !authentic && (self.fs.from_layer(&program) || owned_first.is_some() || via.is_some());
@@ -1004,19 +994,6 @@ impl Runtime {
             argv.push(program.clone());
             argv.push(program.clone());
             program = loader;
-        } else if image.starts_with(b"#!") {
-            let line_end = image.iter().position(|&b| b == b'\n').unwrap_or(image.len());
-            let line = core::str::from_utf8(&image[2..line_end]).map_err(|_| "bad #! line")?;
-            let mut words = line.split_whitespace();
-            let interp = String::from(words.next().ok_or("empty #! line")?);
-            argv.push(interp.clone());
-            argv.extend(words.map(String::from));
-            argv.push(program.clone());
-            program = interp;
-        } else if program.ends_with(".py") {
-            argv.push(String::from("/bin/python3"));
-            argv.push(program.clone());
-            program = String::from("/bin/python3");
         } else {
             argv.push(program.clone());
         }
@@ -1071,9 +1048,6 @@ impl Runtime {
             "TMPDIR=/tmp",
             "LANG=C.UTF-8",
             "TERM=dumb",
-            "PYTHONHOME=/",
-            "PYTHONDONTWRITEBYTECODE=1",
-            "PYTHONUNBUFFERED=1",
             "GODEBUG=asyncpreemptoff=1",
             "VIOLET=1",
         ]
@@ -2220,6 +2194,11 @@ impl Runtime {
                         log!("installed {} ({} bytes, persisted=true)", path, total_len);
                         self.finish_app_change(name, false);
                         return (true, true);
+                    }
+                    Err(why) if why == appstore::NOT_NATIVE => {
+                        log!("refused {}: {}", path, why);
+                        let _ = self.fs.unlink(&staged, false);
+                        return (false, false);
                     }
                     Err(why) => {
                         log!("store persist {} fell back to RAM ({})", path, why);
