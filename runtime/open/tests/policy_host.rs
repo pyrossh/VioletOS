@@ -392,16 +392,22 @@ fn starting_another_apps_program_is_not_that_app() {
 fn a_new_program_under_a_name_inherits_no_answers() {
     // manifest.rs `forget_consent` clears both: the kept answers and the trusted UI's.
     let mut c = sysui::Consent::default();
+    // Display is told the question, shows it and hears the answer.
+    let answer = |c: &mut sysui::Consent, pid, allow| {
+        c.tell();
+        c.raised(true);
+        assert!(c.answered(pid, allow).is_some());
+    };
     assert_eq!(c.request(5, "cam", sysui::Cap::CAMERA, true, false), sysui::Decision::Prompt);
-    c.answer(true);
+    answer(&mut c, 5, true);
     assert_eq!(c.request(5, "cam", sysui::Cap::CAMERA, true, false), sysui::Decision::Allow);
     c.forget("cam");
     assert_eq!(c.decided("cam", sysui::Cap::CAMERA), None);
     assert_eq!(c.request(6, "cam", sysui::Cap::CAMERA, true, false), sysui::Decision::Prompt);
     // A prompt up for the name goes too; other apps' answers stay.
-    c.answer(false);
+    answer(&mut c, 6, false);
     c.request(7, "other", sysui::Cap::NET, true, false);
-    c.answer(true);
+    answer(&mut c, 7, true);
     c.request(8, "cam", sysui::Cap::MIC, true, false);
     c.forget("cam");
     assert!(c.prompt.is_none());
