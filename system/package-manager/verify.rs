@@ -278,6 +278,12 @@ impl Trial {
     pub fn installed(&mut self) {
         self.on = true;
     }
+    /// The running catalog has not proven itself yet. Nothing is installed or
+    /// removed meanwhile: that would write over the other bank, which holds
+    /// the last catalog known to run.
+    pub fn on(&self) -> bool {
+        self.on
+    }
     /// The running catalog stayed healthy for the whole period.
     pub fn healthy(&mut self) {
         self.on = false;
@@ -398,6 +404,10 @@ mod root {
     #[no_mangle]
     unsafe extern "C" fn package_trial_installed() {
         (*core::ptr::addr_of_mut!(TRIAL)).installed()
+    }
+    #[no_mangle]
+    unsafe extern "C" fn package_trial_on() -> bool {
+        (*core::ptr::addr_of!(TRIAL)).on()
     }
     /// The running catalog stayed healthy: its trial ends and its floors stay.
     #[no_mangle]
@@ -883,16 +893,17 @@ mod tests {
     fn a_fault_rejects_a_catalog_only_during_its_trial() {
         // A catalog found at power-on is not on trial: a crash restarts it.
         let mut trial = Trial::new();
-        assert!(!trial.fault_rejects());
+        assert!(!trial.on() && !trial.fault_rejects());
         // Just installed: the first fault rejects it, and whatever runs next
         // (the previous catalog) is not on trial.
         trial.installed();
-        assert!(trial.fault_rejects());
-        assert!(!trial.fault_rejects());
+        assert!(trial.on() && trial.fault_rejects());
+        assert!(!trial.on() && !trial.fault_rejects());
         // Installed and healthy for the whole period: no fault rejects it
         // afterwards, however many there are (the reviewers' downgrade).
         trial.installed();
         trial.healthy();
+        assert!(!trial.on());
         for _ in 0..5 {
             assert!(!trial.fault_rejects());
         }

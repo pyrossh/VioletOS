@@ -379,6 +379,7 @@ extern unsigned package_floor_record(unsigned char *out, unsigned room, unsigned
 // A fault rejects an installed catalog only during its trial: from its commit
 // until it has run healthy for the health period (verify.rs, Trial).
 extern void package_trial_installed(void);
+extern bool package_trial_on(void);
 extern void package_trial_healthy(void);
 extern bool package_trial_fault_rejects(void);
 // Full-system updates (system/package-manager/ota.rs, verify.rs): a signed
@@ -1284,6 +1285,9 @@ static void reply_title(const struct package *p) {
   }
 }
 static bool update_catalog(unsigned id, bool remove) {
+  // Not during a trial: the other bank then holds the last catalog known to
+  // run, and a second faulty one over it would leave none (tests/tla/Packages.tla).
+  if (package_trial_on()) return false;
 #ifdef VIOLET_MOTO
   // Each physical device is wired to a process on this board.
   if (remove && id >= STORAGE && id <= POWER) return false;
@@ -3741,15 +3745,16 @@ void root_main(seL4_BootInfo *bi) {
           else volume_bank=0;
           source=volume_bank?3:0;
         }
+#else
+        // As on the handset: only an installed catalog still on trial is rejected.
+        if (source == 3 && package_trial_fault_rejects() && !volume_reject(volume_bank))
+          stop();
 #endif
         if (++faults >= 5)
           stop();
         unsigned failed = badge - 16;
         report[4] = failed >= FIRST_WORKER && failed < USB_DIAG ? RUNTIME : failed;
 #ifdef VIOLET_QEMU
-        // As on the handset: only an installed catalog still on trial is rejected.
-        if (source == 3 && package_trial_fault_rejects() && !volume_reject(volume_bank))
-          stop();
         if (source == 1)
           source = 2;
         else if (source == 2)
