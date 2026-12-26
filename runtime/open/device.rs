@@ -4641,6 +4641,15 @@ impl Runtime {
             (" paired=", self.agent_paired() as u64),
             (" emulator=", (!cfg!(any(moto_board, fogona_board))) as u64),
         ]);
+        // The board this runtime was built for, as the Mac names it: an app is
+        // built once for all of them, so only the runtime can say.
+        s.push_str(if cfg!(moto_board) {
+            " board=pure"
+        } else if cfg!(fogona_board) {
+            " board=fogona"
+        } else {
+            " board=qemu"
+        });
         if cfg!(band_over_app) {
             s.push_str(" band=over");
         }

@@ -227,6 +227,8 @@ struct Agent {
     /// (9 Dec) The first run's card over Home (Home asked for it: `ui.agent sheet`), while it is up.
     sheet: Option<faceplate::Sheet>,
     emulator: bool,
+    /// The board the runtime says it runs on (`board_name`).
+    board: String,
     local_pending: bool,
     /// The Mac offers Violet Shield (its hello).
     shield_requested: bool,
@@ -360,6 +362,7 @@ pub(crate) fn test_agent() -> Agent {
         typed_retry_at: None,
         sheet: None,
         emulator: false,
+        board: board_name(None, false),
         local_pending: false,
         shield_requested: false,
         shield_polled: None,
@@ -837,8 +840,8 @@ impl Agent {
             "name": device,
             "version": 1,
             "listening": listening,
-            "arch": if cfg!(target_pointer_width = "64") { "aarch64" } else { "aarch32" },
-            "board": board_name(self.emulator),
+            "arch": "aarch64",
+            "board": self.board,
             "staged_offers": true,
             "build_snapshot": 1,
             "custom_os_ota": slot_sectors >= 2,
@@ -1788,7 +1791,7 @@ impl Agent {
         }
         self.send_json(json!({
             "t": "revert_custom_os",
-            "board": board_name(self.emulator)
+            "board": self.board
         }));
     }
 
@@ -2536,6 +2539,10 @@ fn main() {
         typed_retry_at: None,
         sheet: None,
         emulator: status.get("emulator").is_some_and(|v| v == "1"),
+        board: board_name(
+            status.get("board").map(|b| b.as_str()),
+            status.get("emulator").is_some_and(|v| v == "1"),
+        ),
         local_pending: false,
         shield_requested: false,
         shield_polled: None,
@@ -3617,6 +3624,20 @@ pub(crate) mod tests {
         assert_eq!(super::handshake_device_name(true), "VioletOS emulator");
     }
     #[test]
+    fn hello_names_the_board_the_runtime_says() {
+        let named = |raw: &str| {
+            let status = violet::fields(raw);
+            super::board_name(status.get("board").map(|b| b.as_str()), status.get("emulator").is_some_and(|v| v == "1"))
+        };
+        assert_eq!(named("battery=80 emulator=0 board=pure band=over"), "pure");
+        assert_eq!(named("battery=80 emulator=0 board=fogona"), "fogona");
+        assert_eq!(named("battery=-1 emulator=1 board=qemu"), "qemu");
+        // A runtime that does not say, or says a word this app does not know.
+        assert_eq!(named("battery=80 emulator=0"), "fogona");
+        assert_eq!(named("battery=-1 emulator=1"), "qemu");
+        assert_eq!(named("battery=80 emulator=0 board="), "fogona");
+    }
+    #[test]
     fn mac_typed_audio_silent_by_default_and_respects_opt_in() {
         use serde_json::json;
         let (speech_tx, speech_rx) = mpsc::channel();
@@ -4029,20 +4050,16 @@ fn parse_overlay_status(raw: &str) -> (bool, String) {
     (enrolled, base)
 }
 
-/// Target hardware board advertised in PhoneLink `hello` (`fogona`, `pure`, or `qemu`).
-fn board_name(emulator: bool) -> &'static str {
-    if let Some(b) = option_env!("VIOLET_BOARD") {
-        if !b.trim().is_empty() {
-            return b;
-        }
+/// Target hardware board advertised in PhoneLink `hello` (`fogona`, `pure`, or `qemu`): what the
+/// runtime's `status` said. The Mac sends a whole system only to the board it built it for. A
+/// runtime older than the word is the emulator's or a Moto G Play's.
+fn board_name(said: Option<&str>, emulator: bool) -> String {
+    match said {
+        Some(board @ ("fogona" | "pure" | "qemu")) => board,
+        _ if emulator => "qemu",
+        _ => "fogona",
     }
-    if emulator {
-        "qemu"
-    } else if cfg!(target_pointer_width = "64") {
-        "fogona"
-    } else {
-        "pure"
-    }
+    .into()
 }
 
 /// A shared setting's value is one word of at most 64 bytes (runtime/open/device.rs `sys_set`):
