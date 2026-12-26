@@ -129,6 +129,7 @@ def leave_to_home(press=lambda: tap(100, 113), timeout=10):
     press()
     until("back on Home", lambda: home_shown() > n, timeout)
 HOME_SCROLL_LIMIT = int(_os.environ.get("HOME_SCROLL_LIMIT", "0"))
+_AT_REST = "home: tiles rest at "
 _home_scroll = 0
 def _drag(y0, y1, settle=0.15):
     import time as _t
@@ -137,7 +138,7 @@ def _drag(y0, y1, settle=0.15):
     for k in range(7):
         _os.write(1, pkt(y0 + (y1 - y0) * k // 6))
         _t.sleep(.03)
-    # A cold 32-bit app warmup can stall input for several hundred ms.
+    # A cold app's warmup can stall input for several hundred ms.
     # Keep the finger still across multiple polls before releasing.
     for _ in range(4):
         _t.sleep(.085)
@@ -198,13 +199,20 @@ def open_icon(name):
     wanted = min(HOME_SCROLL_LIMIT, max(0, y - 800))
     # Home's Scroller::moved absorbs gesture::SLOP (10 logical = 20 output px) before scrolling.
     SLOP_PX = 20
-    while abs(wanted - _home_scroll) >= 20:
+    for _ in range(12):
         step = max(-480, min(480, wanted - _home_scroll))
+        # (the icon is on the screen, below the band and above the foot, long before it is at 800)
+        if abs(step) < 20:
+            break
+        rested = everything().count(_AT_REST)
         if step > 0:
             _drag(900, 900 - (step + SLOP_PX))
         else:
             _drag(400, 400 + (-step + SLOP_PX))
-        _home_scroll += step
+        # A guest that saw the samples late takes the drag for a throw, and the tiles go on
+        # after the finger: Home says where they came to rest.
+        until("Home's tiles at rest", lambda: everything().count(_AT_REST) > rested, 10)
+        _home_scroll = int(everything().rsplit(_AT_REST, 1)[1].split()[0])
     _home_shown_seen = home_shown()
     _home_opened_app = True
     tap(x, y - _home_scroll)

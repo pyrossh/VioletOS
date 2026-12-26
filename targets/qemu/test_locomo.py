@@ -16,8 +16,6 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import home_grid
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 
@@ -31,7 +29,7 @@ screen = mmap.mmap(ram.fileno(), 720 * 1600 * 4, access=mmap.ACCESS_READ, offset
 card = mmap.mmap(ram.fileno(), 4096, access=mmap.ACCESS_READ, offset=0x09204000)
 support = Path.home() / ("Library/Application Support/Violet Agent " + os.environ["VIOLET_AGENT_PROFILE"])
 
-def everything():
+def text():
     n = struct.unpack_from("<I", log, 4)[0]
     data = log[8:4096]
     if n < len(data):
@@ -39,11 +37,23 @@ def everything():
     end = n % len(data)
     return (data[end:] + data[:end]).decode(errors="replace")
 
+seen = ""
+def everything():
+    # The log is a 4 KiB ring; keep what scrolled past.
+    global seen
+    t = text()
+    for k in range(min(len(seen), len(t)), 0, -1):
+        if seen.endswith(t[:k]):
+            seen += t[k:]
+            return seen
+    seen += t
+    return seen
+
 def mac_log():
     return "".join(p.read_text(errors="replace") for p in support.glob("phones/*/agent.log"))
 
 def fail(reason):
-    guest = re.sub(r"(agent: pairing code )\S+", r"\1[redacted]", everything())
+    guest = re.sub(r"(agent: pairing code )\S+", r"\1[redacted]", everything())[-6000:]
     raise RuntimeError(f"{reason}\nGuest log:\n{guest}\nMac log:\n{mac_log()[-3000:]}")
 
 def until(reason, check, seconds=25):
@@ -113,8 +123,7 @@ def main():
     binary = ROOT / "build/mac-agent/Build/Products/Debug/Violet Agent.app/Contents/MacOS/Violet Agent"
     if not binary.is_file() or not args.locomo.is_dir():
         parser.error("Build the Debug Mac companion and pass the Locomo app path.")
-    original = run.IMAGE
-    cpio = (original / "initfs.cpio").read_bytes()
+    cpio = (run.IMAGE / "initfs.cpio").read_bytes()
     if b"http://violet-relay.test" not in cpio:
         parser.error("Build the QEMU image using VIOLET_AGENT_RELAY=http://violet-relay.test.")
     with TemporaryDirectory(prefix="violet-locomo-") as directory:
@@ -122,11 +131,7 @@ def main():
         viewer = work / "viewer"
         viewer.write_text(home_grid.viewer(VIEWER, cpio))
         viewer.chmod(0o700)
-        image = work / "image"
-        image.mkdir()
-        for name in ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"):
-            (image / name).symlink_to(original / name)
-        run.IMAGE = image
+        run.scratch_image(work)
         relay = subprocess.Popen(
             [sys.executable, str(ROOT / "tools/chariot-relay/relay.py"), "--host", "127.0.0.1", "--port", "0"],
             stdout=subprocess.PIPE, text=True,

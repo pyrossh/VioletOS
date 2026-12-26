@@ -1,4 +1,4 @@
-/* Memory-protection probe for `make test-system32` (targets/qemu/test_system.py).
+/* Memory-protection probe for `make test-system` (targets/qemu/test_system.py).
  *
  * Every launch first makes the calls that must be refused without harm
  * (writable+executable memory, data turned into code, system calls writing
@@ -17,6 +17,11 @@
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <unistd.h>
+
+/* The `ret` instruction, and the places the trampoline page can have (runtime/open/vma.rs STUBS_BASE, STUBS_PAGES). */
+#define RET 0xd65f03c0u
+#define STUBS 0x7ff800000000ul
+#define STUBS_SIZE (4096ul << 16)
 
 static int failures;
 static const int constant = 5;
@@ -42,7 +47,7 @@ int main(void) {
     if (f) { fprintf(f, "%d\n", n + 1); fclose(f); }
 
     const int anon = MAP_PRIVATE | MAP_ANONYMOUS;
-    unsigned char *code = (unsigned char *)((unsigned long)target & ~1ul);
+    unsigned char *code = (unsigned char *)target;
     void *code_page = (void *)((unsigned long)code & ~4095ul);
     memcpy(before_map, code, 16);
 
@@ -51,7 +56,7 @@ int main(void) {
     expect(refused(mmap(0, 65536, PROT_READ | PROT_EXEC, anon, -1, 0), EACCES), "mmap RX refused");
     unsigned *data = mmap(0, 65536, PROT_READ | PROT_WRITE, anon, -1, 0);
     expect(data != MAP_FAILED, "mmap RW");
-    data[0] = 0xe12fff1e; /* bx lr */
+    data[0] = RET;
     expect(mprotect(data, 65536, PROT_READ | PROT_EXEC) == -1 && errno == EACCES, "mprotect RW->RX refused");
     expect(mprotect(data, 65536, PROT_READ) == 0, "mprotect RW->R");
     expect(mprotect(data, 65536, PROT_READ | PROT_EXEC) == -1 && errno == EACCES, "mprotect R->RX refused");
@@ -65,7 +70,7 @@ int main(void) {
      * refused, not filled in and left executable. */
     int shell = open("/tmp/wxprobe.code", O_RDWR | O_CREAT | O_TRUNC, 0600);
     static unsigned ret[1024];
-    for (int i = 0; i < 1024; i++) ret[i] = 0xe12fff1e; /* bx lr */
+    for (int i = 0; i < 1024; i++) ret[i] = RET;
     expect(shell >= 0 && write(shell, ret, sizeof ret) == sizeof ret, "write a file of instructions");
     char *page64 = (char *)((unsigned long)code & ~65535ul);
     char *beside = (char *)code_page == page64 + 61440 ? (char *)code_page - 4096 : (char *)code_page + 4096;
@@ -82,7 +87,7 @@ int main(void) {
     /* The trampoline page (new threads start there) is the runtime's. Find it:
      * the one candidate where a no-replace mapping says something is there. */
     char *stubs = 0;
-    for (unsigned long a = 0xbf100000ul; a < 0xc0000000ul; a += 65536) {
+    for (unsigned long a = STUBS; a < STUBS + STUBS_SIZE; a += 65536) {
         void *p = mmap((void *)a, 4096, PROT_NONE, anon | MAP_FIXED_NOREPLACE, -1, 0);
         if (p == MAP_FAILED && errno == EEXIST) stubs = (char *)a;
         else if (p != MAP_FAILED) munmap(p, 4096);
@@ -90,7 +95,7 @@ int main(void) {
     expect(stubs != 0, "found the trampoline page");
     if (stubs) {
         expect(munmap(stubs, 65536) == -1 && errno == EINVAL, "munmap of the trampoline page refused");
-        expect(munmap((void *)0xbf100000ul, 0xe00000) == -1 && errno == EINVAL, "munmap of every candidate refused");
+        expect(munmap((void *)STUBS, STUBS_SIZE) == -1 && errno == EINVAL, "munmap of every candidate refused");
         expect(refused(mmap(stubs, 65536, PROT_READ, MAP_PRIVATE | MAP_FIXED, shell, 0), EACCES), "file mapped over the trampoline page refused");
         expect(refused(mmap(stubs + 4096, 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED, shell, 0), EACCES), "file mapped inside the trampoline page refused");
         expect(refused(mmap(stubs, 65536, PROT_READ | PROT_WRITE, anon | MAP_FIXED, -1, 0), EACCES), "trampoline page replaced refused");
@@ -148,9 +153,9 @@ int main(void) {
     line[len++] = '\n';
     write(1, line, len);
 
-    volatile unsigned stack_code[2] = {0xe12fff1e, 0};
+    volatile unsigned stack_code[2] = {RET, 0};
     unsigned *heap_code = malloc(64);
-    heap_code[0] = 0xe12fff1e;
+    heap_code[0] = RET;
     switch (n) {
     case 0:
         printf("wx 0: probe write-code\n");

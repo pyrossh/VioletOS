@@ -21,7 +21,7 @@ Before rebooting, the test also replaces Tally while its old process is running
 and verifies that reopening starts the new version on the same boot.
 
 Needs the image built with the test relay:
-    VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 make qemu32-image
+    VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 make qemu-image
 and the Mac app (xcodebuild, see companion/mac/README.md).
 """
 from pathlib import Path
@@ -38,12 +38,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "targets/qemu"))
 import home_grid
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 APP = ROOT / "build/mac-agent/Build/Products/Debug/Violet Agent.app/Contents/MacOS/Violet Agent"
-EXAMPLE = ROOT / "build/agent-workspace/target/armv7-unknown-linux-musleabihf/agent/example"
+EXAMPLE = ROOT / "build/agent-workspace/target/aarch64-unknown-linux-musl/agent/example"
 TALLY = EXAMPLE.with_name("tally")
 TALLY_UPDATED = EXAMPLE.with_name("tally-new")
 PROFILE = os.environ.get("VIOLET_TEST_AGENT_PROFILE", "test")
@@ -229,10 +227,9 @@ def main():
         (updated / name).write_text(text.replace(old, new, 1))
     for name in ("tally", "tally-new"):
         subprocess.run([str(work / "build"), name], check=True, stdout=subprocess.DEVNULL)
-    original = ROOT / "build/sel4/qemu"
-    cpio = (original / "initfs.cpio").read_bytes()
+    cpio = (run.IMAGE / "initfs.cpio").read_bytes()
     if b"violet-relay.test" not in cpio or b"violet-relay.test:3478" not in cpio:
-        raise SystemExit("Build the image with the test relay: VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 make qemu32-image")
+        raise SystemExit("Build the image with the test relay: VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 make qemu-image")
     if not free(8787):
         raise SystemExit("Port 8787 is busy")
     relay = subprocess.Popen([sys.executable, str(ROOT / "tools/chariot-relay/relay.py"), "--host", "127.0.0.1", "--port", "8787", "--stun", "3478"],
@@ -250,11 +247,7 @@ def main():
             for name in ("example", "tally"):
                 icons[name] = home_grid.icon(names.index(name), names)
             os.environ["HOME_ICONS"] = json.dumps(icons)
-            image = Path(tmp) / "image"
-            image.mkdir()
-            for name in ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"):
-                (image / name).symlink_to(original / name)
-            run.IMAGE = image
+            run.scratch_image(tmp)
             os.environ.update(VIOLET_NET_HOSTS=json.dumps({"violet-relay.test": "127.0.0.1:8787", "violet-relay.test:3478": "127.0.0.1:3478"}),
                               AGENT_APP=str(APP), AGENT_EXAMPLE=str(EXAMPLE), AGENT_SUPPORT=str(SUPPORT), AGENT_PROFILE=PROFILE,
                               AGENT_TALLY=str(TALLY), AGENT_TALLY_UPDATED=str(TALLY_UPDATED))

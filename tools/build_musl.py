@@ -9,7 +9,6 @@ for the rest of the build.
 from pathlib import Path
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 

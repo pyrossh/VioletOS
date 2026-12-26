@@ -1,7 +1,8 @@
-/* Processes under the Open Runtime (make test-system32): fork (a copy of memory),
+/* Processes under the Open Runtime (make test-system): fork (a copy of memory),
  * fork then execve, posix_spawn (clone with CLONE_VM|CLONE_VFORK) with a pipe,
- * an environment and a close-on-exec descriptor, a missing program, vfork,
- * a child killed by a signal, SIGCHLD, ECHILD, and the kill rule. */
+ * an environment and a close-on-exec descriptor, a missing program, execveat
+ * and waitid, vfork, a child killed by a signal, SIGCHLD, ECHILD, and the kill
+ * rule. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -10,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -60,6 +63,20 @@ int main(void) {
 
     r = posix_spawn(&pid, "/apps/no-such-program", 0, 0, argv, env);
     printf("cproc: missing program %s\n", r == ENOENT ? "ENOENT" : strerror(r));
+
+    pid = fork();
+    if (pid == 0) {
+        char *a[] = {"abichild", "exec", 0};
+        syscall(SYS_execveat, open("/apps", O_RDONLY | O_DIRECTORY), a[0], a, env, 0);
+        _exit(98);
+    }
+    /* The kernel's struct rusage is 144 bytes: all of it written, nothing after it. */
+    siginfo_t si;
+    unsigned char usage[sizeof(struct rusage) + 8];
+    memset(usage, 0xff, sizeof usage);
+    r = syscall(SYS_waitid, P_PID, pid, &si, WEXITED, usage);
+    printf("cproc: execveat and waitid %d %d code %d status %d usage %d\n", r, si.si_pid == pid, si.si_code, si.si_status,
+           usage[0] != 0xff && usage[143] != 0xff && usage[144] == 0xff);
 
     pid = vfork();
     if (pid == 0) _exit(5);

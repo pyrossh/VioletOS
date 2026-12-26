@@ -8,9 +8,6 @@ watchdog was kept fed and Touch met no controller faults (what
 test_guest.py --spi normal --watchdog-enabled checks; make test-ci runs only
 this test, so CI boots once fewer). Second boot on the same disk: Settings
 starts with New York still chosen.
-
-`--arch aarch64` runs the same two boots on the AArch64 build of the system
-(targets/qemu64/stack.py, `make qemu-image`).
 """
 
 from pathlib import Path
@@ -159,28 +156,10 @@ print("touch: 0 faults; watchdog register fixture verified (enabled)", file=sys.
 '''
 
 
-# AArch64 unless --arch aarch32 (the 32-bit image, make qemu32-image).
-ARCH = sys.argv[2] if sys.argv[1:2] == ["--arch"] else "aarch64"
-# What boots each architecture's image (tools/run.py boot_devices).
-FILES = {"aarch32": ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"),
-         "aarch64": ("qemu64.bin", "qemu64.json", "initfs.cpio")}
-
 with TemporaryDirectory() as tmp:
     viewer = Path(tmp) / "input.py"
-    original = run.IMAGES[ARCH]
-    if not (original / "initfs.cpio").exists():
-        raise SystemExit("Build the QEMU image first (make " + ("qemu-image)." if ARCH == "aarch64" else "qemu32-image)."))
-    image = Path(tmp) / "image"
-    image.mkdir()
-    for name in FILES[ARCH]:
-        (image / name).symlink_to(original / name)
-    # A fresh disk in this image directory for the two boots.
-    os.environ["VIOLET_ARCH"] = ARCH
-    if ARCH == "aarch32":
-        run.IMAGE = image
-    else:
-        run.IMAGES[ARCH] = image
-    cpio = (original / "initfs.cpio").read_bytes()
+    image = run.scratch_image(tmp)  # with a fresh disk for the two boots
+    cpio = (image / "initfs.cpio").read_bytes()
     apps = home_grid.fresh_phone_apps(cpio)
     if "fingerid" in apps or "fingerid" in home_grid.manifests(cpio):
         raise SystemExit("fingerid must not ship as a standalone app (integrated into Settings)")
@@ -192,4 +171,4 @@ with TemporaryDirectory() as tmp:
         status = run.main(str(viewer), watchdog=True)
         if status != 0:
             raise SystemExit(f"open apps test failed in the {stage} boot (viewer status {status})")
-    print(("AArch64: " if ARCH == "aarch64" else "") + "Open apps verified: Home, Settings (a setting kept across a restart, Wi-Fi, Agent Apps)" + (", Music" if "music" in apps else ""))
+    print("Open apps verified: Home, Settings (a setting kept across a restart, Wi-Fi, Agent Apps)" + (", Music" if "music" in apps else ""))

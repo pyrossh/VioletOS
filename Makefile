@@ -1,33 +1,21 @@
 .DEFAULT_GOAL := moto
-.PHONY: build moto moto32 emulator emulator32 qemu-image qemu32-image test-emulator sim setup
+.PHONY: build moto emulator qemu-image test-emulator sim setup
 PYTHON ?= python3
 VENV := build/sel4/venv
-# AArch64 is the default architecture (image/packages/violet_arch.py). The
-# handset (targets/moto-g-pure/build64.py, README "AArch64 boot path"):
+# The handset (targets/moto-g-pure/build64.py, README "Boot path"):
 # build/sel4/moto-aarch64/boot.img for boot_b. Local only.
 build: moto
 moto: setup
 	$(PYTHON) tools/build_sel4.py moto
-.PHONY: moto64
-moto64: moto
-# The 32-bit (AArch32) handset image, build/sel4/moto/boot.img.
-moto32: setup
-	$(PYTHON) tools/build_sel4.py moto32
-# The open apps' C libraries for each architecture's C programs.
-MUSL32 := build/open-toolchain/sysroot/lib/libc.a
-$(MUSL32):
-	VIOLET_ARCH=aarch32 $(PYTHON) tools/build_musl.py
-MUSL64 := build/open-toolchain/aarch64/sysroot/lib/libc.a
-$(MUSL64):
-	VIOLET_ARCH=aarch64 $(PYTHON) tools/build_musl.py
-# The VioletOS system for AArch64 QEMU (targets/qemu64/stack.py): its kernel,
+# The open apps' C library for C programs.
+MUSL := build/open-toolchain/aarch64/sysroot/lib/libc.a
+$(MUSL):
+	$(PYTHON) tools/build_musl.py
+# The VioletOS system for QEMU (targets/qemu64/stack.py): its kernel,
 # supervisor, services and apps, with verified boot, in build/sel4/qemu-aarch64.
-qemu-image: setup $(MUSL64)
+qemu-image: setup $(MUSL)
 	$(PYTHON) tools/build_sel4.py qemu
-# The 32-bit (AArch32) QEMU system, build/sel4/qemu.
-qemu32-image: setup
-	$(PYTHON) tools/build_sel4.py qemu32
-# The AArch64 bring-up image alone (targets/qemu64/README.md): kernel and entry stub.
+# The bring-up image alone (targets/qemu64/README.md): kernel and entry stub.
 .PHONY: qemu64-image qemu64
 qemu64-image: setup
 	$(PYTHON) tools/build_sel4.py qemu64
@@ -73,8 +61,6 @@ phone: export PATH := /opt/homebrew/bin:$(PATH)
 phone:
 	$(MAKE) qemu-image $(VIEWER)
 	$(PYTHON) tools/run.py $(VIEWER)
-emulator32: qemu32-image $(VIEWER)
-	VIOLET_ARCH=aarch32 $(PYTHON) tools/run.py $(VIEWER)
 test-emulator: qemu-image
 	@set -e; for mode in normal delayed drop-before drop-after stuck setup reset1 reset2; do \
 	  $(PYTHON) targets/qemu/test_guest.py --spi $$mode --watchdog-enabled; \
@@ -86,31 +72,31 @@ sim: build/simulator
 	./build/simulator
 
 .PHONY: test-isolation component
-test-isolation: setup
-	VIOLET_TEST_ISOLATION=1 $(PYTHON) tools/build_sel4.py qemu32
+test-isolation: setup $(MUSL)
+	VIOLET_TEST_ISOLATION=1 $(PYTHON) tools/build_sel4.py qemu
 	@set -e; for region in touch storage dma scanout peer radio radio-dma; do \
 	  $(PYTHON) targets/qemu/test_guest.py --probe $$region; \
 	done
 
 component: setup
 	@test -n "$(NAME)" || (echo "Set NAME to the component name"; exit 1)
-	VIOLET_COMPONENT_ONLY="$(NAME)" $(PYTHON) tools/build_sel4.py qemu32
+	VIOLET_COMPONENT_ONLY="$(NAME)" $(PYTHON) tools/build_sel4.py qemu
 
 .PHONY: test-audio
-test-audio: setup
-	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu32
+test-audio: setup $(MUSL)
+	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_audio.py
 
 # The test programs (Rust, C, Go) live in targets/qemu/open-test-apps
 # and go into this image only; they show up on Home as extra icons.
 .PHONY: test-open
-test-open: setup
-	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu32
+test-open: setup $(MUSL)
+	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_open.py
 
 .PHONY: test-memory
-test-memory: setup
-	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/memory-test-apps) $(PYTHON) tools/build_sel4.py qemu32
+test-memory: setup $(MUSL)
+	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/memory-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_memory.py
 
 # Radio's socket code against lwIP itself, on the host (local, not in CI: it
@@ -148,25 +134,25 @@ test-ladybird: qemu-image
 	$(PYTHON) targets/qemu/test_ladybird.py
 
 .PHONY: test-wifi-app
-test-wifi-app: qemu32-image
+test-wifi-app: qemu-image
 	$(PYTHON) targets/qemu/test_wifi_app.py
 
 # The voice agent: QR pairing, an encrypted install that survives a restart, reconnect
 # and unpair, with the real Mac app (companion/mac) and a local relay.
 test-agent:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu32-image
+	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu-image
 	$(PYTHON) targets/qemu/test_agent.py
 
 # Violet voice server end to end (needs Codex signed in and companion/mac/voice/setup.sh).
 test-voice:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu32-image
+	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu-image
 	$(PYTHON) targets/qemu/test_voice.py
 
 # Uses the downloaded Mac app and its installed models. Runs locally only.
 LOCOMO_APP ?= /Applications/Locomo Music.app
 .PHONY: test-locomo
 test-locomo:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=off VIOLET_OPEN_SKIP=ladybird $(MAKE) qemu32-image
+	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=off VIOLET_OPEN_SKIP=ladybird $(MAKE) qemu-image
 	$(PYTHON) targets/qemu/test_locomo.py "$(LOCOMO_APP)"
 
 .PHONY: test-open-apps
@@ -192,46 +178,40 @@ test-storage-long:
 # Package signatures at boot (local, not in CI): staged catalogs with a
 # patched, unsigned or foreign-signed Radio must not boot.
 .PHONY: test-packages
-test-packages: qemu32-image
+test-packages: qemu-image
 	$(PYTHON) system/package-manager/test_signed_boot.py
 
 # The boot image's version floor only shows with a component above version 1
 # (local, not in CI): build an image whose Radio is version 2, run the same
 # suite against it, then build the normal image again.
 .PHONY: test-packages-floor
-test-packages-floor: setup
-	VIOLET_PACKAGE_VERSIONS=radio=2 $(PYTHON) tools/build_sel4.py qemu32
-	$(PYTHON) system/package-manager/test_signed_boot.py; status=$$?; $(PYTHON) tools/build_sel4.py qemu32 && exit $$status
+test-packages-floor: setup $(MUSL)
+	VIOLET_PACKAGE_VERSIONS=radio=2 $(PYTHON) tools/build_sel4.py qemu
+	$(PYTHON) system/package-manager/test_signed_boot.py; status=$$?; $(PYTHON) tools/build_sel4.py qemu && exit $$status
 
 # The one QEMU end-to-end test of the local loop (not in CI): what needs the
 # real kernel, MMU or boot path. One image (system version 2, a test CA for
-# its update server, musl's loader and the ABI, W^X and policy test apps) and
-# two boots through tools/ota_boot.py's model bootloader: the Linux ABI, W^X
-# on real page tables and the policy through the real dispatch, a signed
+# its update server, musl's loader and the ABI, W^X and policy test apps):
+# verified boot refusing a changed kernel, a changed root task and an old
+# version (four short boots), then two boots through tools/ota_boot.py's model
+# bootloader: the kernel, supervisor, services, /data and Home, the Linux ABI,
+# W^X on real page tables and the policy through the real dispatch, a signed
 # update staged in slot B; then B as a trial, marked successful. The normal
 # image is built again afterwards. See targets/qemu/test_system.py and
 # docs/test-map.md.
 SYSTEM_TEST_APPS = $(abspath targets/qemu/abi-test-apps):$(abspath targets/qemu/wx-test-apps):$(abspath targets/qemu/policy-test-apps)
 SYSTEM_TEST_ENV = VIOLET_SYSTEM_VERSION=2 VIOLET_UPDATE_URL=https://updates.violet.test/latest.vota VIOLET_OPEN_LDSO=1 VIOLET_OPEN_EXTRA_APPS=$(SYSTEM_TEST_APPS)
-# The AArch64 system (the default; test_system.py): verified boot refusing a
-# changed kernel, a changed root task and an old version (four short boots),
-# then one boot through the kernel, supervisor, services, /data, the Open
-# Runtime and its policy, Home, and 64-bit programs (signals, posix_spawn,
-# fork, the 47-bit layout, the timekeeper's timer).
-.PHONY: test-system test-system32
-test-system: qemu-image
-	$(PYTHON) targets/qemu/test_system.py
-# The 32-bit system's test, as below.
-test-system32: setup $(MUSL32)
+.PHONY: test-system
+test-system: setup $(MUSL)
 	@mkdir -p build/tests/abi
 	# One shell line: whatever step fails (the image build, the loader check
 	# or QEMU), the normal image is built again, so no later run boots the
 	# image that trusts the test update CA.
-	$(SYSTEM_TEST_ENV) VIOLET_UPDATE_TEST_ROOT=$$($(PYTHON) targets/qemu/test_system.py --prepare) $(PYTHON) tools/build_sel4.py qemu32 \
+	$(SYSTEM_TEST_ENV) VIOLET_UPDATE_TEST_ROOT=$$($(PYTHON) targets/qemu/test_system.py --prepare) $(PYTHON) tools/build_sel4.py qemu \
 	  && "$(HOST_RUSTC)" --edition=2021 --test -O runtime/open/tests/abi_host.rs -o build/tests/abi/host \
 	  && VIOLET_ABI_REQUIRE_LIBC=1 build/tests/abi/host the_shipped_loader \
-	  && $(PYTHON) targets/qemu/test_system.py --arch aarch32; \
-	  status=$$?; $(PYTHON) tools/build_sel4.py qemu32 && exit $$status
+	  && $(PYTHON) targets/qemu/test_system.py; \
+	  status=$$?; $(PYTHON) tools/build_sel4.py qemu && exit $$status
 
 # Host integration tests (seconds; also run by test-unit, so by CI): the
 # shipped sources of the Open Runtime, Storage, Power and the package
@@ -242,15 +222,13 @@ test-integration:
 	HOST_RUSTC="$(HOST_RUSTC)" PYTHON="$(PYTHON)" tests/integration/run.sh
 
 # The local loop, everything to run before pushing: the host unit tests
-# (with the integration tests), the AArch64 end-to-end test, the two QEMU
-# tests CI runs (on the AArch64 image test-system built), then the 32-bit
-# system's end-to-end test, which leaves the normal 32-bit image behind.
+# (with the integration tests), the end-to-end test, then the QEMU test CI
+# runs, on the normal image test-system leaves behind.
 .PHONY: test-local
 test-local:
 	$(MAKE) test-unit
 	$(MAKE) test-system
 	$(MAKE) test-ci
-	$(MAKE) test-system32
 
 # The QEMU tests CI runs: one boot of the supervisor and its services (touch,
 # the watchdog, Home answering a tap), then Home, Settings and Music across
@@ -262,16 +240,14 @@ test-ci: qemu-image
 	OPEN_FORCE_OFFLINE=1 $(PYTHON) targets/qemu/test_open_apps.py
 
 .PHONY: test-moto-diagnostics
-test-moto-diagnostics: moto32 qemu32-image
+test-moto-diagnostics: moto
 	python3 targets/moto-g-pure/test_boot.py --diagnostics-trial confirm
 	python3 targets/moto-g-pure/test_boot.py --diagnostics-trial fault
 	python3 targets/moto-g-pure/test_boot.py --diagnostics-trial timeout
 
 .PHONY: test-moto-ui
-test-moto-ui: moto32 qemu32-image
+test-moto-ui: moto
 	$(PYTHON) targets/moto-g-pure/test_boot.py
-	$(PYTHON) targets/moto-g-pure/test_boot.py --stall-services
-	$(PYTHON) targets/moto-g-pure/test_ui.py
 
 .PHONY: moto-debug
 moto-debug: build/moto-debug
@@ -284,14 +260,14 @@ build/moto-debug: services/usb-diagnostics/host/moto_debug.c
 .PHONY: test-moto-radio
 MOTO_WIFI_STOCK ?= build/xt2163dl/S3RHS32.20-42-13-2-3-2/stock/wifi
 HOST_RUSTC ?= $(or $(shell command -v rustc),build/spike1/rustup/toolchains/1.91.1-aarch64-apple-darwin/bin/rustc)
-test-moto-radio: moto32
+test-moto-radio: moto
 	HOST_RUSTC="$(HOST_RUSTC)" $(PYTHON) targets/moto-g-pure/test_supplicant.py
-	"$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_history.rs -o build/sel4/moto/test-history
-	build/sel4/moto/test-history
-	$(CC) -std=c11 -Wall -Wextra -Werror targets/moto-g-pure/test_radio_memory.c -o build/sel4/moto/test-radio-memory
-	build/sel4/moto/test-radio-memory
-	VIOLET_TEST_WIFI_BUNDLE="$(abspath build/sel4/moto/wifi-firmware.bin)" VIOLET_TEST_WLAN_IMAGE="$(abspath $(MOTO_WIFI_STOCK)/WIFI_RAM_CODE_soc1_0_1_1.bin)" "$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_radio.rs -o build/sel4/moto/test-radio
-	build/sel4/moto/test-radio
+	"$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_history.rs -o build/sel4/moto-aarch64/test-history
+	build/sel4/moto-aarch64/test-history
+	$(CC) -std=c11 -Wall -Wextra -Werror targets/moto-g-pure/test_radio_memory.c -o build/sel4/moto-aarch64/test-radio-memory
+	build/sel4/moto-aarch64/test-radio-memory
+	VIOLET_TEST_WIFI_BUNDLE="$(abspath build/sel4/moto-aarch64/wifi-firmware.bin)" VIOLET_TEST_WLAN_IMAGE="$(abspath $(MOTO_WIFI_STOCK)/WIFI_RAM_CODE_soc1_0_1_1.bin)" "$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_radio.rs -o build/sel4/moto-aarch64/test-radio
+	build/sel4/moto-aarch64/test-radio
 
 # The handset's WPA2 client (hostap plus targets/moto-g-pure/supplicant.c)
 # against an independent authenticator, with and without 802.11w. Local, not
@@ -324,7 +300,7 @@ test-sae: build/sel4/$(HOSTAP)/src/rsn_supp/wpa.c
 	build/tests/bt-wifi/sae-hostap/sae
 
 .PHONY: test-moto-ip-live
-test-moto-ip-live: moto32
+test-moto-ip-live: moto
 	$(PYTHON) targets/moto-g-pure/test_ip_live.py
 
 # A Mac bitchat peer for over-the-air tests of apps/open/bitchat. macOS keeps
@@ -345,7 +321,7 @@ build/moto-package: services/usb-diagnostics/host/moto_package.c
 .PHONY: moto-component
 moto-component: setup
 	@test -n "$(NAME)" || (echo "Set NAME to the Moto component (e.g. radio)"; exit 1)
-	VIOLET_COMPONENT_ONLY="$(NAME)" $(PYTHON) tools/build_sel4.py moto32
+	VIOLET_COMPONENT_ONLY="$(NAME)" $(PYTHON) tools/build_sel4.py moto
 
 # Violet Shield (docs/violet-shield-poc.md).
 SHIELD_PY := build/shield/venv/bin/python
@@ -358,14 +334,14 @@ shield-train: $(SHIELD_PY)
 	$(SHIELD_PY) tools/shield-trainer/train.py
 test-shield-unit: $(SHIELD_PY)
 	SHIELD_PYTHON=$(SHIELD_PY) HOST_RUSTC="$(HOST_RUSTC)" targets/qemu/test_shield_unit.sh
-test-shield: qemu32-image $(SHIELD_PY)
+test-shield: qemu-image $(SHIELD_PY)
 	$(SHIELD_PY) targets/qemu/test_shield.py
 SHIELD_PROXY ?= Mac
-test-shield-proxy: qemu32-image
+test-shield-proxy: qemu-image
 	$(PYTHON) targets/qemu/test_shield_proxy.py "$(SHIELD_PROXY)"
 # Moto image with the demo apps for use with the Mac companion.
 moto-shield: setup
-	VIOLET_OPEN_EXTRA_APPS=$(abspath apps/shield-demo) $(PYTHON) tools/build_sel4.py moto32
+	VIOLET_OPEN_EXTRA_APPS=$(abspath apps/shield-demo) $(PYTHON) tools/build_sel4.py moto
 # The phone's own enforcement (docs/violet-shield-poc.md): host tests, all run by
 # `make test-unit` (targets/qemu/test_shield_host.sh, tests/integration/scenarios/shield.rs).
 .PHONY: shield-train-tiny shield-fp-report

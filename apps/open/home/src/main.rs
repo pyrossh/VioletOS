@@ -2783,6 +2783,9 @@ fn main() {
                     let now = Instant::now();
                     if d.moved && d.search_pull.is_none() && !home.searching {
                         grid.up(violet::faceplate::scroll::stamp(e.t_us, now), now);
+                        if !grid.moving() {
+                            println!("home: tiles rest at {}", violet::faceplate::px(grid.shown()));
+                        }
                     } else {
                         grid.set(home.scroll);
                     }
@@ -3261,6 +3264,8 @@ fn main() {
             if !grid.moving() {
                 let (n, first, last, max) = coast;
                 println!("home: coast {} frames, a frame every {:.1} ms, max {:.1} ms", n, last.duration_since(first).as_secs_f64() * 1000.0 / (n.max(2) - 1) as f64, max.as_secs_f64() * 1000.0);
+                // where they stopped (targets/qemu/home_grid.py taps by it)
+                println!("home: tiles rest at {}", violet::faceplate::px(grid.shown()));
                 coast = (0, now, now, Duration::ZERO);
             }
         }

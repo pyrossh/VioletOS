@@ -1,6 +1,5 @@
 """Verify that a foreground allocation can reclaim a background app in QEMU."""
 
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -8,9 +7,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import home_grid
-import os
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 SCRIPT = r'''#!/usr/bin/env python3
@@ -18,7 +14,7 @@ import os, struct, sys, time
 
 ram = open(sys.argv[1], "rb")
 
-def everything():
+def text():
     ram.seek(0x09220000)
     log = ram.read(4096)
     count = struct.unpack_from("<I", log, 4)[0]
@@ -28,8 +24,20 @@ def everything():
     start = count % len(data)
     return (data[start:] + data[:start]).decode(errors="replace")
 
+seen = ""
+def everything():
+    # The log is a 4 KiB ring; keep what scrolled past.
+    global seen
+    t = text()
+    for k in range(min(len(seen), len(t)), 0, -1):
+        if seen.endswith(t[:k]):
+            seen += t[k:]
+            return seen
+    seen += t
+    return seen
+
 def fail(why):
-    sys.exit(f"{why}\n{everything()}")
+    sys.exit(f"{why}\n{everything()[-6000:]}")
 
 def until(what, check, timeout=45):
     deadline = time.monotonic() + timeout
@@ -62,14 +70,9 @@ print("Foreground allocation reclaimed the background cache", file=sys.stderr)
 '''
 
 with TemporaryDirectory(prefix="violet-memory-") as directory:
-    source = run.IMAGE
-    image = Path(directory)
-    for name in ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"):
-        (image / name).symlink_to(source / name)
-    viewer = image / "viewer"
+    image = run.scratch_image(directory)
+    viewer = Path(directory) / "viewer"
     cpio = (image / "initfs.cpio").read_bytes()
     viewer.write_text(home_grid.viewer(SCRIPT, cpio))
     viewer.chmod(0o755)
-    run.IMAGE = image
-    run.machine = partial(run.machine, image=image)
     raise SystemExit(run.main(str(viewer)))

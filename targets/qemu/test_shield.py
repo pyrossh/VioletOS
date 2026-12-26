@@ -32,8 +32,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "targets/qemu"))
 import home_grid  # noqa: E402
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run  # noqa: E402
 
 # The demo apps (apps/shield-demo) get icons on Home after the built-in ones.
@@ -293,9 +291,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--record", help="directory for the demo recording (frames and captions)")
     args = ap.parse_args()
-    original = ROOT / "build/sel4/qemu"
-    if not (original / "zImage").exists():
-        raise SystemExit("Build the 32-bit QEMU image first (make qemu32-image).")
     record = Path(args.record).resolve() if args.record else None
     if record:
         record.mkdir(parents=True, exist_ok=True)
@@ -306,15 +301,8 @@ def main():
                 "api.weather.test": f"127.0.0.1:{web.server_address[1]}", "sync.notes.test": f"127.0.0.1:{web.server_address[1]}"}
     with TemporaryDirectory(prefix="vs-", dir=os.environ.get("TMPDIR", "/tmp")) as tmp:
         tmp = Path(tmp)
-        image = tmp / "image"
-        image.mkdir()
-        for name in ("zImage", "handoff.dtb", "entry.bin"):
-            (image / name).symlink_to(original / name)
+        image = run.scratch_image(tmp, without=("initfs.cpio",))
         build_image(image / "initfs.cpio")
-        run.IMAGE = image
-        # machine() took build/sel4/qemu as its default when tools/run.py was imported.
-        import functools
-        run.machine = functools.partial(run.machine, image)
         port, status, helper = start_sim(host_map, tmp)
         viewer = tmp / "viewer.py"
         script = SCRIPT.replace("#!PYTHON", "#!" + str(ROOT / "build/shield/venv/bin/python"))

@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "targets/qemu"))
 import home_grid
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 APP = ROOT / "build/mac-agent/Build/Products/Debug/Violet Agent.app/Contents/MacOS/Violet Agent"
@@ -139,8 +137,7 @@ mac.terminate(); mac.wait()
 def main():
     if not APP.exists():
         raise SystemExit(f"Build the Mac app first: {APP}")
-    original = ROOT / "build/sel4/qemu"
-    cpio = (original / "initfs.cpio").read_bytes()
+    cpio = (run.IMAGE / "initfs.cpio").read_bytes()
     if b"violet-relay.test" not in cpio:
         raise SystemExit("Build the image as make test-agent does (make test-voice does)")
     subprocess.run([sys.executable, str(ROOT / "tools/agent_build.py"), "setup"], check=True, stdout=subprocess.DEVNULL)
@@ -155,11 +152,7 @@ def main():
             viewer = Path(tmp) / "input.py"
             viewer.write_text(home_grid.viewer(SCRIPT, cpio))
             viewer.chmod(0o755)
-            image = Path(tmp) / "image"
-            image.mkdir()
-            for name in ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"):
-                (image / name).symlink_to(original / name)
-            run.IMAGE = image
+            run.scratch_image(tmp)
             os.environ.update(VIOLET_NET_HOSTS=json.dumps({"violet-relay.test": f"127.0.0.1:{port}",
                                                           "violet-relay.test:3478": f"127.0.0.1:{stun}"}),
                               AGENT_APP=str(APP), AGENT_SUPPORT=str(SUPPORT), AGENT_PROFILE=PROFILE,

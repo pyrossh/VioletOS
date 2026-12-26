@@ -1,4 +1,4 @@
-"""Run the native Faceplate viewer on a fresh AArch64 emulator disk.
+"""Run the native Faceplate viewer on a fresh emulator disk.
 
 For FACEPLATE_SUITE=agent build qemu-image with VIOLET_AGENT_RELAY=http://violet-relay.test
 and build the Release Mac companion. The companion uses a temporary test profile.
@@ -19,7 +19,7 @@ import run
 def main():
     viewer = Path(__file__).with_name("faceplate_viewer.py").resolve()
     if "FACEPLATE_IMAGE" in os.environ:
-        run.IMAGES["aarch64"] = Path(os.environ["FACEPLATE_IMAGE"]).resolve()
+        run.IMAGE = Path(os.environ["FACEPLATE_IMAGE"]).resolve()
     with tempfile.TemporaryDirectory(prefix="faceplate-tests-") as temp:
         os.environ["VIOLET_EMULATOR_DISK"] = str(Path(temp) / "fresh.disk")
         if os.environ.get("FACEPLATE_SUITE") != "agent":

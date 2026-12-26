@@ -1,8 +1,8 @@
-/* Linux signals under the Open Runtime (make test-system32): handlers with siginfo
+/* Linux signals under the Open Runtime (make test-system): handlers with siginfo
  * on an alternate stack, masks and pending signals, SIGSEGV and SIGILL taken by
- * handlers, a thread interrupted while it runs in user code (its VFP registers
- * and, in Thumb code, its IT and GE state kept), SA_RESTART against EINTR (in
- * ARM and in Thumb code), alarm, interval and POSIX timers, sigtimedwait. */
+ * handlers, a thread interrupted while it runs in user code (its floating-point
+ * registers, condition flags and x16/x17 kept), SA_RESTART against EINTR,
+ * alarm, interval and POSIX timers, sigqueue, sigtimedwait. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t usr1, usr2, alrm, timer_hits, info_ok, on_alt;
-static volatile void *fault_addr;
+static volatile void *fault_addr, *timer_value;
 static volatile int fault_code;
 static sigjmp_buf jump;
 static char altstack[16384];
@@ -26,9 +26,11 @@ static void on_usr1(int sig, siginfo_t *si, void *uc) {
     if (sig == SIGUSR1 && si->si_signo == SIGUSR1 && si->si_pid == getpid()) info_ok = 1;
     char here;
     on_alt = &here >= altstack && &here < altstack + sizeof altstack;
+    /* Destroys what flags_step has live. */
+    __asm__ volatile("mov x16, xzr\n\tmov x17, xzr\n\tcmp xzr, xzr" ::: "x16", "x17", "cc");
 }
 static void on_usr2(int sig) {
-    /* Uses the VFP registers the interrupted code had live. */
+    /* Uses the floating-point registers the interrupted code had live. */
     volatile double x = sig;
     for (int i = 0; i < 64; i++) x = x * 1.5 + 0.25;
     usr2++;
@@ -36,67 +38,68 @@ static void on_usr2(int sig) {
 static void on_segv(int sig, siginfo_t *si, void *uc) { (void)sig; (void)uc; fault_addr = si->si_addr; fault_code = si->si_code; siglongjmp(jump, 1); }
 static void on_ill(int sig) { (void)sig; siglongjmp(jump, 2); }
 static void on_alrm(int sig) { (void)sig; alrm++; }
-static void on_timer(int sig, siginfo_t *si, void *uc) { (void)sig; (void)uc; if (si->si_code == SI_TIMER) timer_hits++; }
+static void on_timer(int sig, siginfo_t *si, void *uc) { (void)sig; (void)uc; if (si->si_code == SI_TIMER) timer_hits++, timer_value = si->si_value.sival_ptr; }
 
-/* Spins with no system call until a handler has run: only asynchronous delivery reaches it. */
-static void *spinner(void *arg) {
+/* Spins with no system call until `*until` is set (only asynchronous delivery
+ * reaches it) or for `*steps`: the same code, so the same bits, both times. */
+__attribute__((noinline)) static double spin(const volatile sig_atomic_t *until, unsigned long *steps) {
     double acc = 0.5;
-    while (!usr2) acc = acc * 1.0000001 + 1e-9;
-    *(double *)arg = acc;
-    return 0;
-}
-
-/* Thumb code with IT blocks and the GE flags (sadd8, then sel) live while signals arrive. */
-static volatile int stop;
-__attribute__((target("thumb"), noinline)) static unsigned thumb_step(unsigned a) {
-    unsigned b, g;
-    __asm__ volatile("cmp %1, #0x80\n\tite lo\n\taddlo %0, %1, #3\n\tsubhs %0, %1, #1" : "=&r"(b) : "r"(a & 0xff) : "cc");
-    __asm__ volatile("sadd8 %0, %1, %2\n\tsel %0, %1, %2" : "=&r"(g) : "r"(a), "r"(0x80808080u));
-    return b ^ g;
-}
-static unsigned reference_step(unsigned a) {
-    unsigned lo = a & 0xff, b = lo < 0x80 ? lo + 3 : lo - 1, g = 0;
-    for (int k = 0; k < 4; k++) {
-        int lane = (signed char)(a >> (8 * k)) + (signed char)0x80;
-        g |= (lane >= 0 ? (a >> (8 * k)) & 0xff : 0x80) << (8 * k);
+    unsigned long n = 0;
+    while (!*until && n < *steps) {
+        acc = acc * 1.0000001 + 1e-9;
+        n++;
     }
-    return b ^ g;
+    *steps = n;
+    return acc;
 }
-static unsigned thumb_iterations, thumb_sum;
-static void *thumb_worker(void *arg) {
-    (void)arg;
-    unsigned sum = 0, i = 0;
-    while (!stop) sum += thumb_step(i++ * 2654435761u);
-    thumb_iterations = i;
-    thumb_sum = sum;
+static unsigned long spun = -1ul;
+static void *spinner(void *arg) {
+    *(double *)arg = spin(&usr2, &spun);
     return 0;
 }
 
-/* read(2) through an svc in Thumb code, for the restart rule there. */
-__attribute__((target("thumb"), noinline)) static long thumb_read(int fd, void *buf, long n) {
-    register long r0 __asm__("r0") = fd;
-    register void *r1 __asm__("r1") = buf;
-    register long r2 __asm__("r2") = n;
-    __asm__ volatile("push {r7}\n\tmovs r7, #3\n\tsvc 0\n\tpop {r7}" : "+r"(r0) : "r"(r1), "r"(r2) : "memory");
-    return r0;
+/* The condition flags, x16 and x17 live across eight instructions while signals arrive. */
+static volatile int stop;
+#define MIX "eor x16, x16, x17, ror #7\n\teor x17, x17, x16, ror #13\n\t"
+__attribute__((noinline)) static unsigned long flags_step(unsigned long a) {
+    unsigned long r;
+    __asm__ volatile("mov x16, %1\n\tmvn x17, %1\n\tcmp %2, #0x80\n\t" MIX MIX MIX MIX "csel %0, x16, x17, lo"
+                     : "=r"(r) : "r"(a), "r"(a & 0xff) : "x16", "x17", "cc");
+    return r;
+}
+static unsigned long reference_step(unsigned long a) {
+    unsigned long p = a, q = ~a;
+    for (int k = 0; k < 4; k++) {
+        p ^= q >> 7 | q << 57;
+        q ^= p >> 13 | p << 51;
+    }
+    return (a & 0xff) < 0x80 ? p : q;
+}
+static unsigned long flags_iterations, flags_sum;
+static void *flags_worker(void *arg) {
+    (void)arg;
+    unsigned long sum = 0, i = 0;
+    while (!stop) sum += flags_step(i++ * 0x9e3779b97f4a7c15ul);
+    flags_iterations = i;
+    flags_sum = sum;
+    return 0;
 }
 
 static int pfd[2];
 static volatile long got;
-static volatile int got_errno, use_thumb;
+static volatile int got_errno;
 static void *reader(void *arg) {
     (void)arg;
     char c;
-    got = use_thumb ? thumb_read(pfd[0], &c, 1) : read(pfd[0], &c, 1);
-    if (!use_thumb) got_errno = errno; else if (got < 0) got_errno = -got, got = -1;
+    got = read(pfd[0], &c, 1);
+    got_errno = errno;
     return 0;
 }
-static void interrupted_read(int restart, int thumb) {
+static void interrupted_read(int restart) {
     struct sigaction sa = {0};
     sa.sa_handler = on_usr2;
     sa.sa_flags = restart ? SA_RESTART : 0;
     sigaction(SIGUSR2, &sa, 0);
-    use_thumb = thumb;
     got_errno = 0;
     pipe(pfd);
     pthread_t t;
@@ -144,22 +147,24 @@ int main(void) {
 
     signal(SIGILL, on_ill);
     int ill = sigsetjmp(jump, 1);
-    if (!ill) __asm__ volatile(".inst 0xe7f000f0");
+    if (!ill) __asm__ volatile("udf #0");
     printf("csig: SIGILL %d\n", ill == 2);
 
-    double result = 0;
+    double result = 0, undisturbed;
     pthread_t t;
     signal(SIGUSR2, on_usr2);
     pthread_create(&t, 0, spinner, &result);
     usleep(30000);
     pthread_kill(t, SIGUSR2);
     pthread_join(t, 0);
-    printf("csig: spinner interrupted %d vfp %s\n", usr2 > 0, result > 0.5 && result < 2.0 ? "kept" : "lost");
+    static const volatile sig_atomic_t never;
+    undisturbed = spin(&never, &spun);
+    printf("csig: spinner interrupted %d fp %s\n", usr2 > 0 && spun > 0, !memcmp(&result, &undisturbed, sizeof result) ? "kept" : "lost");
 
     sa.sa_sigaction = on_usr1;
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGUSR1, &sa, 0);
-    pthread_create(&t, 0, thumb_worker, 0);
+    pthread_create(&t, 0, flags_worker, 0);
     int sent = 0;
     for (; sent < 2000; sent++) {
         pthread_kill(t, SIGUSR1);
@@ -168,18 +173,14 @@ int main(void) {
     usleep(20000);
     stop = 1;
     pthread_join(t, 0);
-    unsigned expect = 0;
-    for (unsigned i = 0; i < thumb_iterations; i++) expect += reference_step(i * 2654435761u);
-    printf("csig: thumb IT/GE under %d signals %s\n", sent, expect == thumb_sum && thumb_iterations ? "kept" : "lost");
+    unsigned long expect = 0;
+    for (unsigned long i = 0; i < flags_iterations; i++) expect += reference_step(i * 0x9e3779b97f4a7c15ul);
+    printf("csig: flags and x16/x17 under %d signals %s\n", sent, expect == flags_sum && flags_iterations ? "kept" : "lost");
 
-    interrupted_read(1, 0);
+    interrupted_read(1);
     long restarted = got;
-    interrupted_read(0, 0);
+    interrupted_read(0);
     printf("csig: SA_RESTART read %ld, without %ld %s\n", restarted, got, got_errno == EINTR ? "EINTR" : "?");
-    interrupted_read(1, 1);
-    restarted = got;
-    interrupted_read(0, 1);
-    printf("csig: thumb svc SA_RESTART read %ld, without %ld %s\n", restarted, got, got_errno == EINTR ? "EINTR" : "?");
 
     signal(SIGALRM, on_alrm);
     alarm(1);
@@ -189,12 +190,15 @@ int main(void) {
     alrm = 0;
     setitimer(ITIMER_REAL, &it, 0);
     while (alrm < 5) pause();
+    struct itimerval was;
+    getitimer(ITIMER_REAL, &was);
     memset(&it, 0, sizeof it);
     setitimer(ITIMER_REAL, &it, 0);
-    printf("csig: interval timer %d\n", alrm >= 5);
+    printf("csig: interval timer %d reads back %d\n", alrm >= 5,
+           was.it_interval.tv_sec == 0 && was.it_interval.tv_usec == 20000 && was.it_value.tv_sec == 0 && was.it_value.tv_usec <= 20000);
 
     timer_t tm;
-    struct sigevent ev = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGRTMIN + 1};
+    struct sigevent ev = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGRTMIN + 1, .sigev_value.sival_ptr = &tm};
     sa.sa_sigaction = on_timer;
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGRTMIN + 1, &sa, 0);
@@ -203,11 +207,14 @@ int main(void) {
     timer_settime(tm, 0, &its, 0);
     while (timer_hits < 3) pause();
     timer_delete(tm);
-    printf("csig: posix timer %d\n", timer_hits >= 3);
+    printf("csig: posix timer %d value %s\n", timer_hits >= 3, timer_value == &tm ? "kept" : "lost");
 
     sigprocmask(SIG_BLOCK, &set, 0);
-    kill(getpid(), SIGUSR1);
     siginfo_t si;
+    sigqueue(getpid(), SIGUSR1, (union sigval){.sival_ptr = &si});
+    sigwaitinfo(&set, &si);
+    printf("csig: sigqueue code %d value %s\n", si.si_code, si.si_value.sival_ptr == &si && si.si_pid == getpid() ? "kept" : "lost");
+    kill(getpid(), SIGUSR1);
     int s = sigtimedwait(&set, &si, &(struct timespec){1, 0});
     int to = sigtimedwait(&set, &si, &(struct timespec){0, 10000000});
     printf("csig: sigtimedwait %d then %d %s\n", s, to, errno == EAGAIN ? "EAGAIN" : "?");

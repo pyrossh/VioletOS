@@ -10,7 +10,6 @@ Both upstreams are loopback-only. Each run uses a fresh guest disk and Mac profi
 """
 import argparse
 import base64
-import functools
 import json
 import mmap
 import os
@@ -30,8 +29,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(Path(__file__).resolve().parent)]
 import home_grid
 import net_relay
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 
@@ -165,10 +162,7 @@ def main():
             f'    let mut stream = TcpStream::connect(("127.0.0.1", {matched.server_address[1]})).unwrap();\n'
             '    stream.write_all(b"flow check").unwrap();\n    thread::sleep(Duration::from_secs(45));\n}\n'
         )
-        image = base / "image"
-        image.mkdir()
-        for name in ("entry.bin", "handoff.dtb", "zImage"):
-            (image / name).symlink_to(ROOT / "build/sel4/qemu" / name)
+        image = run.scratch_image(base, without=("initfs.cpio",))
         # Chariot prints the bound port on startup. Keep the test pairing local.
         relay = subprocess.Popen([sys.executable, str(ROOT / "tools/chariot-relay/relay.py"), "--host", "127.0.0.1",
                                   "--port", "0"], stdout=subprocess.PIPE, text=True)
@@ -178,8 +172,6 @@ def main():
             env = dict(os.environ, VIOLET_AGENT_RELAY=f"http://127.0.0.1:{port}", VIOLET_AGENT_STUN="off",
                        VIOLET_OPEN_EXTRA_APPS=str(app.parent), VIOLET_OPEN_SKIP="ladybird,bitchat,music")
             subprocess.run([sys.executable, str(ROOT / "tools/build_initfs.py"), str(image / "initfs.cpio")], env=env, check=True)
-            run.IMAGE = image
-            run.machine = functools.partial(run.machine, image)
             net_relay.LOCAL_COMPANION = base / "build/local-companion/connection.json"
             for key in ("VIOLET_NET_HOSTS", "VIOLET_NET_SOCKS", "VIOLET_NET_SOCKS_SCOPE"):
                 os.environ.pop(key, None)

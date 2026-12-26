@@ -1,4 +1,4 @@
-//! A plain Rust `std` program, built for armv7-unknown-linux-musleabihf with no
+//! A plain Rust `std` program, built for aarch64-unknown-linux-musl with no
 //! VioletOS code: threads, a mutex and condition variable, files, the clock,
 //! the environment and the heap all go through ordinary Linux system calls.
 use std::io::{Read, Write};

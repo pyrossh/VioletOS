@@ -20,11 +20,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "targets/qemu"))
 import home_grid
-# Keep the make test-wifi-app default. The handset port also exercises the 64-bit image.
-ARCH = sys.argv[2] if sys.argv[1:2] == ["--arch"] else "aarch32"
-FILES = {"aarch32": ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"),
-         "aarch64": ("qemu64.bin", "qemu64.json", "initfs.cpio")}
-os.environ["VIOLET_ARCH"] = ARCH
 import run
 
 SCRIPT = r'''#!/usr/bin/env python3
@@ -198,19 +193,9 @@ time.sleep(1.5)  # the runtime writes /data back on its next pass
 
 with TemporaryDirectory() as tmp:
     viewer = Path(tmp) / "input.py"
-    original = run.IMAGES[ARCH]
-    if not (original / "initfs.cpio").exists():
-        raise SystemExit(f"Build the {ARCH} QEMU image first.")
-    viewer.write_text(home_grid.viewer(SCRIPT, (original / "initfs.cpio").read_bytes()))
+    image = run.scratch_image(tmp)
+    viewer.write_text(home_grid.viewer(SCRIPT, (image / "initfs.cpio").read_bytes()))
     viewer.chmod(0o755)
-    image = Path(tmp) / "image"
-    image.mkdir()
-    for name in FILES[ARCH]:
-        (image / name).symlink_to(original / name)
-    if ARCH == "aarch32":
-        run.IMAGE = image
-    else:
-        run.IMAGES[ARCH] = image
     for stage in ("first", "second", "weak", "after"):
         os.environ.pop("VIOLET_NETWORKS", None)
         if stage == "after":

@@ -16,9 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "targets/qemu"))
 import home_grid
-import os
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 SCRIPT = r'''#!/usr/bin/env python3
@@ -157,17 +154,11 @@ print("audio checks passed", file=sys.stderr)
 '''
 
 with TemporaryDirectory() as tmp:
-    run.IMAGE = ROOT / "build/sel4/qemu"
     viewer = Path(tmp) / "input.py"
-    original = run.ROOT / "build/sel4/qemu"
-    viewer.write_text(home_grid.viewer(SCRIPT, (original / "initfs.cpio").read_bytes()))
+    viewer.write_text(home_grid.viewer(SCRIPT, (run.IMAGE / "initfs.cpio").read_bytes()))
     viewer.chmod(0o755)
     # Use a throwaway disk so the test never changes the emulator's saved state.
-    image = Path(tmp) / "image"
-    image.mkdir()
-    for name in ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"):
-        (image / name).symlink_to(original / name)
-    run.IMAGE = image
+    run.scratch_image(tmp)
     status = run.main(str(viewer))
     if status != 0:
         raise SystemExit(f"audio test failed (viewer status {status})")

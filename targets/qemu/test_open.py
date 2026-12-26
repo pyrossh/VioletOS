@@ -21,8 +21,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "targets/qemu"))
 import home_grid
-# This suite boots the 32-bit (AArch32) image: build/sel4/qemu, make qemu32-image.
-os.environ["VIOLET_ARCH"] = "aarch32"
 import run
 
 SCRIPT = r'''#!/usr/bin/env python3
@@ -150,7 +148,7 @@ def image_files(path):
 
 with TemporaryDirectory() as tmp:
     viewer = Path(tmp) / "input.py"
-    original = run.ROOT / "build/sel4/qemu"
+    original = run.IMAGE
     if not (original / "initfs.cpio").exists():
         raise SystemExit("Build the QEMU image first (make test-open builds it with the test programs).")
     viewer.write_text(home_grid.viewer(SCRIPT, (original / "initfs.cpio").read_bytes()))
@@ -161,12 +159,8 @@ with TemporaryDirectory() as tmp:
     for name in sorted(set(apps) - set(present)):
         print(f"skipping {name}: its toolchain was not available when the image was built", file=sys.stderr)
     if "hello" not in present or "canvas" not in present:
-        raise SystemExit("The image lacks the Rust test programs; install the armv7-unknown-linux-musleabihf target.")
-    image = Path(tmp) / "image"
-    image.mkdir()
-    for name in ("zImage", "handoff.dtb", "entry.bin", "initfs.cpio"):
-        (image / name).symlink_to(original / name)
-    run.IMAGE = image
+        raise SystemExit("The image lacks the Rust test programs; install the aarch64-unknown-linux-musl target.")
+    run.scratch_image(tmp)
     # A local web server stands in for example.com; the host relay sends connections there.
     import http.server, socketserver, threading
     page = b"<html><head><title>Violet test page</title></head><body>hello over tcp</body></html>"
