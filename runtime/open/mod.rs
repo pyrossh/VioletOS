@@ -5,6 +5,7 @@
 //! map memory on demand. Built-in apps keep using Runtime, which knows this
 //! process as client 9 (OPEN_APPS).
 pub mod abi;
+mod app_api;
 #[cfg(target_os = "none")]
 mod credential_runtime;
 pub mod abi64;
@@ -422,6 +423,7 @@ pub struct Runtime {
     /// Ephemeral RAM-only shared keys (e.g. `agent.*` live UI IPC) so high-frequency
     /// updates never thrash UFS flash storage.
     screen_access: snapshot::ScreenAccess,
+    app_api: app_api::Api,
     pub ephemeral_settings: small::Small<String>,
     pub hotswap: hotswap::State,
     pub overlay: overlay::State,
@@ -683,6 +685,7 @@ impl Runtime {
             tx_stats: (0..net::SLOTS).map(|_| None).collect(),
             last_sentinel: 0,
             screen_access: snapshot::ScreenAccess::default(),
+            app_api: app_api::Api::default(),
             ephemeral_settings: small::Small::new(),
             hotswap: hotswap::State::new(),
             overlay: overlay::State::new(base_os_digest),
@@ -1239,6 +1242,7 @@ impl Runtime {
             )
         });
         let Some(mut app) = self.apps[index].take() else { return };
+        self.app_api.remove(app.pid);
         // Its descriptors close with it: their peers' waits may end.
         self.waits.full();
         let began = sys::now_ns();
@@ -2233,6 +2237,7 @@ impl Runtime {
     pub fn poll_resume_info(&mut self) {}
 
     fn poll_runtime(&mut self) {
+        self.app_api_refresh();
         self.poll_resume_info();
         let w = sys::now_ns();
         // Do not synchronously ping FILES on every 4/8/16 ms touch poll when
