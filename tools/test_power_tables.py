@@ -59,7 +59,7 @@ class Tables(unittest.TestCase):
     def test_checked_in_table_is_this_generator_s_output(self):
         # With an image build's factory tree at hand, the checked-in file must match it.
         root = Path(__file__).resolve().parents[1]
-        tree = root / "build/sel4/moto/upstream/src/plat/ellis/factory-base.dts"
+        tree = root / "build/sel4/moto-aarch64/upstream/src/plat/ellis/factory-base.dts"
         if not tree.exists():
             self.skipTest("no factory device tree (needs a handset image build)")
         self.assertEqual(power_tables.render(tree.read_text()), (root / "targets/moto-g-pure/power_tables.rs").read_text())

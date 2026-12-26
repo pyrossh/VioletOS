@@ -158,7 +158,7 @@ pub mod cpufreq;
 /// The battery thermistor's conversion.
 #[path = "sensors.rs"]
 pub mod sensors;
-/// Suspend to RAM (the 64-bit image; the 32-bit catalog has no room).
+/// Suspend to RAM.
 #[path = "suspend.rs"]
 pub mod suspend;
 /// The external bq25601 charger's policy (tested on the host by
@@ -563,14 +563,12 @@ fn gauge_raw() -> [u32; 3] {
 /// charger's registers; 18 Power's hold on it (charger.rs).
 pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
     let words: [u32; 12] = match page {
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         0 => [
             mmio(APMIXED, 0x21c), mmio(APMIXED, 0x220), mmio(APMIXED, 0x228),
             mmio(APMIXED, 0x20c), mmio(APMIXED, 0x210), mmio(APMIXED, 0x218),
             mmio(APMIXED, 0x22c), mmio(APMIXED, 0x230), mmio(APMIXED, 0x238),
             mmio(MCUCFG, 0x7a0), mmio(MCUCFG, 0x7a4), mmio(MCUCFG, 0x7c0),
         ],
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         1 if ready() => {
             let mut w = [0; 12];
             for (i, a) in [0x1488u16, 0x14aa, 0x14a2, 0x14a4, 0x1490, 0x1496, 0x19b2, 0x19fa, 0x19cc, 0x19ce, 0x19ba, 0x19c0].into_iter().enumerate() {
@@ -578,13 +576,11 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             }
             w
         }
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         2 => [
             mmio(EFUSE, 0x78), mmio(EFUSE, 0x210), mmio(EFUSE, 0x1c), mmio(EFUSE, 0x190),
             mmio(EFUSE, 0x194), mmio(EFUSE, 0x198), mmio(APMIXED, 0x23c), mmio(APMIXED, 0x240),
             mmio(APMIXED, 0x44), mmio(SPM, 0x180), mmio(SPM, 0x184), measure_khz(8),
         ],
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         3 if ready() => {
             let g = gauge_raw();
             [
@@ -593,7 +589,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
                 pmic_read(0x0008).map_or(0, u32::from), millivolts().unwrap_or(0),
             ]
         }
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         4 if ready() => {
             // Which supplies are on: bit 15 of each LDO's status word, bit 0 of each buck's.
             const LDOS: [u16; 24] = [0x1a16, 0x1916, 0x1a2a, 0x1a3e, 0x1a52, 0x1b2c, 0x1b96, 0x1a66, 0x1a7a, 0x1a96, 0x1aaa, 0x1b42, 0x192a,
@@ -645,7 +640,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             }
             w
         }
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         7 if ready() => {
             // The charger's control words, ISENSE and BATSNS.
             let mut w = [0; 12];
@@ -671,7 +665,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             let c = unsafe { &*core::ptr::addr_of!(CHARGER) };
             [c.state as u32, c.writes, c.failures, u32::from(c.reg01), u32::from(c.reg04), 0, 0, 0, 0, 0, 0, 0]
         }
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         12..=16 => {
             // The loader's list of LK's I2C devices (boot/loader/loader.c i2c_handoff).
             let mut w = [0; 12];
@@ -681,7 +674,6 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             }
             w
         }
-        // Raw bring-up pages: the 64-bit image only (the 32-bit catalog is full).
         10 | 11 => {
             // The loader's devinfo words, in two pages of twelve and four.
             let mut w = [0; 12];

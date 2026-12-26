@@ -740,8 +740,7 @@ extern "C" {
     fn page_invalidate(cap: u32, start: u32, end: u32) -> i32;
 }
 /// The frame window's frames from Camera's slot 8 (system/supervisor
-/// camera_frames): four 1 MiB sections (slots 8 to 11) on AArch32, two 2 MiB
-/// frames (slots 8 and 9) on AArch64, which has no 1 MiB frame.
+/// camera_frames): two 2 MiB frames (slots 8 and 9).
 const FRAME_SLOT: u32 = 8;
 const FRAME_BITS: u32 = 21;
 const SECTION: usize = 1 << FRAME_BITS;

@@ -7,6 +7,9 @@ extern void delay_ms(unsigned ms);
 void component_main(unsigned id) {
     unsigned words[14] = {0};
     if (id == 6) {
+        // Storage's ready word, "SERV" (storage.rs READY_PAGE): the supervisor
+        // sends Storage nothing before it.
+        *(volatile unsigned *)0x0d340000 = 0x56524553;
         for (;;) {
             ipc_receive(2, words);
             if (words[0] == 0x56434d54) {
@@ -19,14 +22,18 @@ void component_main(unsigned id) {
             ipc_reply(words);
         }
     }
-    words[0] = 3;
-    words[1] = 0x6d;
-    ipc_call(7, words);
-    if (!words[0] && words[3]) {
-        words[2] = words[3];
-        words[1] = 0x6e;
+    // Confirm the trial, again until Storage serves and the catalog is stored:
+    // the supervisor then restarts every process, this one included.
+    for (;;) {
         words[0] = 3;
+        words[1] = 0x6d;
         ipc_call(7, words);
+        if (!words[0] && words[3]) {
+            words[2] = words[3];
+            words[1] = 0x6e;
+            words[0] = 3;
+            ipc_call(7, words);
+        }
+        delay_ms(10);
     }
-    for (;;) delay_ms(10);
 }

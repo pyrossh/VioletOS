@@ -3,8 +3,8 @@
     python3 tools/power_tables.py FACTORY.dts > targets/moto-g-pure/power_tables.rs
 
 FACTORY.dts is the phone's own device tree as text: an image build leaves it
-at build/sel4/moto/upstream/src/plat/ellis/factory-base.dts (kernel/sel4/
-build.py decompiles it from the stock boot image). The output is checked in,
+at build/sel4/moto-aarch64/upstream/src/plat/ellis/factory-base.dts (kernel/
+sel4/aarch64/build.py decompiles it from the stock boot image). The output is checked in,
 so builds and tests need no stock image; rerun this after a firmware change
 and commit what differs. `make test-unit` checks the table that is checked
 in (targets/moto-g-pure/test_power_tables.rs) and this parser

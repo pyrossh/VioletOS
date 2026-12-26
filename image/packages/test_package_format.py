@@ -207,9 +207,9 @@ class Format(unittest.TestCase):
         good = self.keys.dev.sign(unsigned(6, size=8192), 2)
         end = HEADER + struct.unpack_from("<I", good, 16)[0]
         edited = bytearray(good)
-        edited[HEADER:end] = b"\xfe\xff\xff\xea".ljust(end - HEADER, b"\0")
+        edited[HEADER:end] = b"\0\0\0\x14".ljust(end - HEADER, b"\0")  # a branch to itself
         fixed = sign.resign(bytes(edited), self.keys.dev)
-        self.assertEqual((len(fixed), fixed[HEADER:HEADER + 4]), (len(good), b"\xfe\xff\xff\xea"))
+        self.assertEqual((len(fixed), fixed[HEADER:HEADER + 4]), (len(good), b"\0\0\0\x14"))
         self.assertEqual(self.check(fixed, self.keys.points), 6)
         self.assertEqual(version(fixed), 2)
         self.assertEqual(sorted(unpack(pack([self.keys.dev.sign(unsigned(i), 1) for i in (1, 3, 4, 5)] + [fixed]))), [1, 3, 4, 5, 6])
@@ -229,9 +229,9 @@ class Format(unittest.TestCase):
             inspect(bytes(gone))
 
     def test_the_same_code_built_for_two_targets(self):
-        # targets/moto-g-pure/test_ui.py compares handset and QEMU packages:
-        # the records differ (target tag, key, signature), the code does not,
-        # and each supervisor accepts only its own.
+        # The same code signed for the handset and for QEMU: the records differ
+        # (target tag, key, signature), the code does not, and each supervisor
+        # accepts only its own.
         body = unsigned(5)
         handset_key = sign.Signer("moto", 2, {2: sign.public_point(self.keys.stranger)}, private=self.keys.stranger)
         for_qemu, for_handset = self.keys.dev.sign(body, 1), handset_key.sign(body, 1)

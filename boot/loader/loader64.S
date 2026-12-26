@@ -1,15 +1,13 @@
-// The XT2163DL loader's AArch64 entry (the C,
-// loader.c, is shared). MediaTek LK starts the kernel of a boot image whose
+// The XT2163DL loader's entry (loader.c is the rest of it). MediaTek LK starts the kernel of a boot image whose
 // command line says bootopt=...,64N2 in AArch64, at EL2, with the MMU off,
 // x0 the device tree, and the Image (decompressed from Image.gz) at the
 // boot header's kernel_addr, 0x40080000 (targets/moto-g-pure/README.md,
-// "AArch64 boot path"). This file:
+// "Boot path"). This file:
 //
 // - carries the arm64 Image header LK's 64-bit path expects;
 // - moves the image to its link address if LK put it anywhere else;
 // - drops from EL2 to EL1 (the kernel is built for EL1: kernel/sel4/aarch64),
-//   giving EL1 the timer, the GIC system registers and FP/SIMD, as loader.S
-//   does from HYP to SVC;
+//   giving EL1 the timer, the GIC system registers and FP/SIMD;
 // - routes every exception to a TOPRGU reset, so a fault ends the try in
 //   seconds instead of the watchdog's half minute;
 // - runs loader.c's prepare(x0) at EL1, MMU and data cache off, I-cache on;
@@ -89,7 +87,7 @@ placed:
     msr     vpidr_el2, x1
     mrs     x1, mpidr_el1
     msr     vmpidr_el2, x1
-    mrs     x1, id_aa64pfr0_el1     // GICv3 system registers for EL1 (loader.S: ICC_HSRE |= 9)
+    mrs     x1, id_aa64pfr0_el1     // GICv3 system registers for EL1
     ubfx    x1, x1, #24, #4
     cbz     x1, 1f
     mrs     x1, S3_4_C12_C9_5       // ICC_SRE_EL2

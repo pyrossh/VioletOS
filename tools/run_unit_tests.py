@@ -53,7 +53,6 @@ COMPILER_ENV_KEYS = (
 NOT_HOST_TESTS = (
     "targets/qemu/",  # boot QEMU; their own make targets run them (test-system, test-open, ...)
     "targets/moto-g-pure/test_boot.py",  # boots the handset image in QEMU (make test-moto-ui, test-moto-diagnostics)
-    "targets/moto-g-pure/test_ui.py",  # the same
     "targets/moto-g-pure/test_ip_live.py",  # the handset's IP stack in QEMU (make test-moto-ip-live)
     "targets/moto-g-pure/test_supplicant.py",  # needs hostap's sources, a download (make test-wpa)
     "system/package-manager/test_signed_boot.py",  # boots QEMU (make test-packages)

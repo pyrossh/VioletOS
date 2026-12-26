@@ -236,7 +236,7 @@ fn stop() {
 /// invalidated before the CPU reads it (`dc civac`: the CPU only writes the
 /// window between transfers and cleans what it wrote, so the lines are clean
 /// whenever the controller owns them). Without the window (INFO says nothing:
-/// the 32-bit image, a reservation in the way) the FIFO path does it all.
+/// a reservation in the way) the FIFO path does it all.
 #[cfg(emmc_dma)]
 mod dma {
     use super::{reg, set, wait, COMPLETE, ERRORS, IRQ};

@@ -110,7 +110,7 @@ def handset_tree(stock):
 
 
 def prepare(src, base=None):
-    """Turn a pristine upstream tree into the VioletOS kernel tree. Idempotent.
+    """Turn a pristine upstream tree into the VioletOS kernel tree.
     `base`: the handset's base device tree (handset_tree); QEMU's otherwise."""
     plat = src / "src/plat/ellis"
     plat.mkdir(exist_ok=True)
@@ -168,8 +168,7 @@ def enforce_tree(src, archive, derived=None):
     expected = delta.expected_hashes(manifest, archive, derived=derived)
     errors = source_errors(manifest) + delta.tree_errors(manifest, delta.archive_hashes(archive), delta.tree_hashes(src), expected)
     if errors:
-        sys.exit("Kernel delta check failed (kernel/sel4/aarch64/delta.json):\n  " + "\n  ".join(errors)
-                 + f"\n  (a stale tree? delete {src} and build again)")
+        sys.exit("Kernel delta check failed (kernel/sel4/aarch64/delta.json):\n  " + "\n  ".join(errors))
 
 
 def configuration_errors(cache_text, verified, manifest=None):
@@ -196,7 +195,7 @@ def cores(target):
     boot core waits for every one of them."""
     sys.path.insert(0, str(ROOT / "targets/board"))
     import board as boards
-    return os.environ.get("VIOLET_CORES") or str(boards.load("xt2163dl" if target == "moto" else "qemu64")["cores"])
+    return os.environ.get("VIOLET_CORES") or str(boards.load("qemu64" if target == "qemu" else "xt2163dl")["cores"])
 
 
 def _kernel_cas_key(manifest, parent, target, stock, clang_bin, py):
@@ -358,9 +357,11 @@ def _materialize_kernel_cas(cas_dir, meta, out, clang_bin, cas_key):
 
 def build(out, target="qemu", stock=None):
     """Build into `out`; returns the CMake build directory (kernel.elf and libsel4 headers).
-    `target` "moto" builds the handset kernel from the factory boot image `stock`."""
-    if target not in ("qemu", "moto") or (target == "moto") != (stock is not None):
-        sys.exit("kernel/sel4/aarch64: target qemu, or moto with the factory boot image")
+    `target` "moto" builds the handset kernel from the factory boot image `stock`;
+    "moto-qemu" QEMU's with the handset's memory map and cores, which the handset's
+    supervisor runs on in targets/moto-g-pure/test_boot.py."""
+    if target not in ("qemu", "moto", "moto-qemu") or (target == "moto") != (stock is not None):
+        sys.exit("kernel/sel4/aarch64: target qemu or moto-qemu, or moto with the factory boot image")
     _ensure_build_tools_on_path()
     parent = _module("violet_kernel_build", HERE.parent / "build.py")
     clang_bin = tc.find_llvm_bin("clang", repo=ROOT)
@@ -396,16 +397,18 @@ def build(out, target="qemu", stock=None):
                 return _materialize_kernel_cas(cas_entry, meta, out, clang_bin, cas_key)
         with (out / "build.lock").open("a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            # From the pristine archive each time: a tree or objects left by an
+            # older build carry that build's patches.
             src = out / "upstream"
+            for stale in (src, out / "kernel"):
+                if stale.exists():
+                    shutil.rmtree(stale)
             parent.source(parent.KERNEL, src)
             base = handset_tree(stock) if target == "moto" else None
             prepare(src, base)
             enforce_tree(src, archive, handset_base(cas.sha256_file(stock), base) if target == "moto" else None)
             src, kernel, py = plain(src), plain(out / "kernel"), plain(py.parents[1]) / "bin" / py.name
-            cache = kernel / "CMakeCache.txt"
-            if cache.exists() and f"CMAKE_CACHEFILE_DIR:INTERNAL={kernel}\n" not in cache.read_text():
-                shutil.rmtree(out / "kernel")
-            (out / "kernel").mkdir(exist_ok=True)
+            (out / "kernel").mkdir()
             subprocess.run([
                 str(cmake_bin or "cmake"), "-GNinja", "-S", src, "-B", kernel, "-DCMAKE_TOOLCHAIN_FILE=" + str(src / "llvm.cmake"),
                 "-DTRIPLE=aarch64-none-elf", "-DPYTHON3=" + str(py), "-DKernelPlatform=ellis",
@@ -415,6 +418,7 @@ def build(out, target="qemu", stock=None):
                 "-DKernelMaxNumNodes=" + cores(target),
                 "-DKernelRootCNodeSizeBits=16",
                 "-DKernelArmHypervisorSupport=OFF",
+                "-DVioletHandsetMemory=" + ("OFF" if target == "qemu" else "ON"),
                 "-DVioletHandsetBoard=" + ("ON" if target == "moto" else "OFF")], env=env, check=True)
             enforce_configuration((kernel / "CMakeCache.txt").read_text(), archive)
             generated = ["include/sel4/" + f for f in ["shared_types_gen.h", "syscall.h", "invocation.h"]]
@@ -433,7 +437,7 @@ def build(out, target="qemu", stock=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--target", choices=("qemu", "moto"), default="qemu")
+    parser.add_argument("--target", choices=("qemu", "moto", "moto-qemu"), default="qemu")
     parser.add_argument("--stock", type=Path, help="the XT2163DL factory boot.img (--target moto)")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--update", action="store_true")

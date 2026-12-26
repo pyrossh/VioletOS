@@ -113,7 +113,7 @@ def v4_payload_length(image):
 # MediaTek LK reads `bootopt=` in the command line; its last field is the
 # kernel's execution state. The stock image asks for 32-bit (64S3,32S1,32S1);
 # this asks for a 64-bit kernel at EL2, the layout 64-bit MediaTek phones ship
-# (targets/moto-g-pure/README.md, "AArch64 boot path": measured on the XT2163DL,
+# (targets/moto-g-pure/README.md, "Boot path": measured on the XT2163DL,
 # with an arm64 Image.gz at kernel_addr 0x40080000).
 AARCH64_BOOTOPT = b"64S3,32N2,64N2"
 AARCH64_KERNEL_ADDR = 0x40080000

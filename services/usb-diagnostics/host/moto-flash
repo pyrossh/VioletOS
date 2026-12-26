@@ -206,7 +206,7 @@ def fastboot(*args):
 
 
 STORAGE_MARKER = b"VioletOS XT2163DL boot_b storage v1\n"
-MARKER_OFFSET = 16 * 1024 * 1024  # platform/sel4/loader/build.py
+MARKER_OFFSET = 16 * 1024 * 1024  # tools/phone_image.py handset_storage
 STORAGE_BYTES = 1024 * 1024
 APPS_OFFSET = 20 * 1024 * 1024  # targets/moto-g-pure/storage_volume.rs
 BOOT_B_BYTES = 32 * 1024 * 1024  # targets/moto-g-pure/storage_volume.rs

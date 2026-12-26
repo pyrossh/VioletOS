@@ -338,7 +338,7 @@ static unsigned running_slot(const void *dt) {
     return seen ? 0x534c0000u | seen : 0;
 }
 // Bring-up evidence without a console (targets/moto-g-pure/README.md,
-// "AArch64 boot path"): the MT6357 RTC fast-boot flag (RTC_PDN1 bit 13, as
+// "Boot path"): the MT6357 RTC fast-boot flag (RTC_PDN1 bit 13, as
 // Power's set_fastboot and probe64/a64.S set it) and a TOPRGU reset, so LK
 // stops in fastboot with "Reboot mode set to fastboot". A build with
 // VIOLET_PROBE64_STAGE=N does this at stage N; the default build never does.

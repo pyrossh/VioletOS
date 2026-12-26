@@ -215,7 +215,7 @@
     }
   },
   "sources": {
-    "kernel/sel4/aarch64/config.cmake": "f5a7056c7ccd0651e93094359ecca0dea017685282cf6df9e8911d659dbf5d00",
+    "kernel/sel4/aarch64/config.cmake": "66fdf4be8333a1f71909d4819046d56f3477b242c762450668158919581b2333",
     "kernel/sel4/aarch64/linux-svc.patch": "0e8fc3de8d2fc133d482fbb9e276804532f5bd7413bdcd99566d068cccaa4f6d",
     "platform/sel4/board/kernel-overlay.dts": "92985622c2f40f2f3f394924b562587f3bb2f8e6df30a4559005b91a10ca6c66",
     "platform/sel4/board/moto-radio-memory.dts": "fe0698553abf41566b9f186408025a9b12b1929868ccc965bc5187e2c575d1f3",
@@ -303,6 +303,11 @@
     "KernelRootCNodeSizeBits": {
       "value": "16",
       "why": "The supervisor's root CNode: its device windows, scanout and camera are mapped as 4 KiB frames (no 64 KiB or 1 MiB pages), about 6000 capabilities on QEMU, beyond the default 4096 slots."
+    },
+    "VioletHandsetMemory": {
+      "value": "ON for the handset, OFF for QEMU",
+      "expression": "'OFF' if target == 'qemu' else 'ON'",
+      "why": "Selects the handset's RAM (moto64-memory.dts) instead of QEMU's (qemu64-memory.dts) in src/plat/ellis/config.cmake. Also ON in the QEMU kernel that runs the handset's supervisor in targets/moto-g-pure/test_boot.py."
     },
     "VioletHandsetBoard": {
       "value": "ON for the handset, OFF for QEMU",

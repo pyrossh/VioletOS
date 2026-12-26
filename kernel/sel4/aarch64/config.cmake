@@ -12,7 +12,7 @@ if(KernelPlatformEllis)
     list(APPEND KernelDTSList "src/plat/ellis/moto-radio-memory.dts")
     # The handset's kernel also has 224 MiB at 0x80000000 (moto64-memory.dts), QEMU's
     # 128 MiB at 0x70000000 for the apps' kernel memory (qemu64-memory.dts).
-    if(VioletHandsetBoard)
+    if(VioletHandsetMemory)
         list(APPEND KernelDTSList "src/plat/ellis/moto64-memory.dts")
     else()
         list(APPEND KernelDTSList "src/plat/ellis/qemu64-memory.dts")

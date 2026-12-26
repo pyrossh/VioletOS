@@ -1,4 +1,4 @@
-// AArch64 half of the XT2163DL entry probe (see README.md, "AArch64 boot path"):
+// The XT2163DL entry probe (see README.md, "Boot path"):
 // mask DAIF, route every exception to a TOPRGU reset, kick the watchdog if it
 // is armed, paint a band by EL, set the MT6357 RTC fast-boot flag (RTC_PDN1
 // bit 13, as power.rs set_fastboot does) and reset. All loops are bounded.

@@ -33,14 +33,13 @@ def install_radio(package, before):
     expected = f"{struct.unpack_from('<I', data, 20)[0]:08x}"
     if expected == before[0][0]:
         raise SystemExit("Choose a Radio package different from the active build")
-    # The ABI word's top byte names the architecture (package_format.py ARCH_ABI).
-    # An image older than USB request 0x59 reports no word size and is 32-bit;
-    # one from before signed packages (slot A's fallback, say) refuses any VPK2
-    # only at the last chunk, so say which image answered before uploading.
-    bits = json.loads(read("moto-debug")).get("word_bits", 32)
-    arch = 64 if struct.unpack_from("<I", data, 4)[0] >> 24 == 0x64 else 32
-    if bits != arch:
-        raise SystemExit(f"The handset runs a {bits}-bit VioletOS; this Radio package is for the {arch}-bit image")
+    # VioletOS is ARM64 only (the ABI word's top byte, package_format.py). A
+    # phone may still run an older 32-bit image (one that reports no word size
+    # is), which refuses this package only at the last chunk: say so first.
+    if struct.unpack_from("<I", data, 4)[0] >> 24 != 0x64:
+        raise SystemExit("This Radio package is for the 32-bit VioletOS, which is no longer built: build it again")
+    if json.loads(read("moto-debug")).get("word_bits", 32) != 64:
+        raise SystemExit("The handset runs an old 32-bit VioletOS, which takes no ARM64 package: flash the current image first")
     with tempfile.TemporaryDirectory() as directory:
         sig = Path(directory) / "radio.sig"
         subprocess.run(["openssl", "dgst", "-sha256", "-sign", BUILD/"sel4/moto/developer-signing.pem",
