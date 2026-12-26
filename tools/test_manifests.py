@@ -6,7 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,27 +24,6 @@ def folder(base, name, manifest=None):
 
 
 class Manifests(unittest.TestCase):
-    def test_python_https_preserves_consent_status_and_errors(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("violet", ROOT / "apps/lib/python/violet.py")
-        violet = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(violet)
-        native = Mock()
-        url = "https://example.test/feed"
-        with patch.dict(sys.modules, _violet_https=native), patch.object(violet, "ask") as consent:
-            consent.return_value = False
-            with self.assertRaises(PermissionError):
-                violet.https_request("GET", url)
-            native.request.assert_not_called()
-            consent.assert_called_once_with("net")
-            consent.return_value = True
-            native.request.return_value = (409, b"already present")
-            self.assertEqual(violet.https_request("POST", url, b"123", "text/plain"), (409, b"already present"))
-            native.request.assert_called_once_with("POST", url, "text/plain", b"123")
-            native.request.side_effect = OSError("certificate expired")
-            with self.assertRaisesRegex(OSError, "certificate expired"):
-                violet.https_request("GET", url)
-
     def test_checked_in_manifests_pass(self):
         # Every manifest in the tree packs, for the image and the test images.
         for top in ["apps/open", "apps/shield-demo", "targets/qemu/open-test-apps", "targets/qemu/memory-test-apps"]:
@@ -81,68 +60,46 @@ class Manifests(unittest.TestCase):
             self.assertEqual((one / "target/warm").read_bytes(), b"modified")
 
     def test_agent_build_rejects_misnamed_capabilities_before_compiling(self):
-        for language, entry, manifest in [("apps", "Cargo.toml", "manifest.yaml"), ("python", "main.py", "manifest.yml")]:
-            with self.subTest(language=language), tempfile.TemporaryDirectory() as tmp:
+        for manifest in ["manifest.yaml", "manifest.yml"]:
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
-                app = work / language / "store"
+                app = work / "apps/store"
                 app.mkdir(parents=True)
-                (app / entry).touch()
+                (app / "Cargo.toml").touch()
                 (app / manifest).write_text("caps: net\n")
                 with self.assertRaisesRegex(SystemExit, "manifest.txt"):
                     agent_build.build(work, "store")
 
-    def test_python_app_base_url_is_injected_only_in_install_artifact(self):
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_app_base_url_comes_from_the_environment_the_app_or_its_deployment(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            os.environ.pop("VIOLET_APP_BASE_URL", None)
             work = Path(tmp)
-            app = work / "python" / "feed"
+            app = work / "apps/feed"
             app.mkdir(parents=True)
-            source = 'base = "@VIOLET_APP_BASE_URL@"\nassert base.startswith("https://")\n'
-            (app / "main.py").write_text(source)
-            (app / "manifest.txt").write_text("caps: net")
-            url = "https://example.test/alice/feed"
-            with patch.dict(os.environ, VIOLET_APP_BASE_URL=url), patch.object(agent_build, "HOST_PYTHON", sys.executable):
-                self.assertEqual(agent_build.build(work, "feed"), 0)
-            binary = (work / "target/python/feed").read_bytes()
-            self.assertIn(url.encode(), binary)
-            self.assertTrue(binary.endswith(b"VMF1"))
-            self.assertEqual((app / "main.py").read_text(), source)
-            with patch.dict(os.environ, VIOLET_APP_BASE_URL="http://example.test"):
-                with self.assertRaisesRegex(SystemExit, "HTTPS"):
-                    agent_build.build(work, "feed")
-
-    def test_python_app_auto_resolves_backend_url_and_guards_mistakes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            app = work / "python" / "feed"
-            app.mkdir(parents=True)
-            source = 'base = "@VIOLET_APP_BASE_URL@"\nassert base.startswith("https://")\n'
-            (app / "main.py").write_text(source)
-            (app / "manifest.txt").write_text("caps: net\n")
+            self.assertIsNone(agent_build.endpoint_url(work, app, "feed"))
             deployed = "https://a" + "f" * 40 + ".apps.chariots.sh"
-            server = work / "servers" / "feed"
+            server = work / "servers/feed"
             server.mkdir(parents=True)
             (server / "deployment.json").write_text('{"url": "' + deployed + '", "revision": 2}\n')
-            with patch.dict(os.environ, {}, clear=False), patch.object(agent_build, "HOST_PYTHON", sys.executable):
-                os.environ.pop("VIOLET_APP_BASE_URL", None)
-                self.assertEqual(agent_build.build(work, "feed"), 0)
-            self.assertIn(deployed.encode(), (work / "target/python/feed").read_bytes())
-
+            self.assertEqual(agent_build.endpoint_url(work, app, "feed"), deployed)
             shared = "https://a" + "e" * 40 + ".apps.chariots.sh"
             (app / "backend_url.txt").write_text(shared + "\n")
-            with patch.object(agent_build, "HOST_PYTHON", sys.executable):
-                self.assertEqual(agent_build.build(work, "feed"), 0)
-            self.assertIn(shared.encode(), (work / "target/python/feed").read_bytes())
+            self.assertEqual(agent_build.endpoint_url(work, app, "feed"), shared)
+            os.environ["VIOLET_APP_BASE_URL"] = "https://example.test/alice/feed/"
+            self.assertEqual(agent_build.endpoint_url(work, app, "feed"), "https://example.test/alice/feed")
+            for bad in ["http://example.test", "https://user@example.test", 'https://example.test/"', "https://example.test/?q"]:
+                os.environ["VIOLET_APP_BASE_URL"] = bad
+                with self.assertRaisesRegex(SystemExit, "HTTPS"):
+                    agent_build.endpoint_url(work, app, "feed")
 
-            (app / "main.py").write_text('import os\nbase = os.environ.get("VIOLET_APP_BASE_URL", "")\n')
-            with self.assertRaisesRegex(SystemExit, "os.environ"):
-                agent_build.build(work, "feed")
-
-            (app / "main.py").write_text(source)
-            rust = work / "apps" / "feed"
-            rust.mkdir(parents=True)
-            (rust / "Cargo.toml").write_text('[package]\nname = "feed"\n')
-            with self.assertRaisesRegex(SystemExit, "keep only one language"):
-                agent_build.build(work, "feed")
+    def test_a_python_app_is_refused_and_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "python/tally/main.py"
+            old.parent.mkdir(parents=True)
+            old.write_text("print('hi')\n")
+            with self.assertRaisesRegex(SystemExit, "rewrite it as apps/tally"):
+                agent_build.build(Path(tmp), "tally")
+            self.assertEqual(old.read_text(), "print('hi')\n")
 
     def test_pack_format(self):
         with tempfile.TemporaryDirectory() as t:
@@ -195,11 +152,11 @@ class Manifests(unittest.TestCase):
             self.assertIn('"/tmp/.locomo.', src)
 
     def test_envelope(self):
-        blob = build_initfs.envelope("caps: net camera # scans codes\n", b"#!/bin/python3\n")
-        self.assertTrue(blob.startswith(b"#!/bin/python3\n") and blob.endswith(b"VMF1"))
+        blob = build_initfs.envelope("caps: net camera # scans codes\n", b"\x7fELF program")
+        self.assertTrue(blob.startswith(b"\x7fELF program") and blob.endswith(b"VMF1"))
         n = struct.unpack("<H", blob[-6:-4])[0]
         self.assertEqual(blob[-6 - n:-6], b"caps: net camera\n")
-        self.assertEqual(blob[:-6 - n], b"#!/bin/python3\n")
+        self.assertEqual(blob[:-6 - n], b"\x7fELF program")
         with self.assertRaises(SystemExit):
             build_initfs.envelope("caps: root", b"")
 

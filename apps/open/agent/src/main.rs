@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use secure::{Identity, Offer, Session};
 use serde_json::{json, Value};
-use violet::{colors::*, device::has_python, mix, rgb, Canvas, Fonts, Rect, Screen, W};
+use violet::{colors::*, mix, rgb, Canvas, Fonts, Rect, Screen, W};
 
 const SAVED: &str = "/data/agent";
 const LEGACY_RELAY: &str = "https://agent-2af29451c05342fcbb9db79b4df48ce1.apps.chariots.sh";
@@ -309,7 +309,6 @@ struct Agent {
     overlay_stage_path: String,
     /// Injectable hook for the `overlay ...` and `update ...` runtime sys commands (defaults to `violet::sys`).
     sys_hook: Box<dyn FnMut(&str) -> String>,
-    python_requested: Option<Instant>,
     locomo: locomo::Locomo,
     llm: llm::Broker,
     glass: glass::Broker,
@@ -418,7 +417,6 @@ pub(crate) fn test_agent() -> Agent {
             .display()
             .to_string(),
         sys_hook: Box::new(|_| String::from("enrolled=0 mac=none arch=aarch64 base=0000000000000000000000000000000000000000000000000000000000000000 probation=0 active=none rollbacks=0\n")),
-        python_requested: None,
         locomo: locomo::Locomo::default(),
         llm: llm::Broker::default(),
         glass: glass::Broker::default(),
@@ -815,8 +813,6 @@ impl Agent {
         self.pending_mic_wake = false;
         self.pending_mic_since = None;
         self.flush_pending_send();
-        self.python_requested = None;
-        self.ensure_python();
         self.update_mic();
         self.sync_wakelock();
         self.direct_fails = 0;
@@ -841,9 +837,6 @@ impl Agent {
             "name": device,
             "version": 1,
             "listening": listening,
-            "python": has_python(),
-            "python_https": std::path::Path::new("/lib/python3.12/violet-https-v1").is_file(),
-            "python_arch": true,
             "arch": if cfg!(target_pointer_width = "64") { "aarch64" } else { "aarch32" },
             "board": board_name(self.emulator),
             "staged_offers": true,
@@ -860,22 +853,6 @@ impl Agent {
         });
         self.owner_os_hello(&mut hello, slot_sectors);
         self.send_json(hello);
-    }
-
-    fn ensure_python(&mut self) {
-        if self.session.is_none() || self.python_requested.is_some_and(|at| at.elapsed() < Duration::from_secs(660)) || has_python() {
-            return;
-        }
-        // Read only each program's shebang. Nothing about a download or the
-        // pairing needs to be recorded by the installer.
-        let python = installed_python_app(&violet::sys("installed"), |name| {
-            let mut head = [0; b"#!/bin/python3\n".len()];
-            std::fs::File::open(format!("/apps/{name}")).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"#!/bin/python3\n"
-        });
-        if python {
-            self.python_requested = Some(Instant::now());
-            self.send_json(json!({"t": "ensure_python"}));
-        }
     }
 
     fn on_record(&mut self, p: &[u8]) {
@@ -1150,13 +1127,6 @@ impl Agent {
                 }
                 let _ = self.speech.send(voice::Speech::Control(kind, gain));
             }
-            "store_python_result" => {
-                self.python_requested = None;
-                let text = if v["ok"] == true && (v["restart"] == true || has_python()) {
-                    if v["restart"] == true { "Restart to use Python apps" } else { "Python apps are ready" }
-                } else { "Python setup failed. Tap Retry setup in the Store." };
-                violet::sys(&format!("notify {text}"));
-            }
             "install" => self.begin_install(&v),
             "overlay_enroll" => self.handle_overlay_enroll(&v),
             "overlay_status" => self.send_overlay_status("ok"),
@@ -1184,7 +1154,7 @@ impl Agent {
                         _ => {}
                     }
                 }
-                self.send_json(json!({"t": "apps", "apps": apps, "free": free, "python": has_python(), "python_https": std::path::Path::new("/lib/python3.12/violet-https-v1").is_file(), "python_arch": true}));
+                self.send_json(json!({"t": "apps", "apps": apps, "free": free}));
             }
             "uninstall" => {
                 let name = text("name");
@@ -1299,8 +1269,7 @@ impl Agent {
         let digest = secure::hex(&secure::sha256(&[&data]));
         // Compressed programs are kept compressed ("VZ1", the length, the DEFLATE):
         // the Open Runtime runs the program and stores half the bytes.
-        let package = data.starts_with(b"VGZ1");
-        let stored = if i.deflate && !package {
+        let stored = if i.deflate {
             let mut v = b"VZ1\0".to_vec();
             v.extend_from_slice(&(data.len() as u32).to_le_bytes());
             v.extend_from_slice(&i.data);
@@ -1325,13 +1294,7 @@ impl Agent {
         }
         let ms = i.started.elapsed().as_millis() as u64;
         println!("agent: install {} -> {r} in {ms} ms", i.name);
-        // The runtime stored a package that replaces one but unpacks it at the next start.
-        let restart = ok && r.contains("after-restart");
-        if restart {
-            self.status = format!("{} is installed: restart the phone to use it", i.title);
-        } else if ok && package {
-            self.status = format!("{} is installed", i.title);
-        } else if ok {
+        if ok {
             self.built = Some((i.name.clone(), i.title.clone()));
             self.status = format!("{} is installed", i.title);
         } else {
@@ -1339,7 +1302,7 @@ impl Agent {
         }
         self.activity = Activity::Listening;
         let error = r.strip_prefix("error ").unwrap_or("").to_string();
-        self.send_json_sure(json!({"t": "installed", "name": i.name, "request": i.request, "ok": ok, "error": error, "ms": ms, "restart": restart}));
+        self.send_json_sure(json!({"t": "installed", "name": i.name, "request": i.request, "ok": ok, "error": error, "ms": ms}));
         if ok {
             self.poll_twin(true);
         }
@@ -2371,17 +2334,6 @@ fn speak_mac_replies_on() -> bool {
     violet::sys("get fp.agentSpeakMac").trim() == "on"
 }
 
-/// The catalog survives reboot and includes packages and a final free-space row.
-fn installed_python_app(catalog: &str, mut is_python: impl FnMut(&str) -> bool) -> bool {
-    catalog.lines().any(|line| {
-        let mut fields = line.split('\t');
-        match (fields.next(), fields.next(), fields.next(), fields.next()) {
-            (Some(name), Some(_bytes), Some(_title), None) if secure_name(name) => is_python(name),
-            _ => false,
-        }
-    })
-}
-
 fn secure_name(n: &str) -> bool {
     (1..=23).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b)) && n != "agent"
 }
@@ -2638,7 +2590,6 @@ fn main() {
         overlay_enroll_poll: None,
         overlay_stage_path: OVERLAY_STAGE_PATH.into(),
         sys_hook: Box::new(|cmd| violet::sys(cmd)),
-        python_requested: None,
         locomo: locomo::Locomo::default(),
         llm: llm::Broker::default(),
         glass: glass::Broker::default(),
@@ -2774,7 +2725,6 @@ fn main() {
                     let taken = a.touch_up(e.t_us);
                     if touch_start.take().is_some_and(|(x,y)|(x-e.x).abs().max((y-e.y).abs())<=violet::faceplate::px(violet::faceplate::tokens::gesture::SLOP)) && !taken {a.tap(e.x,e.y,&typography)}
                 }
-                Msg::Ui(e) if e.kind == violet::device::LIFECYCLE && e.value == violet::device::APPS_CHANGED => a.ensure_python(),
                 Msg::Ui(e) if a.paired() && a.composer.typing && violet::keyboard::from_event(&e).is_some() => a.typed_key(violet::keyboard::from_event(&e).unwrap()),
                 Msg::Ui(_) => {}
                 Msg::Net(gen, e) if gen == a.generation => a.on_net(e),
@@ -3636,18 +3586,6 @@ pub(crate) mod tests {
             let luma = ((tone >> 16 & 255) * 3 + (tone >> 8 & 255) * 6 + (tone & 255)) / 10;
             assert_eq!(luma < 128, !violet::faceplate::look().dark, "{word}");
         }
-    }
-
-    #[test]
-    fn only_installed_programs_can_request_python() {
-        let list = "native\t32\tNative\npython\t64\tPython\tpackage\ntally\t37\tTally\n.free\t0";
-        let mut checked = Vec::new();
-        assert!(super::installed_python_app(list, |name| {
-            checked.push(name.to_string());
-            name == "tally"
-        }));
-        assert_eq!(checked, ["native", "tally"]);
-        assert!(!super::installed_python_app(".free\t1024\t\n", |_| panic!()));
     }
 
     /// The pairing screen's code, drawn as on the phone (round 26: in dots, on its light plate

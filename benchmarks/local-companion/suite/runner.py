@@ -1,4 +1,4 @@
-"""Unified benchmark runner for the 36-app VioletOS local companion eval battery."""
+"""Unified benchmark runner for the 42-app VioletOS local companion eval battery."""
 from __future__ import annotations
 
 import argparse
@@ -14,13 +14,12 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "companion/mac"))
 
 from catalog import select  # noqa: E402
-from judge_py import judge_python  # noqa: E402
 from judge_rs import judge_rust  # noqa: E402
 from violet_builder.harness import build_app_local  # noqa: E402
 
 
 def run_suite(args) -> int:
-    apps = select(split=args.split, tier=args.tier, lang=args.lang, name=args.name)
+    apps = select(split=args.split, tier=args.tier, name=args.name)
     if args.limit:
         apps = apps[:args.limit]
     work = args.workspace.resolve()
@@ -32,8 +31,6 @@ def run_suite(args) -> int:
     print(f"Running {len(apps)} app(s) on port {args.port} (workspace={work})", flush=True)
     for spec in apps:
         def check(w: Path, _name: str, _spec=spec) -> tuple[bool, str]:
-            if _spec.lang == "python":
-                return judge_python(_spec, w)
             return judge_rust(_spec, w)
 
         res = build_app_local(
@@ -41,7 +38,6 @@ def run_suite(args) -> int:
             work,
             port=args.port,
             model=args.model,
-            lang=spec.lang,
             forced_name=spec.name,
             forced_title=spec.title,
             seed_code=spec.seed_code,
@@ -53,7 +49,6 @@ def run_suite(args) -> int:
             "name": spec.name,
             "split": spec.split,
             "tier": spec.tier,
-            "lang": spec.lang,
             "target_s": spec.target_s,
             "ok": res.ok,
             "under_target": res.ok and res.total_s <= spec.target_s,
@@ -69,7 +64,7 @@ def run_suite(args) -> int:
         status = "PASS" if res.ok else "FAIL"
         mark = "✓" if row["under_target"] else ("~" if res.ok else "✗")
         print(
-            f"[{mark}] {spec.name:11s} T{spec.tier} {spec.lang:6s} | {status} "
+            f"[{mark}] {spec.name:11s} T{spec.tier} | {status} "
             f"{res.total_s:5.2f}s (llm {res.llm_s:5.2f}s, build {res.build_s:4.2f}s, repairs {res.repairs}) "
             f"{'' if res.ok else '-> ' + res.error[:90]}",
             flush=True,
@@ -94,7 +89,6 @@ def main() -> int:
     ap.add_argument("--model", default="flint")
     ap.add_argument("--split", choices=["train", "holdout"], default=None)
     ap.add_argument("--tier", type=int, choices=[1, 2, 3, 4], default=None)
-    ap.add_argument("--lang", choices=["python", "rust"], default=None)
     ap.add_argument("--name", default=None)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--max-repairs", type=int, default=2)

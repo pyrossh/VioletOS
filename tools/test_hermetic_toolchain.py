@@ -2,7 +2,6 @@
 """Unit tests for tools/violet_toolchain.py and hermetic build pipeline integration."""
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import os
@@ -22,7 +21,7 @@ if str(TOOLS) not in sys.path:
 
 import agent_build  # noqa: E402
 import build_initfs  # noqa: E402
-import build_python  # noqa: E402
+import build_musl  # noqa: E402
 import violet_build_cas as cas  # noqa: E402
 import violet_emu  # noqa: E402
 import violet_toolchain as tc  # noqa: E402
@@ -81,8 +80,8 @@ def _make_fake_toolchain(
         (sysroot / "lib" / obj).write_bytes(b"obj")
     (sysroot / ".violet-musl-manifest.json").write_text(json.dumps({
         "musl_version": "1.2.5",
-        "source_sha256": build_python.MUSL[2],
-        "cflags": build_python.TARGETS["aarch64"].flags,
+        "source_sha256": build_musl.MUSL[2],
+        "cflags": build_musl.TARGETS["aarch64"].flags,
         "libc_sha256": hashlib.sha256(musl_libc_bytes).hexdigest(),
     }))
     (data_base / "sdk/macosx-tbd/usr/lib").mkdir(parents=True, exist_ok=True)
@@ -307,33 +306,6 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
             self.assertTrue(str(seal_path).startswith(str(fake_cas)))
             self.assertFalse((bundle_repo / "build").exists())
 
-    def test_guest_python_metadata_and_cache(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            t = build_python.Target("aarch64", "", "aarch64-linux-musl", "aarch64-android", Path(tmp))
-            lib = t.pyroot / "lib/python3.12"
-            lib.mkdir(parents=True)
-            config = lib / "_sysconfigdata__linux_aarch64-linux-gnu.py"
-            binary = t.pyroot / "bin/python3"
-            binary.parent.mkdir()
-            binary.write_bytes(b"interpreter")
-            source = "/Users/test/Build Folder"
-            settings = {"CC": source + "/bin/clang", "SIZEOF_VOID_P": 8,
-                        "CFLAGS": "-I" + source + "/include", "prefix": "/"}
-            config.write_text("build_time_vars = " + repr(settings))
-            build_python.portable_sysconfig(lib, [(source, "/violet"), (source + "/bin/clang", "clang")])
-            result = ast.literal_eval(ast.parse(config.read_text()).body[0].value)
-            self.assertEqual(result, dict(settings, CC="clang", CFLAGS="-I/violet/include"))
-            self.assertFalse(build_python.runtime_current(t))
-            t.python_build.mkdir()
-            stamp = t.python_build / ".installed-runtime"
-            stamp.write_text(build_python.runtime_stamp(t))
-            self.assertTrue(build_python.runtime_current(t))
-            binary.write_bytes(b"old interpreter")
-            self.assertFalse(build_python.runtime_current(t))
-            binary.write_bytes(b"interpreter")
-            config.write_text("build_time_vars = " + repr(settings))
-            self.assertFalse(build_python.runtime_current(t))
-
     def test_build_musl_clones_verified_hermetic_sysroot_without_network(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -344,23 +316,23 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
                 musl_libc_bytes=b"hermetic-musl-libc-bytes",
             )
             work = base / "work-out/aarch64"
-            t = build_python.Target(
+            t = build_musl.Target(
                 "aarch64",
-                build_python.TARGETS["aarch64"].flags,
+                build_musl.TARGETS["aarch64"].flags,
                 "aarch64-linux-musl",
                 "aarch64-android",
                 work,
             )
             with patch.dict(os.environ, {"VIOLET_TOOLCHAIN_DIR": str(tc_root)}), \
-                    patch.object(build_python, "fetch", side_effect=AssertionError("must not fetch")):
-                build_python.build_musl(t)
+                    patch.object(build_musl, "fetch", side_effect=AssertionError("must not fetch")):
+                build_musl.build_musl(t)
             self.assertEqual((t.sysroot / "lib/libc.a").read_bytes(), b"hermetic-musl-libc-bytes")
             self.assertTrue((t.sysroot / ".violet-musl-key").is_file())
             self.assertTrue(os.access(str(t.sysroot / "lib/libc.a"), os.W_OK))
             # Tampered libc.a sha256 fails verification.
             (tc_root / "sysroot/aarch64-unknown-linux-musl/lib/libc.a").write_bytes(b"corrupted")
             with patch.dict(os.environ, {"VIOLET_TOOLCHAIN_DIR": str(tc_root)}):
-                self.assertIsNone(build_python._verified_hermetic_musl_sysroot(t))
+                self.assertIsNone(build_musl._verified_hermetic_musl_sysroot(t))
 
 
 class AgentBuildAndEmuTests(unittest.TestCase):
@@ -377,8 +349,6 @@ class AgentBuildAndEmuTests(unittest.TestCase):
                 split_resources=base / "Violet Agent Preview.app/Contents/Resources/toolchain",
             )
             shutil.copytree(ROOT / "tools/agent-workspace", repo / "tools/agent-workspace")
-            (repo / "apps/lib/python").mkdir(parents=True)
-            (repo / "apps/lib/python/violet.py").write_text("# stub\n")
             (repo / "apps/lib/violet").mkdir(parents=True)
             (repo / "apps/Cargo.lock").write_text("# lock\n")
             (repo / "tools/agent-example/stopwatch/src").mkdir(parents=True)

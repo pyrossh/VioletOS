@@ -135,25 +135,14 @@ class Emulator(unittest.TestCase):
 
 
 class AppBuild(unittest.TestCase):
-    """The open apps' build for each architecture (tools/build_initfs.py, tools/build_python.py)."""
+    """The open apps' build for each architecture (tools/build_initfs.py, tools/build_musl.py)."""
 
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(HERE.parents[1] / "tools"))
         import build_initfs
-        import build_python
-        cls.initfs, cls.python = build_initfs, build_python
-
-    def test_cached_python_uses_builder_api(self):
-        api = "lib/python3.12/violet.py"
-        cache = "lib/python3.12/__pycache__/violet.cpython-312.pyc"
-        files = {"bin/python3": (b"interpreter", 0o100755), api: (b"old", 0o100644), cache: (b"old", 0o100644)}
-        self.initfs.refresh_python_api(files)
-        self.assertEqual(files[api][0], (self.initfs.ROOT / "apps/lib/python/violet.py").read_bytes())
-        self.assertNotIn(cache, files)
-        empty = {}
-        self.initfs.refresh_python_api(empty)
-        self.assertFalse(empty)
+        import build_musl
+        cls.initfs, cls.musl = build_initfs, build_musl
 
     def test_aarch32_keeps_the_original_choices(self):
         a = self.initfs.ARCHES["aarch32"]
@@ -161,16 +150,14 @@ class AppBuild(unittest.TestCase):
         self.assertEqual(a["cpu"], ["-C", "target-cpu=cortex-a53", "-C", "target-feature=+neon"])
         self.assertEqual(a["go"], {"GOARCH": "arm", "GOARM": "7"})
         self.assertEqual(a["loader"], self.initfs.LOADER)
-        t = self.python.TARGETS["aarch32"]
-        self.assertEqual((t.flags, t.triple, t.sysroot, t.pyroot), (self.python.FLAGS, "arm-linux-musleabihf",
-                                                                     self.python.SYSROOT, self.python.PYROOT))
-        self.assertEqual(t.wrapper, self.python.WORK / "bin/arm-linux-musleabihf-cc")
-        self.assertEqual(a["c_flags"], self.python.FLAGS.split())
+        t = self.musl.TARGETS["aarch32"]
+        self.assertEqual((t.flags, t.triple, t.sysroot), (self.musl.FLAGS, "arm-linux-musleabihf", self.musl.SYSROOT))
+        self.assertEqual(a["c_flags"], self.musl.FLAGS.split())
 
     def test_aarch64_is_armv8_0_in_its_own_directories(self):
         sys.path.insert(0, str(HERE.parents[0] / "board"))
         import board
-        a, t = self.initfs.ARCHES["aarch64"], self.python.TARGETS["aarch64"]
+        a, t = self.initfs.ARCHES["aarch64"], self.musl.TARGETS["aarch64"]
         self.assertEqual(a["target"], board.ARCHES["aarch64"]["app_rust_target"])
         self.assertEqual(self.initfs.ARCHES["aarch32"]["target"], board.ARCHES["aarch32"]["app_rust_target"])
         self.assertIn("-mno-outline-atomics", t.flags)
@@ -179,7 +166,7 @@ class AppBuild(unittest.TestCase):
         self.assertEqual(a["c_flags"], t.flags.split())
         self.assertEqual(a["go"], {"GOARCH": "arm64"})
         self.assertEqual(a["loader"], "lib/ld-musl-aarch64.so.1")
-        self.assertTrue(str(t.sysroot).startswith(str(self.python.WORK / "aarch64")))
+        self.assertTrue(str(t.sysroot).startswith(str(self.musl.WORK / "aarch64")))
         self.assertNotEqual(a["seal"], self.initfs.ARCHES["aarch32"]["seal"])
 
     def test_the_release_gate_refuses_what_it_cannot_check(self):

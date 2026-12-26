@@ -2,13 +2,12 @@
 at 0x4a000000 for the Open Runtime. Each folder in apps/open becomes /apps/NAME.
 A folder with main.rs is built as a static Rust std program for
 armv7-unknown-linux-musleabihf, and one with main.go as a Go program for
-linux/arm (GOARM=7); any other files are copied as they are, so a script with
-a #! line runs without a build step.
+linux/arm (GOARM=7), which only the tests' programs use: apps are written in
+Rust. Any other files are copied as they are.
 
 VIOLET_ARCH=aarch64 builds the same image for AArch64 programs instead
 (aarch64-unknown-linux-musl, Go linux/arm64, C against the AArch64 musl that
-tools/build_python.py builds, Python from its AArch64 tree), for the AArch64
-system's image (targets/qemu64/stack.py). ARCHES below holds every
+tools/build_musl.py builds), for the AArch64 system's image (targets/qemu64/stack.py). ARCHES below holds every
 architecture-specific choice; the AArch32 ones are the build's original values.
 """
 from pathlib import Path
@@ -41,7 +40,7 @@ CPU_FLAGS = ["-C", "target-cpu=cortex-a53", "-C", "target-feature=+neon"]
 
 # Each architecture's app build. NEON is part of AArch64 (no feature to add);
 # its atomics stay ARMv8.0 load/store-exclusive (no LSE, which the A53 lacks,
-# and no run-time HWCAP probe), as for its C library (tools/build_python.py).
+# and no run-time HWCAP probe), as for its C library (tools/build_musl.py).
 ARCHES = {
     "aarch32": {"target": TARGET, "cpu": CPU_FLAGS,
                 "cflags": "--target=armv7-linux-musleabihf -march=armv7-a -mfpu=neon -mfloat-abi=hard",
@@ -429,11 +428,11 @@ def build_go(folder, out, arch="aarch32"):
 def c_toolchain(arch="aarch32"):
     """clang from the hermetic toolchain (or Android NDK) with the musl sysroot."""
     sys.path.insert(0, str(ROOT / "tools"))
-    import build_python
+    import build_musl
     clang = tc.find_llvm_bin("clang", repo=ROOT)
     if clang is None:
         raise SystemExit("Install the hermetic toolchain or Android NDK (clang not found)")
-    t = build_python.TARGETS[arch]
+    t = build_musl.TARGETS[arch]
     sysroot = t.sysroot
     if not (sysroot / "lib/libc.a").exists():
         hermetic_sysroot = tc.find_musl_sysroot(arch, repo=ROOT)
@@ -441,7 +440,7 @@ def c_toolchain(arch="aarch32"):
             sysroot = hermetic_sysroot
         else:
             raise SystemExit("Build the musl sysroot first: " + f"VIOLET_ARCH={arch} "
-                             + "python3 tools/build_python.py musl")
+                             + "python3 tools/build_musl.py")
     builtins = tc.find_builtins(arch, clang_bin=clang, repo=ROOT)
     if builtins is None:
         raise SystemExit(f"Missing compiler-rt builtins ({t.builtins})")
@@ -570,13 +569,13 @@ def loader_source(source, copy):
 
 def musl_loader(arch="aarch32"):
     """musl's shared libc.so, which is also its dynamic loader, built once
-    (out of tree, from the musl source tools/build_python.py fetches) into
+    (out of tree, from the musl source tools/build_musl.py fetches) into
     build/open-toolchain/musl-shared (build/open-toolchain/aarch64/musl-shared).
     Only images that set VIOLET_OPEN_LDSO=1 (make test-abi) ship it, as
     /lib/ld-musl-armhf.so.1 (/lib/ld-musl-aarch64.so.1)."""
     sys.path.insert(0, str(ROOT / "tools"))
-    import build_python
-    t = build_python.TARGETS[arch]
+    import build_musl
+    t = build_musl.TARGETS[arch]
     work = t.work / "musl-shared"
     lib = work / "lib/libc.so"
     built = work / LOADER_MARKER
@@ -587,13 +586,13 @@ def musl_loader(arch="aarch32"):
         shutil.rmtree(work)
     t = t.plain()   # musl's configure and Makefile split paths with spaces
     work = t.work / "musl-shared"
-    source = loader_source(build_python.fetch(build_python.MUSL, t.work), t.work / "musl-loader-src")
-    clang_bin = tc.find_llvm_bin("clang", repo=ROOT) or (build_python.ndk_bin() / "clang")
-    ar_bin = tc.find_llvm_bin("llvm-ar", repo=ROOT) or (build_python.ndk_bin() / "llvm-ar")
-    ranlib_bin = tc.find_llvm_bin("llvm-ranlib", repo=ROOT) or (build_python.ndk_bin() / "llvm-ranlib")
-    builtins = build_python.plain(tc.find_builtins(arch, clang_bin=clang_bin, repo=ROOT) or build_python.builtins_for(t))
-    clang_p = build_python.plain(clang_bin)
-    tools = {"AR": str(build_python.plain(ar_bin)), "RANLIB": str(build_python.plain(ranlib_bin))}
+    source = loader_source(build_musl.fetch(build_musl.MUSL, t.work), t.work / "musl-loader-src")
+    clang_bin = tc.find_llvm_bin("clang", repo=ROOT) or (build_musl.ndk_bin() / "clang")
+    ar_bin = tc.find_llvm_bin("llvm-ar", repo=ROOT) or (build_musl.ndk_bin() / "llvm-ar")
+    ranlib_bin = tc.find_llvm_bin("llvm-ranlib", repo=ROOT) or (build_musl.ndk_bin() / "llvm-ranlib")
+    builtins = build_musl.plain(tc.find_builtins(arch, clang_bin=clang_bin, repo=ROOT) or build_musl.builtins_for(t))
+    clang_p = build_musl.plain(clang_bin)
+    tools = {"AR": str(build_musl.plain(ar_bin)), "RANLIB": str(build_musl.plain(ranlib_bin))}
     work.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, CC=f"{clang_p} {t.flags}", **tools)
     subprocess.run([source / "configure", "--prefix=/", f"--target={t.triple}", "--disable-static"],
@@ -611,8 +610,8 @@ def stripped(lib):
     strip = tc.find_llvm_bin("llvm-strip", repo=ROOT)
     if strip is None:
         sys.path.insert(0, str(ROOT / "tools"))
-        import build_python
-        strip = build_python.ndk_bin() / "llvm-strip"
+        import build_musl
+        strip = build_musl.ndk_bin() / "llvm-strip"
     out = lib.with_name(lib.name + ".stripped")
     subprocess.run([strip, "--strip-all", lib, "-o", out], check=True)
     return out.read_bytes()
@@ -624,8 +623,8 @@ def build_c_dynamic(folder, out, arch="aarch32"):
     if os.environ.get("VIOLET_OPEN_LDSO") != "1":
         raise SystemExit("dynamically linked programs need VIOLET_OPEN_LDSO=1")
     sys.path.insert(0, str(ROOT / "tools"))
-    import build_python
-    t = build_python.TARGETS[arch]
+    import build_musl
+    t = build_musl.TARGETS[arch]
     clang, flags, _, _ = c_toolchain(arch)
     sysroot = Path(next(f[10:] for f in flags if str(f).startswith("--sysroot=")))
     lib = musl_loader(arch)
@@ -763,8 +762,7 @@ def pack_manifests(apps):
 def envelope(manifest_text, program):
     """An Agent-built program with its manifest after it (the manifest, its
     u16 LE length, "VMF1"), as runtime/open/policy.rs `envelope` reads it.
-    At the end, so the program still starts as itself (the Mac tells a
-    Python app by its "#!")."""
+    At the end, so the program still starts as itself."""
     import struct
     body = "".join(line + "\n" for line in read_manifest(manifest_text, "manifest")).encode()
     return program + body + struct.pack("<H", len(body)) + b"VMF1"
@@ -779,8 +777,6 @@ def entry(name, data, mode, mtime=0):
     return blob + bytes(-len(blob) % 4)
 
 
-# Test programs left out of the handset image, which must fit its boot partition
-# (Python alone is 17 MB); QEMU runs them all.
 def release_gate(files, fixed_ok, allow_fixed, arch="aarch32"):
     """tools/elf_check.py over every ELF file in the image ({name: (bytes,
     mode)}), wherever it is: execve runs any of them. Returns the programs let
@@ -814,28 +810,17 @@ def refused_by_class(elves, arch, inspect):
     return out
 
 
-HANDSET_SKIP = {"gonet", "pyhello", "pynet", "pypaint", "pytone"}
+# Test programs left out of the handset image, which must fit its boot partition; QEMU runs them all.
+HANDSET_SKIP = {"gonet"}
 
 
-def refresh_python_api(files):
-    """The cached interpreter can predate the SDK used by the Mac app builder."""
-    if "bin/python3" not in files:
-        return
-    files["lib/python3.12/violet.py"] = ((ROOT / "apps/lib/python/violet.py").read_bytes(), 0o100644)
-    for name in list(files):
-        if name.startswith("lib/python3.12/__pycache__/violet.") and name.endswith(".pyc"):
-            del files[name]
-
-
-def main(out, python=True, compress=False, skip=(), arch=None, bundle_python=False, board=None):
+def main(out, compress=False, skip=(), arch=None, board=None):
     """compress=True writes "VGZ1", the gzip length, then the gzip of the
     archive (the handset carries it compressed in its boot image's ramdisk).
     `arch` is the programs' architecture: VIOLET_ARCH (aarch64) unless given.
     `board` ("play" or "pure", else VIOLET_WHATS_NEW_BOARD) is the handset whose features of
     "What's new" are packed; without one the notes are packed whole (QEMU)."""
     arch = arch_of(arch)
-    sys.path.insert(0, str(ROOT / "tools"))
-    import build_python
     out = Path(out)
     work = out.parent / "initfs-build"
     work.mkdir(parents=True, exist_ok=True)
@@ -1049,40 +1034,6 @@ def main(out, python=True, compress=False, skip=(), arch=None, bundle_python=Fal
         titles.append("meter\tMeter")
     files["apps/.home"] = ("\n".join(titles).encode() + b"\n", 0o100644)
     files["apps/.manifests"] = (pack_manifests([a for a in apps if a.is_dir() and built(a.name)]).encode(), 0o100644)
-    # Python from tools/build_python.py, when it has been built.
-    extra = os.environ.get("VIOLET_INITFS_EXTRA")
-    # VIOLET_OPEN_NO_PYTHON=1 leaves Python out, as on the handset (make test-agent installs it as a package).
-    python = python and os.environ.get("VIOLET_OPEN_NO_PYTHON") != "1"
-    if not bundle_python and not extra and python and (build_python.TARGETS[arch].pyroot / "bin/python3").exists():
-        target = build_python.TARGETS[arch]
-        if not build_python.runtime_current(target):
-            build_python.build_python(target)
-        extra = str(target.pyroot)
-        # A python3 linked before the current rules (fixed address, or RELRO not sealed) is relinked, not shipped.
-        stale = elf_check.inspect((Path(extra) / "bin/python3").read_bytes())
-        if stale is not None and not allow_fixed and (elf_check.problems(stale) or not stale["pie"]):
-            raise SystemExit(f"{extra}/bin/python3 was linked before the current release rules "
-                             f"({'; '.join(elf_check.problems(stale)) or 'not position-independent'}): "
-                             "relink it with python3 tools/build_python.py python (or set VIOLET_OPEN_NO_PYTHON=1)")
-    if extra:
-        # A prepared tree (for example /bin/python3 and /lib) merged at the root.
-        for path in sorted(Path(extra).rglob("*")):
-            if path.is_file():
-                rel = str(path.relative_to(extra))
-                files[rel] = (path.read_bytes(), 0o100755 if os.access(path, os.X_OK) else 0o100644)
-        if Path(extra) == build_python.TARGETS[arch].pyroot:
-            refresh_python_api(files)
-        if "bin/python3" in files and "lib/python3.12/violet.py" in files and "lib/python3.12/violet_font.bin" not in files:
-            from build_python_package import font
-            files["lib/python3.12/violet_font.bin"] = (font(), 0o100644)
-    if bundle_python and python:
-        from build_python_package import runtime_files
-        target = build_python.TARGETS[arch]
-        binary = target.pyroot / "bin/python3"
-        if (not build_python.runtime_current(target) or not build_python.has_https(binary)
-                or build_python.stale(binary, not allow_fixed)):
-            build_python.build_python(target)
-        files.update(runtime_files(arch))
     # musl's dynamic loader, for dynamically linked programs (make test-abi).
     if os.environ.get("VIOLET_OPEN_LDSO") == "1":
         files[ARCHES[arch]["loader"]] = (stripped(musl_loader(arch)), 0o100755)

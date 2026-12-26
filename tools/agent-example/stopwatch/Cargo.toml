@@ -5,3 +5,8 @@ edition = "2021"
 
 [dependencies]
 violet.workspace = true
+
+# Not used here: it puts the crates behind violet's HTTPS in the workspace's lock, so setup
+# downloads them and an app that turns on `net` builds offline.
+[features]
+net = ["violet/net"]

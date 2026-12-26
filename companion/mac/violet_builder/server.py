@@ -2,13 +2,13 @@
 
 Protocol (one JSON object per line on stdin/stdout):
   Swift -> Server:
-    {"cmd": "build", "id": N, "request": "...", "lang": null|"python"|"rust"}
+    {"cmd": "build", "id": N, "request": "..."}
     {"cmd": "cancel", "id": N}
   Server -> Swift:
     {"ev": "ready", "port": 8080, "model": "flint"}
     {"ev": "progress", "id": N, "detail": "..."}
     {"ev": "install", "id": N, "name": "...", "title": "...", "path": "..."}
-    {"ev": "done", "id": N, "ok": true|false, "summary": "...", "seconds": 4.2, "lang": "python"}
+    {"ev": "done", "id": N, "ok": true|false, "summary": "...", "seconds": 4.2}
 """
 from __future__ import annotations
 
@@ -65,22 +65,20 @@ def main() -> int:
         req_id = msg.get("id", 0)
         if cmd == "build":
             request = str(msg.get("request") or "").strip()
-            lang = msg.get("lang")
             res = build_app_local(
                 request,
                 args.workspace.resolve(),
                 port=args.port,
                 model=args.model,
-                lang=lang,
                 host_python=args.host_python,
                 on_progress=lambda detail: emit(ev="progress", id=req_id, detail=detail),
             )
             if res.ok and res.path:
                 emit(ev="install", id=req_id, name=res.name, title=res.title, path=res.path)
-                emit(ev="done", id=req_id, ok=True, lang=res.lang, seconds=res.total_s,
-                     summary=f"Built {res.title} ({res.lang}) in {res.total_s:.1f}s.")
+                emit(ev="done", id=req_id, ok=True, seconds=res.total_s,
+                     summary=f"Built {res.title} in {res.total_s:.1f}s.")
             else:
-                emit(ev="done", id=req_id, ok=False, lang=res.lang, seconds=res.total_s,
+                emit(ev="done", id=req_id, ok=False, seconds=res.total_s,
                      summary=f"Build failed for {res.name}: {res.error[:220]}")
     return 0
 

@@ -10,7 +10,7 @@ what it must do, what the best apps of its kind do with the same information, an
 it in Violet's look. Written before a line of code, kept with the code.
 
 ```
-python/NAME/main.py   the brief is the docstring at the top (both builders: the Mac's and the phone's)
+apps/NAME/src/main.rs   the brief is the //! comment at the top
 ```
 
 The brief is thinking, not ceremony: about 30 lines, done inside the request's minute. An app that changes
@@ -27,7 +27,7 @@ You cannot ask the user: answer these from the request, choose, and write the an
 | --- | --- |
 | **Who and when** | A person and a moment, never "users": "on the doorstep, deciding on a coat". |
 | **The verbs** | At most three, most important first: "check the next hours", "compare tomorrow". They decide what leads. |
-| **The data** | Each thing the app shows, where it comes from on Violet, its unit and how fresh it must be: typed in by the person and kept (`violet.save`); the internet (`caps: net`, a public source that needs no key, such as Open-Meteo for weather); the Mac's model (`caps: llm`); the microphone, the camera, Bluetooth. |
+| **The data** | Each thing the app shows, where it comes from on Violet, its unit and how fresh it must be: typed in by the person and kept (`violet::store::Journal`); the internet (`caps: net`, a public source that needs no key, such as Open-Meteo for weather); the Mac's model (`caps: llm`); the microphone, the camera, Bluetooth. |
 | **The minimum** | What the app must do on the first open to be worth opening at all. |
 | **Not this time** | What a person might expect but this app leaves out, and why (no source for it, it needs a second screen, it is a different app). |
 
@@ -71,8 +71,7 @@ For every pattern worth having from step 2, decide one of three, and say why:
 - **Translate**: the same idea in Violet's language. Colour becomes tone and shape: a coloured temperature bar
   becomes a TILE_DOWN track with an INK span; a status colour becomes a word. An icon becomes a word or a mark
   drawn with `line`, `rect` and `circle` in one stroke width. A gradient becomes a row of marks.
-  The Python font draws plain ASCII and only ‹ › … • ° × ÷ – — ‘ ’ “ ” ← → ↑ ↓ € £ ¥ ± and the middle dot; any
-  other character (é, ✓, the minus sign, emoji) draws "?", so a symbol becomes a word or a drawn mark.
+  A symbol the font may not have (✓, emoji) becomes a word or a drawn mark.
 - **Drop**: it does not serve a verb, or it needs what Violet does not have (maps, video backgrounds, colour).
 
 Then:
@@ -88,7 +87,7 @@ Then:
 
 ## 5. Write the brief
 
-At the top of `main.py`, as its docstring. One fact a line, numbers where they exist; no "clean", "modern" or
+At the top of `src/main.rs`, as its `//!` comment. One fact a line, numbers where they exist; no "clean", "modern" or
 "intuitive". The shape, for a weather app:
 
 ```

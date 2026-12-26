@@ -960,8 +960,7 @@ class BundleRuntimeTests(unittest.TestCase):
             self.assertTrue((rt / "apps" / "shield-demo" / "src.txt").is_file())
             self.assertTrue((rt / "targets" / "qemu" / "open-test-apps" / "sounds" / "src.txt").is_file())
             self.assertTrue((rt / "tools" / "agent-example" / "src.txt").is_file())
-            self.assertTrue((rt / "tools" / "build_python.py").is_file())
-            self.assertTrue((rt / "tools" / "build_python_package.py").is_file())
+            self.assertTrue((rt / "tools" / "build_musl.py").is_file())
             self.assertTrue((rt / "image" / "packages" / "violet_arch.py").is_file())
             self.assertTrue((rt / "targets" / "board" / "board.py").is_file())
 
@@ -1059,7 +1058,7 @@ class BundleRuntimeTests(unittest.TestCase):
             self.assertTrue((rt / "apps" / "Cargo.toml").is_file())
             self.assertTrue((rt / "apps" / "open" / "home" / "src" / "main.rs").is_file())
             self.assertTrue((rt / "apps" / "lib" / "violet" / "Cargo.toml").is_file())
-            self.assertTrue((rt / "tools" / "build_python_package.py").is_file())
+            self.assertTrue((rt / "tools" / "build_musl.py").is_file())
 
 
 class AssembleReleaseAppToolchainTests(unittest.TestCase):

@@ -2,7 +2,7 @@
 
 The phone in QEMU pairs with Violet Agent for macOS through a local relay, as
 in test_agent.py, with the local voice server (companion/mac/voice/violet_voice/host.py)
-enabled. Typed turns stand in for speech. Violet is asked for a Python app: it starts
+enabled. Typed turns stand in for speech. Violet is asked for an app: it starts
 a build task, builds and installs the app on the phone, answers a question while it
 builds, announces the result, and then operates the installed app by sight.
 
@@ -29,7 +29,7 @@ import run
 APP = ROOT / "build/mac-agent/Build/Products/Debug/Violet Agent.app/Contents/MacOS/Violet Agent"
 PROFILE = "test-voice"
 SUPPORT = Path.home() / f"Library/Application Support/Violet Agent {PROFILE}"
-ASK = "Make me a coin flip app in Python with one big button."
+ASK = "Make me a coin flip app with one big button."
 CHAT = "While that builds, tell me your name in one sentence."
 TOUCH = "Now open Coin Flip on my phone and flip the coin once."
 
@@ -115,7 +115,7 @@ if not re.search(rf"build {task} done", mac_log()):
     fail("the build did not succeed")
 if not re.search(r"agent: install \S+ -> ok", everything()):
     fail("no app was installed on the phone")
-apps = [n for n in re.findall(r"agent: install (\S+) -> ok", everything()) if n != "python"]
+apps = re.findall(r"agent: install (\S+) -> ok", everything())
 print(f"voice: {', '.join(apps)} installed on the phone", file=sys.stderr)
 result = re.findall(rf"build {task} done in \d+ s: (.*)", mac_log())[0]
 until("the announcement", lambda: "agent: " + result + "\n" in mac_log(), 90)
@@ -125,7 +125,7 @@ until("a phone task", lambda: re.search(r"task (\d+) \(phone\): running", mac_lo
 ptask = re.findall(r"task (\d+) \(phone\): running", mac_log())[-1]
 until("the phone task finished", lambda: re.search(rf"task {ptask} \(phone\): (done|failed|cancelled)", mac_log()), 240)
 outcome = re.findall(rf"task {ptask} \(phone\): (\w+) (.*)", mac_log())[-1]
-started = re.search(r"\[open\] started /bin/python3|\[open\] started /apps/coin-flip", everything())
+started = re.search(r"\[open\] started /apps/coin-?flip", everything())
 print(f"voice: phone task {ptask}: {outcome[0]}: {outcome[1][:140]}" + (" (the app was opened)" if started else ""), file=sys.stderr)
 if outcome[0] != "done" or not started:
     fail("the phone task did not open the app and finish")
@@ -144,7 +144,6 @@ def main():
     if b"violet-relay.test" not in cpio:
         raise SystemExit("Build the image as make test-agent does (make test-voice does)")
     subprocess.run([sys.executable, str(ROOT / "tools/agent_build.py"), "setup"], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([sys.executable, str(ROOT / "tools/build_python_package.py")], check=True)
     with socket.socket() as t, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
         t.bind(("127.0.0.1", 0)); u.bind(("127.0.0.1", 0))
         port, stun = t.getsockname()[1], u.getsockname()[1]

@@ -67,12 +67,11 @@ class VioletEmuTests(unittest.TestCase):
 
         args_abuild = parser.parse_args([
             "ctl", "apps", "build", "notes",
-            "--title", "Notes", "--language", "python", "--workspace", "/tmp/ws",
+            "--title", "Notes", "--workspace", "/tmp/ws",
         ])
         self.assertEqual(args_abuild.apps_cmd, "build")
         self.assertEqual(args_abuild.name, "notes")
         self.assertEqual(args_abuild.title, "Notes")
-        self.assertEqual(args_abuild.language, "python")
         self.assertEqual(args_abuild.workspace, "/tmp/ws")
 
     def test_control_json_pid_liveness(self) -> None:
@@ -216,7 +215,7 @@ class VioletEmuTests(unittest.TestCase):
                 ])
                 rc4 = violet_emu.main([
                     "ctl", "--support-dir", str(support),
-                    "apps", "build", "notes", "--language", "python", "--workspace", str(ws_dir),
+                    "apps", "build", "notes", "--workspace", str(ws_dir),
                 ])
 
             self.assertEqual((rc1, rc2, rc3, rc4), (0, 0, 0, 0))
@@ -234,7 +233,6 @@ class VioletEmuTests(unittest.TestCase):
             self.assertEqual(recorded[3][:3], ("POST", "/v1/apps/build", f"Bearer {expected_token}"))
             self.assertEqual(recorded[3][3], {
                 "name": "notes",
-                "language": "python",
                 "workspacePath": str(ws_dir.resolve()),
             })
 

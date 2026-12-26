@@ -320,25 +320,5 @@ class ElfCheck(unittest.TestCase):
         self.assertEqual(build_initfs.release_gate({"usr/bin/helper": (static_pie([]), 0o100755)}, set(), False), [])
         self.assertEqual(build_initfs.release_gate({"usr/bin/helper": (fixed, 0o100755)}, set(), True), ["usr/bin/helper"])
 
-    def test_the_python_package_is_gated(self):
-        import build_python_package
-        import os
-        import tempfile
-        if os.environ.get("VIOLET_OPEN_PIE") == "0":
-            self.skipTest("VIOLET_OPEN_PIE=0")
-        target = build_python_package.build_python.TARGETS["aarch32"]
-        saved = target.pyroot
-        try:
-            with tempfile.TemporaryDirectory(prefix="violet-pypkg-") as work:
-                target.pyroot = Path(work)
-                (Path(work) / "bin").mkdir()
-                for program, why in ((elf(2, SHIPPED), "not position-independent"),
-                                     (static_pie([], sealed=False), "does not seal its RELRO")):
-                    (Path(work) / "bin/python3").write_bytes(program)
-                    with self.assertRaisesRegex(SystemExit, why):
-                        build_python_package.archive("aarch32")
-        finally:
-            target.pyroot = saved
-
 if __name__ == "__main__":
     unittest.main()

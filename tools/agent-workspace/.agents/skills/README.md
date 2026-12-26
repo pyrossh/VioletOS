@@ -24,5 +24,5 @@ licence (the LICENSE file in its folder).
 | mobile-native | Making an interface feel native on a phone | Emil Kowalski's skills |
 
 The other authors write for the web (CSS, React, browsers). A Violet app is drawn on a 720 x 1600 touch screen
-from Python or Rust: take their principles and checks, not their CSS, and where they and DESIGN.md disagree,
+from Rust: take their principles and checks, not their CSS, and where they and DESIGN.md disagree,
 DESIGN.md wins.

@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_initfs
-import build_python
+import build_musl
 import violet_toolchain as tc
 
 
@@ -20,7 +20,7 @@ def prepare(workspace, arch):
     """Install SQLite's target C headers while setting up a fresh trial workspace."""
     build_initfs.toolchain(arch + "-unknown-linux-musl")
     with tempfile.TemporaryDirectory(dir=workspace) as stage:
-        source = build_python.fetch(build_python.MUSL, Path(stage))
+        source = build_musl.fetch(build_musl.MUSL, Path(stage))
         destination = workspace / "server-sysroot" / arch
         subprocess.run(["make", f"ARCH={arch}", "prefix=/", f"DESTDIR={destination}", "install-headers"],
                        cwd=source, stdout=subprocess.DEVNULL, check=True)

@@ -283,6 +283,22 @@ pub fn sys(line: &str) -> String {
     String::from_utf8_lossy(&buf[..n]).trim().to_string()
 }
 
+/// Ask the user for a power the manifest declares ("net", "mic", "camera", "bluetooth" or "llm"),
+/// waiting up to two minutes for the answer; true if allowed. Ask before the first socket or open
+/// of the device: until the user answers, those fail at once rather than wait.
+pub fn ask(power: &str) -> bool {
+    if std::env::var("VIOLET_FAKE").as_deref() == Ok("1") {
+        return true;
+    }
+    for _ in 0..600 {
+        match sys(&format!("consent {power}")).as_str() {
+            "pending" => std::thread::sleep(std::time::Duration::from_millis(200)),
+            said => return said == "allow",
+        }
+    }
+    false
+}
+
 /// Parse a "key=value key=value" answer.
 pub fn fields(answer: &str) -> std::collections::HashMap<String, String> {
     answer
@@ -477,33 +493,6 @@ impl Pinch {
 /// A line in the system log (the USB diagnostics log on the handset).
 pub fn log(line: &str) {
     sys(&format!("log {line}"));
-}
-
-/// Python apps need /bin/python3, which the handset gets as an installed package.
-/// One built for the other architecture (a 32-bit package kept across the move to
-/// the 64-bit system) cannot run, so it does not count: the Mac installs this one's.
-pub fn has_python() -> bool {
-    let mut head = [0u8; 5];
-    let read = File::open("/bin/python3").and_then(|mut f| f.read_exact(&mut head));
-    read.is_ok() && python_runs_here(&head)
-}
-
-/// An ELF header (its first five bytes) for this architecture's word size.
-fn python_runs_here(head: &[u8; 5]) -> bool {
-    let class = if cfg!(target_pointer_width = "64") { 2 } else { 1 };
-    &head[..4] == b"\x7fELF" && head[4] == class
-}
-
-#[cfg(test)]
-mod interpreter_tests {
-    /// A Python of the other word size (the 32-bit package left on a 64-bit phone) is not Python here.
-    #[test]
-    fn python_of_the_other_architecture_does_not_count() {
-        let (here, other) = if cfg!(target_pointer_width = "64") { (2, 1) } else { (1, 2) };
-        assert!(super::python_runs_here(&[0x7f, b'E', b'L', b'F', here]));
-        assert!(!super::python_runs_here(&[0x7f, b'E', b'L', b'F', other]));
-        assert!(!super::python_runs_here(b"#!/bi"));
-    }
 }
 
 #[cfg(test)]

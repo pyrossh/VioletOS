@@ -594,19 +594,18 @@ class TestTextNormAndLocalUpdates(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
-            app = ws / "python" / "scorekeep"
-            app.mkdir(parents=True)
+            app = ws / "apps" / "scorekeep"
+            (app / "src").mkdir(parents=True)
             (app / "app.txt").write_text("Score Keeper\n")
-            (app / "main.py").write_text("print('v1')\n")
+            (app / "src/main.rs").write_text("fn main() { /* v1 */ }\n")
             (app / "manifest.txt").write_text("caps: net audio-out\n")
 
             found = find_existing_app(ws, "Update my Score Keeper app to add a reset button")
             self.assertIsNotNone(found)
             self.assertEqual(found["name"], "scorekeep")
             self.assertEqual(found["title"], "Score Keeper")
-            self.assertEqual(found["lang"], "python")
             self.assertEqual(found["caps"], ["net", "audio-out"])
-            self.assertIn("print('v1')", found["code"])
+            self.assertIn("/* v1 */", found["code"])
 
             self.assertIsNone(find_existing_app(ws, "Make me a weather app"))
 

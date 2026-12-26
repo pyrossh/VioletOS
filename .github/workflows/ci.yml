@@ -98,7 +98,7 @@ jobs:
           print("id=" + h.hexdigest()[:16])
           ' >> "$GITHUB_OUTPUT"
       # The build's Python packages and the apps' musl C library come from
-      # pinned sources (tools/requirements-sel4.txt, tools/build_python.py),
+      # pinned sources (tools/requirements-sel4.txt, tools/build_musl.py),
       # so they are kept between runs instead of rebuilt (up to a minute each
       # on a slow runner).
       - name: Name the host Python
@@ -113,7 +113,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/open-toolchain/aarch64/sysroot
-          key: musl64-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ hashFiles('tools/build_python.py', 'targets/qemu64/musl.py') }}
+          key: musl64-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ hashFiles('tools/build_musl.py', 'targets/qemu64/musl.py') }}
       - name: Cache the Rust apps' build and Swift test CAS
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

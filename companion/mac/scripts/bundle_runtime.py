@@ -81,14 +81,12 @@ REQUIRED_FILES = (
     "tools/chariot-host/build_server.py",
     "tools/chariot-host/deploy.py",
     "tools/chariot-host/host.py",
-    "tools/build_python.py",
-    "tools/build_python_package.py",
+    "tools/build_musl.py",
     "image/packages/violet_arch.py",
     "targets/board/board.py",
     "targets/moto-g-pure/credential.rs",
     "docs/missions.json",
     "docs/leaderboard.json",
-    "apps/lib/python/violet.py",
     "apps/Cargo.toml",
     "apps/Cargo.lock",
 )
@@ -239,17 +237,12 @@ def bundle_runtime(repo_root: Path, resources_dir: Path) -> dict:
         if src.is_file():
             _copy_file(src, runtime_dir / rel)
 
-    # 4. Pre-rendered glyph atlas for Python apps (2.1 MB)
-    font_atlas = repo_root / "build/violet-font.bin"
-    if font_atlas.is_file():
-        _copy_file(font_atlas, runtime_dir / "build/violet-font.bin")
-
-    # 5. Third-party notices
+    # 4. Third-party notices
     notices = repo_root / "companion/mac/THIRD_PARTY_NOTICES.txt"
     if notices.is_file():
         _copy_file(notices, resources_dir / "THIRD_PARTY_NOTICES.txt")
 
-    # 6. Deterministic source manifest (used by Violet Agent to sync stale `<support>/os-workspace`)
+    # 5. Deterministic source manifest (used by Violet Agent to sync stale `<support>/os-workspace`)
     manifest = write_runtime_manifest(runtime_dir)
     clear_xattrs(runtime_dir)
 

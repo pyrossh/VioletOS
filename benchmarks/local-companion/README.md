@@ -35,35 +35,18 @@ The [baseline directory](baseline/) contains earlier exploratory runs with diffe
 
 Earlier baselines use mocked phone, install, deployment or publication boundaries where applicable. Historical scripts are text snapshots with normalized paths. Runtime logs, model reasoning, personal profiles and caches are excluded.
 
-## Replay or generate
+## Replay
 
-Run from the VioletOS checkout on macOS with Python 3.12 and its sandbox-exec utility. Use a prepared Violet font atlas from a Python package build, or generate it with the repository's font_atlas example. The runner uses a fresh workspace under /private/tmp, prints its path, and keeps sources, artifact and results.jsonl there for inspection. A failing replay exits 1. Repeating a failed submission is an expected outcome for six of the twelve entries above.
-
-```sh
-ROOT="$PWD"
-mkdir -p "$ROOT/build"
-(cd apps && cargo run --release --example font_atlas -p violet -- "$ROOT/build/violet-font.bin")
-BENCH=benchmarks/local-companion/run.py
-python3.12 "$BENCH" replay hard nano dispatch --font build/violet-font.bin
-python3.12 "$BENCH" replay ladder qwen outbox --font build/violet-font.bin
-```
-
-For a fresh Qwen run, use the Python environment containing mlx-vlm and the companion's Rose dependencies. Pass the existing local model snapshot. The separate --host-python option selects the interpreter used to build and run generated apps (default /opt/homebrew/bin/python3.12).
+These runs built Python apps, which VioletOS no longer runs: apps are written in Rust. The submissions, prompts, judges and records stay here as evidence. The runner that replayed them (`run.py`), and the Python builder it called, are in the repository's history up to commit f463ad0a:
 
 ```sh
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "$MODEL_PYTHON" "$BENCH" generate hard qwen stock \
-  --checkpoint "$QWEN_SNAPSHOT" --font build/violet-font.bin
+git worktree add ../violetos-python-bench f463ad0a
 ```
 
-For Inkling, start the loopback OpenAI-compatible adapter from the [nanoattention v0.3.4 release](https://github.com/justrach/nanoattention/releases/tag/v0.3.4), commit b5f30899256a62a8095a61c06825faefade18c99. Supply local paths to the native binary, the thinkingmachines/Inkling-2-Mini snapshot and the incoai/Inkling-2-Mini-DFlash2 draft. The model alias exposed by that adapter is flint.
+Its README has the replay and generate commands. The original machine had a 14-core M4 Pro and 64 GiB unified memory. The original builder checkout was c83b09147d9eab0a2b497d626c9d2228e26e43f8. Replaying or regenerating measures a new run.
+
+[suite/runner.py](suite/runner.py) measures the current builder ([violet_builder](../../companion/mac/violet_builder)) on 42 Rust apps. Start the companion's local model, then:
 
 ```sh
-HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 "$MODEL_PYTHON" "$NANO_SRC/tools/inkling_adapter.py" "$INKLING_SNAPSHOT" \
-  --engine native --binary "$NANO_BINARY" --draft "$DFLASH_SNAPSHOT" \
-  --knobs "$NANO_SRC/src/mega/presets/inkling.json" --loop-passes 3 --loopcd off \
-  --context 32768 --max-tokens 4096 --port 8080
-# In a second terminal, from the VioletOS checkout
-python3.12 benchmarks/local-companion/run.py generate hard nano stock --font build/violet-font.bin --port 8080
+python3 benchmarks/local-companion/suite/runner.py --split train --port 8080
 ```
-
-Stop the adapter after the run. Each generate invocation warms its backend before timing the task. Pick the suite and task from the table and the corresponding prompts directory. The original machine had a 14-core M4 Pro and 64 GiB unified memory. The original builder checkout was c83b09147d9eab0a2b497d626c9d2228e26e43f8. The reusable runner builds with the current checkout. Replaying or regenerating measures a new run.

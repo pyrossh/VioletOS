@@ -24,7 +24,7 @@ pub mod wifi;
 
 pub use canvas::{mix, rgb, Canvas, Color, Rect};
 pub use compositor::Compositor;
-pub use device::{events, enable_multitouch, fields, hand_wait, home, log, sys, A_HAND, A_HAND_LINES, TOUCH_THE_PHONE, Event, Events, Pinch, PinchEvent, Screen, H, MT_DOWN, MT_MOVE, MT_UP, W};
+pub use device::{ask, events, enable_multitouch, fields, hand_wait, home, log, sys, A_HAND, A_HAND_LINES, TOUCH_THE_PHONE, Event, Events, Pinch, PinchEvent, Screen, H, MT_DOWN, MT_MOVE, MT_UP, W};
 pub use haptic::haptic;
 pub use text::{Face, Fonts};
 
@@ -63,8 +63,6 @@ pub fn header(c: &mut Canvas, fonts: &Fonts, title: &str) {
     fonts.regular(48.0).draw(c, title, 40, 214, colors::INK);
 }
 
-#[cfg(feature = "python-https")]
-mod python_https;
 
 /// App-bound wrapping under the authenticated OS storage key.
 pub mod credential_vault;

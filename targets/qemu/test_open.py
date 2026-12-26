@@ -3,10 +3,10 @@
 A scripted viewer taps each test program's icon on Home in turn (they live in
 targets/qemu/open-test-apps and `make test-open` builds them into the image),
 reading what it prints from the Open Runtime's log: Rust std (hello), C on musl
-(chello), Go (gohello) and Python (pyhello). "canvas" (Rust) and "pypaint"
-(Python) draw through /dev/violet/screen and answer taps; "canvas" also leaves
-for Home through /dev/violet/sys and keeps its frame when reopened. "pytone"
-streams PCM to /dev/violet/audio, checked at the emulated sound card.
+(chello) and Go (gohello), and TCP from Rust (rnet) and Go (gonet). "canvas"
+draws through /dev/violet/screen, answers taps, leaves for Home through
+/dev/violet/sys and keeps its frame when reopened. "rtone" streams PCM to
+/dev/violet/audio, checked at the emulated sound card.
 Programs whose toolchain was not available when the image was built are
 reported as skipped.
 """
@@ -85,34 +85,25 @@ def console(name, timeout=60):
 until("Open Runtime ready", lambda: "[open] ready" in everything(), 60)
 until("Home", lambda: "home: ready" in everything(), 60)
 time.sleep(3)  # Let Home finish starting services.
-for name in ("hello", "chello", "gohello", "pyhello", "pynet", "gonet"):
+for name in ("hello", "chello", "gohello", "rnet", "gonet"):
     if name in PRESENT:
         console(name)
 
-if "pytone" in PRESENT:
+if "rtone" in PRESENT:
     n = home_shown()
-    start("pytone")
+    start("rtone")
     peak = frames = sound = 0
     deadline = time.monotonic() + 60
-    while "pytone done" not in everything():
+    while "rtone done" not in everything():
         if time.monotonic() > deadline:
-            fail("pytone did not finish")
+            fail("rtone did not finish")
         peak, frames, sound = max(peak, card_word(10)), max(frames, card_word(11)), max(sound, card_word(9))
         time.sleep(0.01)
     # 12000 at volume 8 (gain 2920/32768) is about 1069.
     if sound != 6 or frames < 24000 or not 1000 <= peak <= 1100:
         fail(f"PCM stream: sound {sound}, frames {frames}, peak {peak}")
-    until("Home after pytone", lambda: home_shown() > n)
-    print("pytone: passed", file=sys.stderr)
-
-if "pypaint" in PRESENT:
-    start("pypaint")
-    until("pypaint draws", lambda: "pypaint: ready" in everything(), 60)
-    until("pypaint frame", lambda: pixel(10, 100) == 0xff6a3fd1 and pixel(10, 900) == 0xff15102a)
-    tap(400, 1000)
-    until("pypaint square", lambda: pixel(400, 1000) == 0xffffc14d)
-    leave_to_home(lambda: tap(360, 60))
-    print("pypaint: passed", file=sys.stderr)
+    until("Home after rtone", lambda: home_shown() > n)
+    print("rtone: passed", file=sys.stderr)
 
 start("canvas")
 until("canvas draws", lambda: "canvas: drew gradient" in everything())
@@ -142,11 +133,9 @@ CHECKS = {
     "gohello": ["goroutines summed: 102018000", "gc cycles at least 1: true",
                 "timer fired after at least 30ms: true ticks>0: true", "file round trip: written by go <nil>", "go done"],
     # TCP through the host relay to the test's web server, which stands in for example.com.
-    "pynet": ["pynet: resolving example.com -> 198.18.", "pynet: HTTP 200, 84 bytes, title 'Violet test page'"],
+    "rnet": ["rnet: resolving example.com -> 198.18.", "rnet: HTTP 200, 84 bytes, title 'Violet test page'"],
     "gonet": ["gonet: example.com -> [198.18.", "gonet: http://example.com/ -> 200 OK, 84 bytes, title \"Violet test page\"",
               "gonet done"],
-    "pyhello": ["threads: [49995000, 199990000, 449985000, 799980000]", "file round trip: written by python",
-                "zlib: True violet", "slept at least 50 ms: True", "python done"],
 }
 
 
@@ -167,9 +156,8 @@ with TemporaryDirectory() as tmp:
     viewer.write_text(home_grid.viewer(SCRIPT, (original / "initfs.cpio").read_bytes()))
     viewer.chmod(0o755)
     files = image_files(original / "initfs.cpio")
-    python = "bin/python3" in files
     apps = [p.name for p in sorted((ROOT / "targets/qemu/open-test-apps").iterdir()) if p.is_dir()]
-    present = [a for a in apps if f"apps/{a}" in files and (python or not a.startswith("py"))]
+    present = [a for a in apps if f"apps/{a}" in files]
     for name in sorted(set(apps) - set(present)):
         print(f"skipping {name}: its toolchain was not available when the image was built", file=sys.stderr)
     if "hello" not in present or "canvas" not in present:

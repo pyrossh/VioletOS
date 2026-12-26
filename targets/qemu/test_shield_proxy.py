@@ -176,7 +176,7 @@ def main():
             line = relay.stdout.readline()
             port = int(line.strip().rsplit(":", 1)[1])
             env = dict(os.environ, VIOLET_AGENT_RELAY=f"http://127.0.0.1:{port}", VIOLET_AGENT_STUN="off",
-                       VIOLET_OPEN_EXTRA_APPS=str(app.parent), VIOLET_OPEN_SKIP="ladybird,bitchat,music", VIOLET_OPEN_NO_PYTHON="1")
+                       VIOLET_OPEN_EXTRA_APPS=str(app.parent), VIOLET_OPEN_SKIP="ladybird,bitchat,music")
             subprocess.run([sys.executable, str(ROOT / "tools/build_initfs.py"), str(image / "initfs.cpio")], env=env, check=True)
             run.IMAGE = image
             run.machine = functools.partial(run.machine, image)

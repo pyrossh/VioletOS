@@ -1285,16 +1285,8 @@ impl Store {
         }
     }
 
-    fn known_branch(&self, repo: &str) -> Option<String> {
-        self.remote
-            .iter()
-            .find(|r| r.full_name.eq_ignore_ascii_case(repo))
-            .map(|r| r.default_branch.clone())
-    }
-
     /// Fetch an application that is not on the handset: attempt direct GitHub Release ELF
-    /// (or Python `main.py`) download + `install-app` when it has a GitHub repo, otherwise
-    /// hand off to the Agent.
+    /// download + `install-app` when it has a GitHub repo, otherwise hand off to the Agent.
     fn fetch(&mut self, entry: &Entry) {
         if entry.installed || self.fetching.contains_key(&entry.key) {
             return;
@@ -1306,7 +1298,6 @@ impl Store {
             return;
         }
         if let Some(repo) = entry.from.as_deref().and_then(github::normalize_repo) {
-            let branch = self.known_branch(&repo);
             self.fetching.insert(entry.key.clone(), Instant::now());
             self.downloading.insert(entry.key.clone(), github::InstallStage::Checking);
             github::spawn_install(
@@ -1315,7 +1306,6 @@ impl Store {
                 repo,
                 Some(entry.id.clone()),
                 Some(entry.title.clone()),
-                branch,
             );
             return;
         }
@@ -1336,14 +1326,12 @@ impl Store {
         fp::feel::haptic("press");
         self.fetching.insert(entry.key.clone(), Instant::now());
         self.downloading.insert(entry.key.clone(), github::InstallStage::Checking);
-        let branch = self.known_branch(&repo);
         github::spawn_update(
             self.worker_tx.clone(),
             entry.key.clone(),
             repo,
             Some(entry.id.clone()),
             Some(entry.title.clone()),
-            branch,
         );
     }
 
@@ -1472,7 +1460,6 @@ impl Store {
             self.message = "Enter a GitHub owner and repository".into();
             return;
         };
-        let branch = self.known_branch(&repo);
         self.message.clear();
         self.typing = None;
         self.sheet_busy = true;

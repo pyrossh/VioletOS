@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .linter import lint_and_fix_python, lint_and_fix_rust, parse_model_output, route_language
-from .prompts import PYTHON_SYSTEM_PROMPT, RUST_SYSTEM_PROMPT
+from .linter import lint_and_fix_rust, parse_model_output
+from .prompts import SYSTEM_PROMPT
 
 REPO = Path(__file__).resolve().parents[3]
 _STARTER_APPS = frozenset({"example", "tally"})
@@ -46,33 +46,23 @@ def find_existing_app(workspace: Path, request: str) -> dict | None:
     low = text.lower()
     has_edit_intent = bool(_EDIT_INTENT_RE.search(low))
     candidates: list[tuple[int, dict]] = []
-    for lang, root_name, entry_rel in (("python", "python", "main.py"), ("rust", "apps", "src/main.rs")):
-        root = workspace / root_name
-        if not root.is_dir():
+    root = workspace / "apps"
+    for app_dir in sorted(root.iterdir()) if root.is_dir() else ():
+        name = app_dir.name
+        entry = app_dir / "src/main.rs"
+        if not entry.is_file() or (name in _STARTER_APPS and not has_edit_intent):
             continue
-        for app_dir in sorted(root.iterdir()):
-            if not app_dir.is_dir():
-                continue
-            name = app_dir.name
-            entry = app_dir / entry_rel
-            if not entry.is_file():
-                continue
-            if name in _STARTER_APPS and not has_edit_intent:
-                continue
-            title_file = app_dir / "app.txt"
-            title = title_file.read_text(errors="replace").strip() if title_file.is_file() else name.title()
-            for needle in (name.lower(), title.lower()):
-                if len(needle) < 2:
-                    continue
-                if re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", low):
-                    candidates.append((len(needle), {
-                        "name": name,
-                        "title": title or name.title(),
-                        "lang": lang,
-                        "code": entry.read_text(errors="replace"),
-                        "caps": _read_manifest_caps(app_dir),
-                    }))
-                    break
+        title_file = app_dir / "app.txt"
+        title = title_file.read_text(errors="replace").strip() if title_file.is_file() else name.title()
+        for needle in (name.lower(), title.lower()):
+            if len(needle) >= 2 and re.search(rf"(?<![a-z0-9]){re.escape(needle)}(?![a-z0-9])", low):
+                candidates.append((len(needle), {
+                    "name": name,
+                    "title": title or name.title(),
+                    "code": entry.read_text(errors="replace"),
+                    "caps": _read_manifest_caps(app_dir),
+                }))
+                break
     if not candidates:
         return None
     candidates.sort(key=lambda item: item[0], reverse=True)
@@ -84,7 +74,6 @@ class BuildResult:
     ok: bool
     name: str
     title: str
-    lang: str
     path: str = ""
     bytes: int = 0
     total_s: float = 0.0
@@ -142,36 +131,22 @@ def _call_nano(port: int, messages: list[dict], *, model: str = "flint", max_tok
     return content, dt
 
 
-def _write_app_files(workspace: Path, name: str, title: str, lang: str, caps: list[str], code: str) -> Path:
-    if lang == "python":
-        app_dir = workspace / "python" / name
-        app_dir.mkdir(parents=True, exist_ok=True)
-        (app_dir / "app.txt").write_text(title + "\n")
-        (app_dir / "main.py").write_text(code)
-        mf = app_dir / "manifest.txt"
-        if caps:
-            mf.write_text("caps: " + " ".join(caps) + "\n")
-        elif mf.exists():
-            mf.unlink()
-        return app_dir
-    else:
-        app_dir = workspace / "apps" / name
-        (app_dir / "src").mkdir(parents=True, exist_ok=True)
-        (app_dir / "app.txt").write_text(title + "\n")
-        (app_dir / "src" / "main.rs").write_text(code)
-        needs_net = "net" in caps
-        dep = 'violet = { workspace = true, features = ["net"] }' if needs_net else 'violet = { workspace = true }'
-        cargo_toml = (
-            f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n\n'
-            f'[dependencies]\n{dep}\n'
-        )
-        (app_dir / "Cargo.toml").write_text(cargo_toml)
-        mf = app_dir / "manifest.txt"
-        if caps:
-            mf.write_text("caps: " + " ".join(caps) + "\n")
-        elif mf.exists():
-            mf.unlink()
-        return app_dir
+def _write_app_files(workspace: Path, name: str, title: str, caps: list[str], code: str) -> Path:
+    app_dir = workspace / "apps" / name
+    (app_dir / "src").mkdir(parents=True, exist_ok=True)
+    (app_dir / "app.txt").write_text(title + "\n")
+    (app_dir / "src" / "main.rs").write_text(code)
+    dep = 'violet = { workspace = true, features = ["net"] }' if "net" in caps else 'violet = { workspace = true }'
+    (app_dir / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n\n'
+        f'[dependencies]\n{dep}\n'
+    )
+    mf = app_dir / "manifest.txt"
+    if caps:
+        mf.write_text("caps: " + " ".join(caps) + "\n")
+    elif mf.exists():
+        mf.unlink()
+    return app_dir
 
 
 def _run_agent_build(workspace: Path, name: str, host_python: str = "/opt/homebrew/bin/python3.12") -> tuple[bool, dict, str, float]:
@@ -201,7 +176,6 @@ def build_app_local(
     *,
     port: int = 8080,
     model: str = "flint",
-    lang: str | None = None,
     forced_name: str | None = None,
     forced_title: str | None = None,
     seed_code: str | None = None,
@@ -211,7 +185,7 @@ def build_app_local(
     extra_check: Callable[[Path, str], tuple[bool, str]] | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> BuildResult:
-    """Generate, lint, auto-build, and repair a VioletOS Python or Rust app in minimal turns."""
+    """Generate, lint, auto-build, and repair a VioletOS app in minimal turns."""
     t_start = time.monotonic()
     workspace = Path(workspace).resolve()
     if seed_code is None and forced_name is None:
@@ -219,21 +193,16 @@ def build_app_local(
         if existing is not None:
             forced_name = existing["name"]
             forced_title = forced_title or existing["title"]
-            lang = lang or existing["lang"]
             seed_code = existing["code"]
             seed_caps = list(existing["caps"])
-    chosen_lang = lang or route_language(request)
-    sys_prompt = PYTHON_SYSTEM_PROMPT if chosen_lang == "python" else RUST_SYSTEM_PROMPT
-
     user_msg = request.strip()
     if forced_name or forced_title:
         user_msg += f"\nUse app name '{forced_name or 'app'}' and title '{forced_title or 'App'}'."
     if seed_code:
-        fence = "python" if chosen_lang == "python" else "rust"
-        user_msg += f"\n\nExisting source to modify:\n```{fence}\n{seed_code.strip()}\n```"
+        user_msg += f"\n\nExisting source to modify:\n```rust\n{seed_code.strip()}\n```"
 
     messages: list[dict] = [
-        {"role": "system", "content": sys_prompt},
+        {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_msg},
     ]
 
@@ -247,12 +216,12 @@ def build_app_local(
 
     for attempt in range(max_repairs + 1):
         if on_progress:
-            on_progress(f"Generating {chosen_lang} app (attempt {attempt + 1})…")
+            on_progress(f"Generating the app (attempt {attempt + 1})…")
         try:
             effort = "none" if attempt == 0 else "minimal"
             reply, llm_dt = _call_nano(
                 port, messages, model=model,
-                max_tokens=1800 if chosen_lang == "rust" else 1400,
+                max_tokens=1800,
                 reasoning_effort=effort,
                 on_busy=(lambda: on_progress("Waiting for local Inkling to finish its current request…"))
                 if on_progress is not None else None,
@@ -266,16 +235,13 @@ def build_app_local(
         chars_total += len(reply)
         messages.append({"role": "assistant", "content": reply})
 
-        parsed = parse_model_output(reply, chosen_lang, forced_name or last_name, forced_title or last_title)
+        parsed = parse_model_output(reply, forced_name or last_name, forced_title or last_title)
         name = forced_name or parsed.name
         title = forced_title or parsed.title
         last_name, last_title = name, title
 
         merged_caps = list(dict.fromkeys([*(seed_caps or []), *parsed.caps]))
-        if chosen_lang == "python":
-            code, caps, lint_err = lint_and_fix_python(parsed.code, merged_caps)
-        else:
-            code, caps, lint_err = lint_and_fix_rust(parsed.code, merged_caps)
+        code, caps, lint_err = lint_and_fix_rust(parsed.code, merged_caps)
 
         if lint_err:
             last_err = lint_err
@@ -283,9 +249,9 @@ def build_app_local(
             messages.append({"role": "user", "content": f"Fix this error and output the complete JSON + code blocks:\n{lint_err}"})
             continue
 
-        _write_app_files(workspace, name, title, chosen_lang, caps, code)
+        _write_app_files(workspace, name, title, caps, code)
         if on_progress:
-            on_progress(f"Building {name} ({chosen_lang})…")
+            on_progress(f"Building {name}…")
         ok, meta, build_err, b_dt = _run_agent_build(workspace, name, host_python=host_python)
         build_total += b_dt
 
@@ -310,7 +276,6 @@ def build_app_local(
                 ok=True,
                 name=name,
                 title=title,
-                lang=chosen_lang,
                 path=str(meta.get("path", "")),
                 bytes=int(meta.get("bytes", 0)),
                 total_s=round(time.monotonic() - t_start, 2),
@@ -324,14 +289,13 @@ def build_app_local(
         last_err = build_err
         messages.append({
             "role": "user",
-            "content": f"Build/check failed with:\n{build_err}\n\nFix it and output the complete JSON + {chosen_lang} code blocks.",
+            "content": f"Build/check failed with:\n{build_err}\n\nFix it and output the complete JSON + rust code blocks.",
         })
 
     return BuildResult(
         ok=False,
         name=last_name,
         title=last_title,
-        lang=chosen_lang,
         total_s=round(time.monotonic() - t_start, 2),
         llm_s=round(llm_total, 2),
         build_s=round(build_total, 2),

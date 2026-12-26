@@ -51,7 +51,7 @@ def _valid_https_url(raw):
     return None
 
 
-def _resolve_backend_url(src: Path, server: Path, language: str):
+def _resolve_backend_url(src: Path, server: Path):
     """Find the app's deployed HTTPS backend URL from backend_url.txt, deployment.json, or client source."""
     url_file = src / "backend_url.txt"
     if url_file.is_file() and not url_file.is_symlink():
@@ -68,8 +68,7 @@ def _resolve_backend_url(src: Path, server: Path, language: str):
             found = _valid_https_url(meta.get("url"))
             if found:
                 return found
-    files = [src / "main.py"] if language == "Python" else sorted((src / "src").rglob("*.rs"))
-    for f in files:
+    for f in sorted((src / "src").rglob("*.rs")):
         if f.is_file() and not f.is_symlink():
             match = CHARIOT_URL.search(f.read_text(errors="replace"))
             if match:
@@ -117,22 +116,13 @@ def _share(workspace, name, description, run, gh, namespace):
         raise ShareError("Invalid phone publishing namespace.")
     if not NAME.fullmatch(name):
         raise ShareError(f"{name!r} is not an app name (the app's folder name: up to 12 lowercase letters, digits, -).")
-    py_src = workspace / "python" / name
-    rs_src = workspace / "apps" / name
-    has_py = (py_src / "main.py").is_file()
-    has_rs = (rs_src / "Cargo.toml").is_file() and (rs_src / "src/main.rs").is_file()
-    if has_py and has_rs:
-        raise ShareError(f"Both python/{name} and apps/{name} exist; keep only one before publishing.")
-    if has_py:
-        src = py_src
-        language = "Python"
-    else:
-        src = rs_src
-        language = "Rust"
-        if not has_rs:
-            raise ShareError(f"Incomplete Rust app {name}." if src.is_dir() else f"There is no app named {name} in the workspace.")
+    src = workspace / "apps" / name
+    if not ((src / "Cargo.toml").is_file() and (src / "src/main.rs").is_file()):
+        if (workspace / "python" / name / "main.py").is_file():
+            raise ShareError(f"{name} is a Python app, and VioletOS apps are written in Rust. Rebuild it in Rust before publishing.")
+        raise ShareError(f"Incomplete app {name}." if src.is_dir() else f"There is no app named {name} in the workspace.")
     server = workspace / "servers" / name
-    if any((src / file).is_symlink() for file in ("app.txt", "main.py", "Cargo.toml", "src", "src/main.rs")):
+    if any((src / file).is_symlink() for file in ("app.txt", "Cargo.toml", "src", "src/main.rs")):
         raise ShareError("Publishing requires regular client source files.")
     for directory in (src, server):
         if directory.resolve() != directory.absolute():
@@ -159,7 +149,7 @@ def _share(workspace, name, description, run, gh, namespace):
     repo_name = f"{name}-{namespace}" if namespace else name
     repo = f"{owner}/{repo_name}"
     title = (src / "app.txt").read_text(errors="replace").strip() if (src / "app.txt").is_file() else name
-    description = description or f"{title}, a {language} app for VioletOS"
+    description = description or f"{title}, an app for VioletOS"
     git = ["git", "-c", f"user.name={owner}", "-c", f"user.email={owner}@users.noreply.github.com"]
     metadata = sh(gh, "repo", "view", repo, "--json", "repositoryTopics", "--jq", ".repositoryTopics[]?.name", check=False)
     exists = metadata.returncode == 0
@@ -175,7 +165,7 @@ def _share(workspace, name, description, run, gh, namespace):
             sh("git", "init", "-q", "-b", "main", cwd=work)
         _copy_source(src, staged)
         if server.is_dir():
-            backend_url = _resolve_backend_url(src, server, language)
+            backend_url = _resolve_backend_url(src, server)
             if not backend_url:
                 raise ShareError(
                     f"Deploy the backend for {name} first so backend_url.txt can be included in the shared repository."
@@ -183,10 +173,9 @@ def _share(workspace, name, description, run, gh, namespace):
             (staged / "backend_url.txt").write_text(backend_url + "\n")
             _copy_source(server, staged / "server", skip_names=frozenset({"deployment.json"}))
             if not (staged / "README.md").exists():
-                client_dir = "python" if language == "Python" else "apps"
                 (staged / "README.md").write_text(
                     f"# {title}\n\nCopy the client files at the repository root (including `backend_url.txt`) "
-                    f"into `{client_dir}/{name}/` in the Violet Agent workspace. Run `./build {name}` "
+                    f"into `apps/{name}/` in the Violet Agent workspace. Run `./build {name}` "
                     f"and install the returned artifact over the paired link. The client connects to "
                     f"the published backend in `backend_url.txt`; do not redeploy `server/` just to install the app.\n")
         update_sources(staged, work)

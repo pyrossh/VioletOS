@@ -66,13 +66,15 @@ class ShareTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.ws = Path(self.tmp.name)
-        app = self.ws / "python" / "wifispeed"
-        (app / "__pycache__").mkdir(parents=True)
-        (app / "main.py").write_text("print('hi')\n")
+        app = self.ws / "apps" / "wifispeed"
+        (app / "src").mkdir(parents=True)
+        (app / "target").mkdir()
+        (app / "Cargo.toml").write_text('[package]\nname = "wifispeed"\n')
+        (app / "src/main.rs").write_text("fn main() {}\n")
         (app / "app.txt").write_text("Wi-Fi Speed\n")
         (app / "manifest.txt").write_text("caps: net\n")
         (app / ".DS_Store").write_text("x")
-        (app / "__pycache__" / "main.pyc").write_text("x")
+        (app / "target" / "wifispeed").write_text("x")
         (self.ws / "apps" / "stopwatch").mkdir(parents=True)
 
     def tearDown(self):
@@ -83,10 +85,10 @@ class ShareTest(unittest.TestCase):
         r = share_app(self.ws, "wifispeed", run=gh, gh="/opt/homebrew/bin/gh")
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["url"], "https://github.com/owner/wifispeed")
-        self.assertEqual(gh.pushed["owner/wifispeed"], ["app.txt", "main.py", "manifest.txt"])
+        self.assertEqual(gh.pushed["owner/wifispeed"], ["Cargo.toml", "app.txt", "manifest.txt", "src"])
         create = next(c for c in gh.calls if c[1:3] == ["repo", "create"])
         self.assertIn("--public", create)
-        self.assertIn("Wi-Fi Speed, a Python app for VioletOS", create)
+        self.assertIn("Wi-Fi Speed, an app for VioletOS", create)
         self.assertIn(["/opt/homebrew/bin/gh", "repo", "edit", "owner/wifispeed", "--add-topic", "violetos"], gh.calls)
 
     def test_phones_publish_separate_repositories_under_the_same_account(self):
@@ -101,13 +103,13 @@ class ShareTest(unittest.TestCase):
         gh = FakeGitHub(existing={"owner/wifispeed"})
         r = share_app(self.ws, "wifispeed", run=gh, gh="/opt/homebrew/bin/gh")
         self.assertTrue(r["ok"] and r["updated"] and not r["unchanged"], r)
-        self.assertEqual(gh.pushed["owner/wifispeed"], ["LICENSE", "app.txt", "main.py", "manifest.txt"])
+        self.assertEqual(gh.pushed["owner/wifispeed"], ["Cargo.toml", "LICENSE", "app.txt", "manifest.txt", "src"])
         self.assertFalse(any(c[1:3] == ["repo", "create"] for c in gh.calls))
 
     def test_phone_authorized_backend_preserves_url_and_exports_backend_url_txt(self):
         url = "https://a" + "f" * 40 + ".apps.chariots.sh"
-        app = self.ws / "python/wifispeed/main.py"
-        app.write_text(f'url = "{url}/items"\n')
+        app = self.ws / "apps/wifispeed/src/main.rs"
+        app.write_text(f'const URL: &str = "{url}/items";\n')
         server = self.ws / "servers/wifispeed"
         server.mkdir(parents=True)
         (server / "worker.mjs").write_text("export default {}")
@@ -118,47 +120,40 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(gh.contents["server/worker.mjs"], b"export default {}")
         self.assertNotIn("server/deployment.json", gh.contents)
         self.assertEqual(gh.contents["backend_url.txt"].decode().strip(), url)
-        self.assertIn(f"{url}/items".encode(), gh.contents["main.py"])
+        self.assertIn(f"{url}/items".encode(), gh.contents["src/main.rs"])
         self.assertIn("do not redeploy".encode(), gh.contents["README.md"].lower())
 
-    def test_full_stack_exports_both_languages_with_backend_url_and_no_stripping(self):
+    def test_full_stack_exports_the_server_with_backend_url_and_no_stripping(self):
         url = "https://agent-" + "f" * 32 + ".apps.chariots.sh"
-        for language, name in [("Rust", "stopwatch"), ("Python", "wifispeed")]:
-            with self.subTest(language=language):
-                server = self.ws / "servers" / name
-                (server / "src").mkdir(parents=True)
-                (server / "Cargo.toml").write_text('[package]\nname="server"')
-                (server / "src/main.rs").write_text("fn main() {}")
-                (server / ".env").write_text("private")
-                (server / "target").mkdir()
-                (server / "target/debug").write_text("private")
-                app = self.ws / ("apps" if language == "Rust" else "python") / name
-                if language == "Rust":
-                    (app / "Cargo.toml").touch()
-                    (app / "src").mkdir()
-                    entry = "src/main.rs"
-                    code = f'const BASE: &str = "{url}";'
-                else:
-                    entry = "main.py"
-                    code = f'base = "{url}"'
-                (app / entry).write_text(code)
-                gh = FakeGitHub()
-                result = share_app(self.ws, name, run=gh, gh="/x/gh")
-                self.assertTrue(result["ok"], result)
-                self.assertEqual(gh.contents["server/src/main.rs"], b"fn main() {}")
-                self.assertIn("server/Cargo.toml", gh.contents)
-                self.assertIn("README.md", gh.contents)
-                self.assertNotIn("server/.env", gh.contents)
-                self.assertNotIn("server/target/debug", gh.contents)
-                self.assertEqual(gh.contents["backend_url.txt"].decode().strip(), url)
-                self.assertIn(url.encode(), gh.contents[entry])
-                self.assertEqual((app / entry).read_text(), code)
+        server = self.ws / "servers/stopwatch"
+        (server / "src").mkdir(parents=True)
+        (server / "Cargo.toml").write_text('[package]\nname="server"')
+        (server / "src/main.rs").write_text("fn main() {}")
+        (server / ".env").write_text("private")
+        (server / "target").mkdir()
+        (server / "target/debug").write_text("private")
+        app = self.ws / "apps/stopwatch"
+        (app / "Cargo.toml").touch()
+        (app / "src").mkdir()
+        code = f'const BASE: &str = "{url}";'
+        (app / "src/main.rs").write_text(code)
+        gh = FakeGitHub()
+        result = share_app(self.ws, "stopwatch", run=gh, gh="/x/gh")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(gh.contents["server/src/main.rs"], b"fn main() {}")
+        self.assertIn("server/Cargo.toml", gh.contents)
+        self.assertIn("README.md", gh.contents)
+        self.assertNotIn("server/.env", gh.contents)
+        self.assertNotIn("server/target/debug", gh.contents)
+        self.assertEqual(gh.contents["backend_url.txt"].decode().strip(), url)
+        self.assertIn(url.encode(), gh.contents["src/main.rs"])
+        self.assertEqual((app / "src/main.rs").read_text(), code)
 
     def test_full_stack_requires_backend_url_in_shared_repo(self):
         server = self.ws / "servers/wifispeed"
         server.mkdir(parents=True)
         (server / "worker.mjs").write_text("export default {}")
-        (self.ws / "python/wifispeed/main.py").write_text('base = "@VIOLET_APP_BASE_URL@"\n')
+        (self.ws / "apps/wifispeed/src/main.rs").write_text('const BASE: &str = env!("VIOLET_APP_BASE_URL");\n')
         result = share_app(self.ws, "wifispeed", run=FakeGitHub(), gh="gh")
         self.assertFalse(result["ok"])
         self.assertIn("backend_url.txt", result["reason"])
@@ -166,7 +161,7 @@ class ShareTest(unittest.TestCase):
     def test_import_preserves_full_stack_source_and_refuses_links(self):
         from scripts.github_source import unpack
         archive = self.ws / "app.tar.gz"
-        source = {"main.py": b"print('OK')", "manifest.txt": b"caps: net",
+        source = {"src/main.rs": b"fn main() {}", "manifest.txt": b"caps: net",
                   "server/Cargo.toml": b"[package]", "server/src/main.rs": b"fn main() {}"}
         with tarfile.open(archive, "w:gz") as tar:
             for path, data in source.items():
@@ -187,7 +182,11 @@ class ShareTest(unittest.TestCase):
     def test_refusals(self):
         def reason(name, **kw):
             return share_app(self.ws, name, **{"run": FakeGitHub(), "gh": "/x/gh", **kw})["reason"]
-        self.assertIn("Rust app", reason("stopwatch"))
+        self.assertIn("Incomplete app", reason("stopwatch"))
+        old = self.ws / "python/tally/main.py"
+        old.parent.mkdir(parents=True)
+        old.write_text("print('hi')\n")
+        self.assertIn("written in Rust", reason("tally"))
         self.assertIn("no app named", reason("nothere"))
         self.assertIn("not an app name", reason("../etc"))
         self.assertIn("isn't signed in", reason("wifispeed", run=FakeGitHub(signed_in=False)))

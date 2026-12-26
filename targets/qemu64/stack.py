@@ -21,8 +21,8 @@ test_system.py --arch aarch64 prints and checks, then says so. Not here yet:
 parts of the 64-bit app ABI (violet_arch.APP_ABI_UNPORTED). The build
 stops, naming the reason, where a layer is not ported (violet_arch.UNPORTED),
 and the release gate (tools/elf_check.py, which reads ELF64) refuses any app
-it would not load. Apps whose toolchain is missing (an AArch64 musl and Python
-from tools/build_python.py, Rust's aarch64-unknown-linux-musl) are skipped and named.
+it would not load. Apps whose toolchain is missing (an AArch64 musl
+from tools/build_musl.py, Rust's aarch64-unknown-linux-musl) are skipped and named.
 """
 import argparse
 import hashlib

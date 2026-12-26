@@ -1,6 +1,6 @@
 """Build musl for AArch64 (static only), for the qemu64 target's C test program.
 
-The same pinned musl release the AArch32 apps use (tools/build_python.py), built
+The same pinned musl release the AArch32 apps use (tools/build_musl.py), built
 with the same NDK clang for the ARMv8.0 baseline of the handset's Cortex-A53
 (no LSE atomics). Everything goes under the qemu64 build directory.
 """
@@ -17,7 +17,7 @@ FLAGS = "--target=aarch64-linux-musl -march=armv8-a -mno-outline-atomics"
 
 def build(out):
     """Returns (cc command list for compiling, function linking objects into a static program)."""
-    from build_python import MUSL, _verified_hermetic_musl_sysroot, ndk_bin, TARGETS
+    from build_musl import MUSL, _verified_hermetic_musl_sysroot, ndk_bin, TARGETS
     from plain_path import plain
     import violet_build_cas as cas
     import violet_toolchain as tc

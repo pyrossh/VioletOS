@@ -745,64 +745,6 @@ pub fn verify_elf(bytes: &[u8], arch: TargetArch) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Append a `VMF1` manifest trailer after `program` (`body + len_u16_le + "VMF1"`),
-/// matching `runtime/open/policy.rs::envelope` and `tools/build_initfs.py`.
-pub fn wrap_vmf1(program: &[u8], manifest: &str) -> Option<Vec<u8>> {
-    let mut body = String::new();
-    for line in manifest.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            body.push_str(trimmed);
-            body.push('\n');
-        }
-    }
-    if body.len() > u16::MAX as usize {
-        return None;
-    }
-    let mut out = Vec::with_capacity(program.len() + body.len() + 6);
-    out.extend_from_slice(program);
-    out.extend_from_slice(body.as_bytes());
-    out.extend_from_slice(&(body.len() as u16).to_le_bytes());
-    out.extend_from_slice(b"VMF1");
-    Some(out)
-}
-
-/// Validate and normalize a Python `main.py` app payload (`#!/bin/python3` or
-/// `#!/usr/bin/env python3`), appending a `VMF1` trailer when `manifest` has lines.
-pub fn prepare_python_program(raw: &[u8], manifest: Option<&str>) -> Option<Vec<u8>> {
-    if raw.is_empty() || raw.len() > MAX_ELF_BYTES {
-        return None;
-    }
-    let text = std::str::from_utf8(raw).ok()?;
-    if text.trim_start().starts_with('<') {
-        return None;
-    }
-    let normalized = if let Some(rest) = text.strip_prefix("#!/usr/bin/env python3") {
-        if !rest.is_empty() && !rest.starts_with(['\n', '\r', ' ', '\t']) {
-            return None;
-        }
-        let mut out = Vec::with_capacity("#!/bin/python3".len() + rest.len());
-        out.extend_from_slice(b"#!/bin/python3");
-        out.extend_from_slice(rest.as_bytes());
-        out
-    } else if let Some(rest) = text.strip_prefix("#!/bin/python3") {
-        if !rest.is_empty() && !rest.starts_with(['\n', '\r', ' ', '\t']) {
-            return None;
-        }
-        raw.to_vec()
-    } else {
-        return None;
-    };
-    let payload = match manifest {
-        Some(m) if m.lines().any(|l| !l.trim().is_empty()) => wrap_vmf1(&normalized, m)?,
-        _ => normalized,
-    };
-    if payload.len() > MAX_ELF_BYTES {
-        return None;
-    }
-    Some(payload)
-}
-
 // ---------------------------------------------------------------- GitHub JSON parsing & asset picking
 
 // The search response nests owner.login, while the local cache stores owner directly.
@@ -1236,84 +1178,6 @@ pub fn format_install_error(raw: &str) -> String {
     }
 }
 
-fn resolve_default_branch(repo: &str, known_branch: Option<&str>) -> String {
-    if let Some(branch) = known_branch.map(str::trim).filter(|b| !b.is_empty()) {
-        return branch.to_string();
-    }
-    let url = format!("https://api.github.com/repos/{repo}");
-    if let Ok(resp) = http_get_follow(
-        &url,
-        &[
-            ("User-Agent", "VioletOS"),
-            ("Accept", "application/vnd.github+json"),
-        ],
-    ) {
-        if resp.status == 200 {
-            if let Ok(val) = json::parse(&resp.body) {
-                if let Some(branch) = val
-                    .get("default_branch")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|b| !b.is_empty())
-                {
-                    return branch.to_string();
-                }
-            }
-        }
-    }
-    "main".to_string()
-}
-
-fn fetch_raw_text(repo: &str, branch: &str, file: &str) -> Option<String> {
-    let url = format!("https://raw.githubusercontent.com/{repo}/{branch}/{file}");
-    let resp = http_get_follow(&url, &[("User-Agent", "VioletOS")]).ok()?;
-    if resp.status != 200 {
-        return None;
-    }
-    let text = String::from_utf8(resp.body).ok()?;
-    if text.trim_start().starts_with('<') {
-        return None;
-    }
-    Some(text)
-}
-
-enum PreparedPayload {
-    Ready { bytes: Vec<u8>, title: String, commit: Option<String> },
-    NoRelease,
-    Error(String),
-}
-
-fn try_python_fallback(
-    repo: &str,
-    known_branch: Option<&str>,
-    initial_title: &str,
-    progress: &impl Fn(InstallStage),
-) -> PreparedPayload {
-    let branch = resolve_default_branch(repo, known_branch);
-    let commit = versions::resolve_ref(repo, "heads", &branch).ok();
-    let source = commit.as_deref().unwrap_or(&branch);
-    let main_url = format!("https://raw.githubusercontent.com/{repo}/{source}/main.py");
-    progress(InstallStage::Downloading);
-    let py_resp = match http_get_follow(&main_url, &[("User-Agent", "VioletOS")]) {
-        Ok(r) => r,
-        Err(_) => return PreparedPayload::NoRelease,
-    };
-    if py_resp.status != 200 || prepare_python_program(&py_resp.body, None).is_none() {
-        return PreparedPayload::NoRelease;
-    }
-    let mut title = initial_title.to_string();
-    if let Some(app_txt) = fetch_raw_text(repo, source, "app.txt") {
-        if let Some(line) = app_txt.lines().map(str::trim).find(|l| !l.is_empty()) {
-            title = clean_title(line, &title);
-        }
-    }
-    let manifest_txt = fetch_raw_text(repo, source, "manifest.txt");
-    match prepare_python_program(&py_resp.body, manifest_txt.as_deref()) {
-        Some(bytes) => PreparedPayload::Ready { bytes, title, commit },
-        None => PreparedPayload::Error("Python app exceeds 8 MiB limit".into()),
-    }
-}
-
 fn read_chunk_exact_or_eof<R: Read>(reader: &mut R, buf: &mut Vec<u8>, cap: usize) -> Result<(), String> {
     buf.clear();
     let mut tmp = [0u8; 8192];
@@ -1447,7 +1311,6 @@ fn install_or_update_from_github(
     repo: &str,
     preferred_pkg_id: Option<&str>,
     preferred_title: Option<&str>,
-    preferred_branch: Option<&str>,
     replace: bool,
     selected: Option<&versions::Version>,
     progress: impl Fn(InstallStage),
@@ -1565,16 +1428,8 @@ fn install_or_update_from_github(
                     if let Err(e) = verify_elf(&resp.body, TargetArch::current()) { return failed(e.into()); }
                     resp.body
                 }
-                None => match try_python_fallback(&repo, preferred_branch, &title, &progress) {
-                    PreparedPayload::Ready { bytes, title: name, commit: source } => {
-                        title = name;
-                        commit = source;
-                        bytes
-                    }
-                    PreparedPayload::NoRelease => return InstallOutcome::NoRelease {
-                        key: key.to_string(), repo, reason: "No release binary yet".into(),
-                    },
-                    PreparedPayload::Error(message) => return failed(message),
+                None => return InstallOutcome::NoRelease {
+                    key: key.to_string(), repo, reason: "No release binary yet".into(),
                 },
             };
             progress(InstallStage::Installing);
@@ -1621,7 +1476,6 @@ pub fn install_from_github(
     repo: &str,
     preferred_pkg_id: Option<&str>,
     preferred_title: Option<&str>,
-    preferred_branch: Option<&str>,
     progress: impl Fn(InstallStage),
 ) -> InstallOutcome {
     install_or_update_from_github(
@@ -1629,7 +1483,6 @@ pub fn install_from_github(
         repo,
         preferred_pkg_id,
         preferred_title,
-        preferred_branch,
         false,
         None,
         progress,
@@ -1641,7 +1494,6 @@ pub fn update_from_github(
     repo: &str,
     preferred_pkg_id: Option<&str>,
     preferred_title: Option<&str>,
-    preferred_branch: Option<&str>,
     progress: impl Fn(InstallStage),
 ) -> InstallOutcome {
     install_or_update_from_github(
@@ -1649,7 +1501,6 @@ pub fn update_from_github(
         repo,
         preferred_pkg_id,
         preferred_title,
-        preferred_branch,
         true,
         None,
         progress,
@@ -1691,7 +1542,7 @@ pub fn spawn_version_install(
 ) {
     std::thread::spawn(move || {
         let outcome = install_or_update_from_github(
-            &key, &version.repo, Some(&pkg), Some(&title), None, replace, Some(&version),
+            &key, &version.repo, Some(&pkg), Some(&title), replace, Some(&version),
             |stage| { let _ = tx.send(WorkerMsg::InstallProgress { key: key.clone(), stage }); },
         );
         let _ = tx.send(WorkerMsg::InstallDone(outcome));
@@ -1704,7 +1555,6 @@ pub fn spawn_install(
     repo: String,
     preferred_pkg_id: Option<String>,
     preferred_title: Option<String>,
-    preferred_branch: Option<String>,
 ) {
     std::thread::spawn(move || {
         let outcome = install_from_github(
@@ -1712,7 +1562,6 @@ pub fn spawn_install(
             &repo,
             preferred_pkg_id.as_deref(),
             preferred_title.as_deref(),
-            preferred_branch.as_deref(),
             |stage| {
                 let _ = tx.send(WorkerMsg::InstallProgress {
                     key: key.clone(),
@@ -1730,7 +1579,6 @@ pub fn spawn_update(
     repo: String,
     preferred_pkg_id: Option<String>,
     preferred_title: Option<String>,
-    preferred_branch: Option<String>,
 ) {
     std::thread::spawn(move || {
         let outcome = update_from_github(
@@ -1738,7 +1586,6 @@ pub fn spawn_update(
             &repo,
             preferred_pkg_id.as_deref(),
             preferred_title.as_deref(),
-            preferred_branch.as_deref(),
             |stage| {
                 let _ = tx.send(WorkerMsg::InstallProgress {
                     key: key.clone(),
@@ -1980,49 +1827,6 @@ mod tests {
         );
         assert_eq!(format_install_error("error bad download digest"), "bad download digest");
         assert_eq!(format_install_error(""), "Install failed");
-    }
-
-    #[test]
-    fn wraps_and_unwraps_vmf1_trailer() {
-        let program = b"#!/bin/python3\nprint('hi')\n";
-        let manifest = "\n  caps: net  \n\n  tmp: .foo  \n";
-        let wrapped = wrap_vmf1(program, manifest).unwrap();
-        assert!(wrapped.starts_with(program));
-        assert!(wrapped.ends_with(b"VMF1"));
-        let head = wrapped.strip_suffix(b"VMF1").unwrap();
-        let (body_plus, len_bytes) = head.split_at(head.len() - 2);
-        let len = u16::from_le_bytes([len_bytes[0], len_bytes[1]]) as usize;
-        assert_eq!(len, "caps: net\ntmp: .foo\n".len());
-        let (prog_out, mf_out) = body_plus.split_at(body_plus.len() - len);
-        assert_eq!(prog_out, program);
-        assert_eq!(std::str::from_utf8(mf_out).unwrap(), "caps: net\ntmp: .foo\n");
-
-        let huge = "a".repeat(u16::MAX as usize + 1);
-        assert!(wrap_vmf1(program, &huge).is_none());
-    }
-
-    #[test]
-    fn prepares_python_programs_and_rejects_bad_inputs() {
-        let valid = b"#!/bin/python3\nprint(1)\n";
-        assert_eq!(prepare_python_program(valid, None).as_deref(), Some(valid.as_slice()));
-
-        let env_py = b"#!/usr/bin/env python3\nprint(2)\n";
-        let norm = prepare_python_program(env_py, None).unwrap();
-        assert_eq!(norm, b"#!/bin/python3\nprint(2)\n");
-
-        let with_mf = prepare_python_program(env_py, Some("  caps: net \n\n")).unwrap();
-        let expected_mf = b"#!/bin/python3\nprint(2)\ncaps: net\n\x0a\x00VMF1";
-        assert_eq!(with_mf, expected_mf);
-
-        let blank_mf = prepare_python_program(valid, Some("  \n \n")).unwrap();
-        assert_eq!(blank_mf, valid);
-
-        assert!(prepare_python_program(b"", None).is_none());
-        assert!(prepare_python_program(b"<html><body>404 Not Found</body></html>", None).is_none());
-        assert!(prepare_python_program(b"404: Not Found", None).is_none());
-        assert!(prepare_python_program(&[0xff, 0xfe, 0x00], None).is_none());
-        let oversized = vec![b'a'; MAX_ELF_BYTES + 1];
-        assert!(prepare_python_program(&oversized, None).is_none());
     }
 
     #[test]

@@ -14,11 +14,9 @@ in /apps with an icon on Home and runs, and the pair reconnected without a new
 scan. Settings › Agent Apps then deletes it, and the Mac unpairs and the phone
 shows a new code.
 
-The image leaves Python out, as the handset's does: the Mac also installs a
-Python app (the workspace's Tally), sending the Python package first. With the
-agent sent to the background, its microphone stream keeps reaching the Mac. On
-the second boot nobody opens the agent: it starts behind Home by itself and
-reconnects, and the Python app runs from the installed package.
+The Mac also installs a second app, the workspace's Tally. With the agent sent
+to the background, its microphone stream keeps reaching the Mac. On the second
+boot nobody opens the agent: it starts behind Home by itself and reconnects.
 Before rebooting, the test also replaces Tally while its old process is running
 and verifies that reopening starts the new version on the same boot.
 
@@ -46,8 +44,8 @@ import run
 
 APP = ROOT / "build/mac-agent/Build/Products/Debug/Violet Agent.app/Contents/MacOS/Violet Agent"
 EXAMPLE = ROOT / "build/agent-workspace/target/armv7-unknown-linux-musleabihf/agent/example"
-TALLY = ROOT / "build/agent-workspace/target/python/tally"
-TALLY_UPDATED = ROOT / "build/agent-workspace/target/python/tally-updated"
+TALLY = EXAMPLE.with_name("tally")
+TALLY_UPDATED = EXAMPLE.with_name("tally-new")
 PROFILE = os.environ.get("VIOLET_TEST_AGENT_PROFILE", "test")
 if not PROFILE.replace("-", "").isalnum():
     raise SystemExit("The test profile must contain only letters, digits, and hyphens")
@@ -128,11 +126,8 @@ if STAGE == "first":
     if "(via direct path" not in mac_log():
         fail("the install did not cross the direct path")
     print("agent: the program crossed the direct path", file=sys.stderr)
-    # The Python app: Python goes first, as a package, then the script.
-    until("python package", lambda: "agent: install python -> ok" in everything(), 180)
-    print(re.findall(r"agent: install python: .* arrived .*", everything())[-1], file=sys.stderr)
-    until("python app", lambda: "test install tally: ok" in mac_log(), 60)
-    print("agent: Python installed as a package, then the Python app", file=sys.stderr)
+    until("the second app", lambda: "test install tally: ok" in mac_log(), 60)
+    print("agent: a second app installed", file=sys.stderr)
     # The empty composer's voice key explicitly starts listening and returns to Home.
     n = home_shown()
     tap(646, 1525)
@@ -143,8 +138,8 @@ if STAGE == "first":
         fail("the microphone stopped when the agent went to the background")
     print("agent: the microphone stayed on with the agent behind Home", file=sys.stderr)
     open_icon("tally")
-    until("initial Tally UI", lambda: pixel(120, 1000) & 0xffffff == 0xe68cc8, 30)
-    tap(120, 1000)
+    until("initial Tally UI", lambda: pixel(100, 400) & 0xffffff == 0xf0f0f0, 30)
+    tap(360, 1080)
     n = home_shown()
     installed = mac_log().count("test install tally: ok")
     mac.terminate(); mac.wait()
@@ -160,9 +155,7 @@ if STAGE == "first":
     time.sleep(1)
     sys.exit(0)
 # Second boot: the installs survived, and the agent starts behind Home by itself.
-until("installed apps loaded", lambda: re.search(r"installed apps: 3 loaded", everything()), 30)
-if "installed apps: package python" not in everything():
-    fail("the Python package was not unpacked")
+until("installed apps loaded", lambda: re.search(r"installed apps: 2 loaded", everything()), 30)
 # Nothing is opened; the agent must start behind Home by itself.
 until("agent started in the background", lambda: "started the agent in the background" in everything(), 30)
 online_before = mac_log().count("phone online")
@@ -179,10 +172,10 @@ leave_to_home()
 open_icon("tally")
 until("updated Tally and its saved count after reboot",
       lambda: "tally: replacement started with count 1" in everything(), 30)
-until("Tally rendered", lambda: pixel(120, 1000) & 0xffffff == 0xe68cc8, 10)
-if "Traceback" in everything():
-    fail("the Python app failed")
-print("agent: the Python app runs from the installed Python after the restart", file=sys.stderr)
+until("Tally rendered", lambda: pixel(100, 400) & 0xffffff == 0xf0f0f0, 10)
+if "panicked" in everything():
+    fail("the updated Tally failed")
+print("agent: the updated Tally runs after the restart", file=sys.stderr)
 leave_to_home()
 # Settings › Agent Apps deletes the example (Delete, then Confirm on its row).
 open_icon("settings")
@@ -191,7 +184,7 @@ time.sleep(1)
 settings_open("Applications")
 until("Agent Apps", lambda: "settings: AgentApps" in everything())
 time.sleep(1)
-# Example was the first installed app. The Python runtime is hidden.
+# Example was the first installed app.
 tap(582, 250 + 62)
 tap(582, 250 + 62)
 until("deleted", lambda: "settings: uninstall example -> ok" in everything(), 15)
@@ -221,16 +214,21 @@ def free(port):
 def main():
     if not APP.exists():
         raise SystemExit(f"Build the Mac app first: {APP}")
-    if not EXAMPLE.exists():
-        subprocess.run([sys.executable, str(ROOT / "tools/agent_build.py"), "setup"], check=True)
-    subprocess.run([str(ROOT / "build/agent-workspace/build"), "tally"], check=True, stdout=subprocess.DEVNULL)
-    initial = TALLY.read_bytes()
-    marker = b'count = violet.load("tally", 0)\n'
-    updated = marker + b'print(f"tally: replacement started with count {count}", flush=True)\n'
-    TALLY_UPDATED.write_bytes(initial.replace(marker, updated, 1))
-    subprocess.run([sys.executable, str(ROOT / "tools/build_python_package.py")], check=True)
-    if b"bin/python3\0" in (ROOT / "build/sel4/qemu/initfs.cpio").read_bytes():
-        raise SystemExit("Build the image without Python: VIOLET_OPEN_NO_PYTHON=1 (make test-agent does)")
+    work = ROOT / "build/agent-workspace"
+    subprocess.run([sys.executable, str(ROOT / "tools/agent_build.py"), "setup"], check=True)
+    # The update: the same app, saying in the log that it is the new one.
+    source = ROOT / "tools/agent-example/tally"
+    updated = work / "apps/tally-new"
+    shutil.rmtree(updated, ignore_errors=True)
+    shutil.copytree(source, updated)
+    for name, old, new in (("Cargo.toml", 'name = "tally"', 'name = "tally-new"'),
+                           ("src/main.rs", '"tally: started with', '"tally: replacement started with')):
+        text = (updated / name).read_text()
+        if old not in text:
+            raise SystemExit(f"tools/agent-example/tally/{name} no longer has {old}")
+        (updated / name).write_text(text.replace(old, new, 1))
+    for name in ("tally", "tally-new"):
+        subprocess.run([str(work / "build"), name], check=True, stdout=subprocess.DEVNULL)
     original = ROOT / "build/sel4/qemu"
     cpio = (original / "initfs.cpio").read_bytes()
     if b"violet-relay.test" not in cpio or b"violet-relay.test:3478" not in cpio:
@@ -247,7 +245,7 @@ def main():
             viewer.chmod(0o755)
             # An installed app's icon follows the built-in apps.
             icons = json.loads(os.environ["HOME_ICONS"])
-            # The agent's installs, in the order they arrive (Python itself is a package, with no icon).
+            # The agent's installs, in the order they arrive.
             names = home_grid.apps(cpio) + ["example", "tally"]
             for name in ("example", "tally"):
                 icons[name] = home_grid.icon(names.index(name), names)
@@ -269,7 +267,7 @@ def main():
     finally:
         relay.terminate()
     print("Agent verified: QR pairing through the relay, a direct UDP path carrying an encrypted install that survives a restart, "
-          "Python installed as a package with a Python app, listening from the background, starting at boot, "
+          "replacing a running app, listening from the background, starting at boot, "
           "the relay when UDP is blocked, Home icons, deleting an app from Settings, reconnect, unpair")
 
 

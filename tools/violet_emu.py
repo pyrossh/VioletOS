@@ -53,7 +53,6 @@ def _bind_module_root(mod, root: Path) -> None:
         work = root / "build/open-toolchain"
         mod.WORK = work
         mod.SYSROOT = work / "sysroot"
-        mod.PYROOT = work / "python-root"
         if hasattr(mod, "TARGETS") and "aarch32" in mod.TARGETS and "aarch64" in mod.TARGETS:
             mod.TARGETS["aarch32"] = mod.Target("aarch32", mod.FLAGS, "arm-linux-musleabihf", "arm-android", work)
             mod.TARGETS["aarch64"] = mod.Target("aarch64", mod.TARGETS["aarch64"].flags, "aarch64-linux-musl", "aarch64-android", work / "aarch64")
@@ -150,7 +149,7 @@ def _run_build_app_in_subproc_if_env_needed(args: argparse.Namespace) -> int:
 
         _bind_module_root(agent_build, root)
         ws_default = agent_build.DEFAULT
-        if (ws_default / "apps" / args.name).is_dir() or (ws_default / "python" / args.name).is_dir():
+        if (ws_default / "apps" / args.name).is_dir():
             args.workspace = str(ws_default)
             return _run_build_app_in_subproc_if_env_needed(args)
         raise SystemExit(f"App {args.name!r} not found under {root / 'apps/open'} (and no --workspace provided)")
@@ -711,8 +710,6 @@ def cmd_ctl(args: argparse.Namespace) -> int:
             payload = {"name": args.name}
             if args.title:
                 payload["title"] = args.title
-            if args.language:
-                payload["language"] = args.language
             if args.workspace:
                 payload["workspacePath"] = str(Path(args.workspace).expanduser().resolve())
             print(
@@ -936,7 +933,6 @@ def build_parser() -> argparse.ArgumentParser:
     c_abuild = apps_sp.add_parser("build")
     c_abuild.add_argument("name")
     c_abuild.add_argument("--title")
-    c_abuild.add_argument("--language", choices=("python", "rust"))
     c_abuild.add_argument("--workspace")
     c_ainst = apps_sp.add_parser("install")
     c_ainst.add_argument("name")

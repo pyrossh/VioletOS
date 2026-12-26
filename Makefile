@@ -16,10 +16,10 @@ moto32: setup
 # The open apps' C libraries for each architecture's C programs.
 MUSL32 := build/open-toolchain/sysroot/lib/libc.a
 $(MUSL32):
-	VIOLET_ARCH=aarch32 $(PYTHON) tools/build_python.py musl
+	VIOLET_ARCH=aarch32 $(PYTHON) tools/build_musl.py
 MUSL64 := build/open-toolchain/aarch64/sysroot/lib/libc.a
 $(MUSL64):
-	VIOLET_ARCH=aarch64 $(PYTHON) tools/build_python.py musl
+	VIOLET_ARCH=aarch64 $(PYTHON) tools/build_musl.py
 # The VioletOS system for AArch64 QEMU (targets/qemu64/stack.py): its kernel,
 # supervisor, services and apps, with verified boot, in build/sel4/qemu-aarch64.
 qemu-image: setup $(MUSL64)
@@ -101,7 +101,7 @@ test-audio: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu32
 	$(PYTHON) targets/qemu/test_audio.py
 
-# The test programs (Rust, C, Go, Python) live in targets/qemu/open-test-apps
+# The test programs (Rust, C, Go) live in targets/qemu/open-test-apps
 # and go into this image only; they show up on Home as extra icons.
 .PHONY: test-open
 test-open: setup
@@ -154,19 +154,19 @@ test-wifi-app: qemu32-image
 # The voice agent: QR pairing, an encrypted install that survives a restart, reconnect
 # and unpair, with the real Mac app (companion/mac) and a local relay.
 test-agent:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 VIOLET_OPEN_NO_PYTHON=1 $(MAKE) qemu32-image
+	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu32-image
 	$(PYTHON) targets/qemu/test_agent.py
 
 # Violet voice server end to end (needs Codex signed in and companion/mac/voice/setup.sh).
 test-voice:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 VIOLET_OPEN_NO_PYTHON=1 $(MAKE) qemu32-image
+	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu32-image
 	$(PYTHON) targets/qemu/test_voice.py
 
 # Uses the downloaded Mac app and its installed models. Runs locally only.
 LOCOMO_APP ?= /Applications/Locomo Music.app
 .PHONY: test-locomo
 test-locomo:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=off VIOLET_OPEN_SKIP=ladybird VIOLET_OPEN_NO_PYTHON=1 $(MAKE) qemu32-image
+	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=off VIOLET_OPEN_SKIP=ladybird $(MAKE) qemu32-image
 	$(PYTHON) targets/qemu/test_locomo.py "$(LOCOMO_APP)"
 
 .PHONY: test-open-apps
@@ -222,14 +222,7 @@ SYSTEM_TEST_ENV = VIOLET_SYSTEM_VERSION=2 VIOLET_UPDATE_URL=https://updates.viol
 test-system: qemu-image
 	$(PYTHON) targets/qemu/test_system.py
 # The 32-bit system's test, as below.
-# Both policy-test apps run main.py inside the AArch32 guest.
-PYTHON32 := build/open-toolchain/python-root/bin/python3
-# Check the recipe stamp even when a cached interpreter is newer than this checkout.
-.PHONY: $(PYTHON32)
-$(PYTHON32): $(MUSL32)
-	VIOLET_ARCH=aarch32 $(PYTHON) tools/build_python.py ensure
-
-test-system32: setup $(PYTHON32)
+test-system32: setup $(MUSL32)
 	@mkdir -p build/tests/abi
 	# One shell line: whatever step fails (the image build, the loader check
 	# or QEMU), the normal image is built again, so no later run boots the

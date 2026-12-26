@@ -601,7 +601,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             os.environ.pop("VIOLET_UPDATE_URL", None)
         try:
             from build_initfs import main as build_initfs
-            build_initfs(initfs_path, arch=ARCH, bundle_python=True, compress=True, board="play")
+            build_initfs(initfs_path, arch=ARCH, compress=True, board="play")
         finally:
             if saved_skip is None:
                 os.environ.pop("VIOLET_OPEN_SKIP", None)

@@ -932,7 +932,7 @@ def aarch64_layers():
     for probe in ("abi64", "c64"):
         if probe not in home_grid.apps(cpio):
             fail(f"the AArch64 image has no {probe} (targets/qemu64/test-apps; c64 needs the AArch64 musl: "
-                 "VIOLET_ARCH=aarch64 python3 tools/build_python.py musl): rebuild it with targets/qemu64/stack.py")
+                 "VIOLET_ARCH=aarch64 python3 tools/build_musl.py): rebuild it with targets/qemu64/stack.py")
     with TemporaryDirectory() as tmp:
         image = Path(tmp) / "image"
         image.mkdir()

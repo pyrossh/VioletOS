@@ -6,10 +6,9 @@ user asks for on the phone (docs/agent-protocol.md, companion/mac).
     python3 tools/agent_build.py build NAME    # build DIR/apps/NAME for the phone
 
 `setup` copies tools/agent-workspace (the recipe in AGENTS.md and the build
-script), one working native example (Stopwatch, as apps/example), a Python
-example (apps/pyexample) with the violet Python module, and the crates the
-apps may use into DIR (default build/agent-workspace), then builds the native
-example once so later builds reuse the compiled violet crate. `build` works
+script), two working examples (Stopwatch, as apps/example, and Tally, the
+design's reference) and the crates the apps may use into DIR (default
+build/agent-workspace), then builds one once so later builds reuse the compiled violet crate. `build` works
 offline and writes only inside DIR, so it runs inside Codex's workspace-write
 sandbox. It prints a JSON line: the program's path, size and build time.
 
@@ -19,14 +18,14 @@ raw "hci" is for the boot image's apps only). The
 program at `path` then ends with it (the manifest, its length, "VMF1"),
 which the phone splits off at install.
 
-Native apps are built for the phone's architecture: AArch64 by default,
-VIOLET_ARCH=aarch32 for the 32-bit system (tools/build_initfs.py ARCHES). Without one the app gets only its
-own /data, the screen and touch. Net, the microphone, the camera and the
-Agent's model (llm) are asked of the user the first time the app uses them.
+Without one the app gets only its own /data, the screen and touch. Net, the
+microphone, the camera and the Agent's model (llm) are asked of the user the
+first time the app uses them.
 
-A folder python/NAME with main.py is a Python app: `build` checks it with this Mac's
-Python 3.12, runs it once against a fake screen with taps across it (errors
-fail the build), and writes it as one #!/bin/python3 file.
+Every app is a Rust crate, built for the phone's architecture: AArch64 by
+default, VIOLET_ARCH=aarch32 for the 32-bit system (tools/build_initfs.py
+ARCHES). A python/NAME folder an older workspace holds stays where it is, but
+no longer builds: rewrite it in Rust as apps/NAME.
 """
 import fcntl
 import json
@@ -47,16 +46,6 @@ import violet_toolchain as tc  # noqa: E402
 
 DEFAULT = ROOT / "build/agent-workspace"
 TEMPLATE = ROOT / "tools/agent-workspace"
-
-
-def _default_host_python():
-    return str(tc.find_host_python(ROOT))
-
-
-HOST_PYTHON = _default_host_python()
-# Taps the check run makes: down the middle and across the usual button rows.
-CHECK_TAPS = ";".join(f"{x},{y}" for y in (300, 500, 700, 900, 1100, 1300, 1500) for x in (180, 540))
-CHECK_SECONDS = 8
 
 
 def environment(work, *, target_flags=False):
@@ -107,13 +96,10 @@ def setup(work):
         if f.is_file():
             shutil.copy2(f, dest)
     (work / "apps").mkdir(exist_ok=True)
-    # Python: the example app and the violet module (with its fonts) for check runs.
-    pyexample = work / "python/tally"
-    if pyexample.exists():
-        shutil.rmtree(pyexample)
-    shutil.rmtree(work / "apps/pyexample", ignore_errors=True)
-    pyexample.parent.mkdir(exist_ok=True)
-    shutil.copytree(TEMPLATE / "pyexample", pyexample)
+    # What earlier versions of this tool generated for Python apps.
+    for old in ("python/tally", "pylib"):
+        shutil.rmtree(work / old, ignore_errors=True)
+    (work / "violet.py").unlink(missing_ok=True)
     # The design skill every app goes through (.agents/skills, where coding agents look for skills).
     skills = work / ".agents/skills"
     shutil.rmtree(skills, ignore_errors=True)
@@ -124,23 +110,11 @@ def setup(work):
     shutil.copytree(TEMPLATE / "servers/example", servers)
     rust_server = work / "servers/rust-example"
     shutil.copytree(TEMPLATE / "servers/rust-example", rust_server, dirs_exist_ok=True)
-    pylib = work / "pylib"
-    pylib.mkdir(exist_ok=True)
-    shutil.copy2(ROOT / "apps/lib/python/violet.py", pylib / "violet.py")
-    shutil.copy2(ROOT / "apps/lib/python/violet.py", work / "violet.py")
-    font = ROOT / "build/violet-font.bin"
-    if font.exists():
-        shutil.copy2(font, pylib / "violet_font.bin")
     host_py = tc.workspace_python(ROOT)
     for command in ("build", "build-server", "release"):
         script = work / command
         script.write_text(script.read_text().replace("@ROOT@", str(ROOT)).replace("@PYTHON@", host_py))
         script.chmod(0o755)
-    has_native_sources = (ROOT / "apps/lib/violet").is_dir() and (ROOT / "tools/agent-example/stopwatch").is_dir()
-    if not has_native_sources:
-        (work / "Cargo.toml").unlink(missing_ok=True)
-        print(json.dumps({"ok": True, "mode": "python-only", "workspace": str(work)}))
-        return 0
     example = work / "apps/example"
     if example.exists():
         shutil.rmtree(example)
@@ -148,6 +122,7 @@ def setup(work):
     toml = (example / "Cargo.toml").read_text().replace('name = "stopwatch"', 'name = "example"')
     (example / "Cargo.toml").write_text(toml)
     (example / "app.txt").write_text("Example\n")
+    add_tally(ROOT / "tools/agent-example/tally", work)
     violet_literal = json.dumps(str(ROOT / "apps/lib/violet"))
     cargo_toml = (work / "Cargo.toml").read_text().replace('"@VIOLET@"', violet_literal).replace("@VIOLET@", str(ROOT / "apps/lib/violet"))
     (work / "Cargo.toml").write_text(cargo_toml)
@@ -164,14 +139,7 @@ def setup(work):
                 shutil.copytree(resolved, home, symlinks=True)
         else:
             home.mkdir()
-    try:
-        cargo, env, _ = environment(work)
-    except SystemExit as exc:
-        if os.environ.get("VIOLET_TRIAL_AGENT"):
-            raise
-        sys.stderr.write(f"Native Rust workspace warmup skipped: {exc}\n")
-        print(json.dumps({"ok": True, "mode": "python-only", "workspace": str(work)}))
-        return 0
+    cargo, env, _ = environment(work)
     lock = work / "Cargo.lock"
     if not lock.exists() and (ROOT / "apps/Cargo.lock").exists():
         shutil.copy2(ROOT / "apps/Cargo.lock", lock)
@@ -184,8 +152,8 @@ def setup(work):
         (work / ".gitignore").write_text(
             "/*\n!/.gitignore\n!/README.md\n" + "".join(
                 f"!/{group}/\n/{group}/*\n!/{group}/{name}/\n"
-                for group in ("apps", "python", "servers")
-            ) + "**/target/\n**/__pycache__/\n"
+                for group in ("apps", "servers")
+            ) + "**/target/\n"
         )
         (work / "README.md").write_text(
             f"# {name}\n\nBuild the server with `./build-server {name} ARCH`. "
@@ -198,6 +166,12 @@ def setup(work):
         subprocess.run([cargo, "fetch", "--locked", "--manifest-path", rust_server / "Cargo.toml"],
                        cwd=work, env=env, check=True)
     return build(work, "example")
+
+
+def add_tally(source, work):
+    """The design's reference app, unless the workspace has an app of that name (the owner's own, perhaps)."""
+    if source.is_dir() and not (work / "apps/tally").exists():
+        shutil.copytree(source, work / "apps/tally")
 
 
 def refresh_sdk(template, work):
@@ -214,9 +188,9 @@ def refresh_sdk(template, work):
             lambda m: m.group(1) + violet_json,
             manifest,
         )
+    add_tally(template / "apps/tally", work)
     host_py = tc.workspace_python(ROOT)
-    paths = ("build", "build-server", "release", "AGENTS.md", "DESIGN.md", "violet.py",
-             "pylib/violet.py", "pylib/violet_font.bin", "python/tally/main.py",
+    paths = ("build", "build-server", "release", "AGENTS.md", "DESIGN.md",
              *sorted(str(f.relative_to(template)) for f in (template / ".agents/skills").rglob("*") if f.is_file()))
     if has_native:
         paths = ("Cargo.toml", *paths)
@@ -265,6 +239,7 @@ def clone_workspace(template, work, legacy=None):
         if legacy and legacy.is_dir():
             # Keep the existing user's projects; today's SDK and warmed compiler
             # cache come from the clean template, even for the migrating phone.
+            # python/ holds apps from before Rust became the only language: kept to rewrite from.
             for folder in ("apps", "python", "servers", "github"):
                 source = legacy / folder
                 if source.is_dir() and not source.is_symlink():
@@ -299,69 +274,6 @@ def endpoint_url(work=None, app=None, name=None):
         return url.rstrip("/")
 
 
-def build_python(work, name):
-    """Check a Python app on this Mac, then write it as one file for /apps."""
-    app = work / "python" / name
-    check_script = app / "main.py"
-    source = check_script.read_text()
-    out_dir = work / "target/python"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if re.search(r"""os\.environ(?:\.get)?\s*[\[(]\s*["']VIOLET_APP_BASE_URL["']""", source):
-        raise SystemExit(
-            'Do not read VIOLET_APP_BASE_URL from os.environ on the phone; put the HTTPS URL directly in main.py or use "@VIOLET_APP_BASE_URL@".'
-        )
-    if "@VIOLET_APP_BASE_URL@" in source:
-        url = endpoint_url(work, app, name)
-        if not url:
-            raise SystemExit("Set VIOLET_APP_BASE_URL, add backend_url.txt, or deploy servers/" + name + " when building this client")
-        source = source.replace("@VIOLET_APP_BASE_URL@", url)
-        check_script = out_dir / f"{name}.check.py"
-        check_script.write_text(source)
-    start = time.monotonic()
-    title = (app / "app.txt").read_text().strip() if (app / "app.txt").exists() else name.title()
-
-    def fail(text):
-        sys.stderr.write(text[-6000:])
-        print(json.dumps({"ok": False, "name": name, "seconds": round(time.monotonic() - start, 1)}))
-        return 1
-
-    if not Path(HOST_PYTHON).exists():
-        return fail(f"Python 3.12 is not installed on this Mac ({HOST_PYTHON})\n")
-    data = out_dir / f"check-data-{name}"
-    shutil.rmtree(data, ignore_errors=True)
-    data.mkdir()
-    env = dict(os.environ, VIOLET_FAKE="1", VIOLET_FAKE_EVENTS=CHECK_TAPS, VIOLET_FAKE_DATA=str(data),
-               VIOLET_FAKE_SCREEN=str(out_dir / f"{name}.ppm"), PYTHONPATH=str(work / "pylib"),
-               PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(work / "target/tmp"))
-    (work / "target/tmp").mkdir(parents=True, exist_ok=True)
-    # Single-process AST check + fake-screen smoke run (avoids double interpreter startup).
-    runner = (
-        "import ast, runpy, sys\n"
-        "p = sys.argv[1]\n"
-        "ast.parse(open(p).read(), p)\n"
-        "runpy.run_path(p, run_name='__main__')\n"
-    )
-    try:
-        r = subprocess.run([HOST_PYTHON, "-c", runner, str(check_script)], cwd=data, env=env, capture_output=True, text=True,
-                           timeout=CHECK_SECONDS)
-        if r.returncode:
-            return fail("The app failed its check run (a fake screen, taps across it):\n" + r.stderr)
-        checked = "ran to the end of its check taps"
-    except subprocess.TimeoutExpired:
-        checked = f"still running after {CHECK_SECONDS} s of check taps, without errors"
-    out = out_dir / name
-    if not source.startswith("#!"):
-        source = "#!/bin/python3\n" + source
-    try:
-        out.write_bytes(with_manifest(app, source.encode()))
-    except SystemExit as e:
-        return fail(f"{e}\n")
-    seconds = round(time.monotonic() - start, 1)
-    print(json.dumps({"ok": True, "name": name, "title": title, "path": str(out), "bytes": out.stat().st_size,
-                      "seconds": seconds, "language": "python", "check": checked}))
-    return 0
-
-
 def with_manifest(app, program):
     """The program as the phone installs it: with the app's manifest at the end, if it has one."""
     manifest = app / build_initfs.MANIFEST
@@ -374,22 +286,16 @@ def build(work, name):
     # runtime/open/appstore.rs NEW_NAME: /data/NAME.KEY must fit Storage's 16 characters.
     if not re.fullmatch(r"[a-z0-9_-]{1,12}", name):
         raise SystemExit(f"app name {name!r}: up to 12 of a-z 0-9 _ - (the phone keeps /data/NAME.KEY in 16 characters)")
-    python_app = work / "python" / name
-    rust_app = work / "apps" / name
-    is_python = (python_app / "main.py").is_file()
-    is_rust = (rust_app / "Cargo.toml").is_file()
-    if is_python and is_rust:
-        raise SystemExit(f"Both python/{name} and apps/{name} exist; keep only one language for {name}")
-    app = python_app if is_python else rust_app
+    app = work / "apps" / name
     if not (app / build_initfs.MANIFEST).exists():
         for filename in ("manifest.yaml", "manifest.yml"):
             candidate = app / filename
             if candidate.is_file() and re.search(r"^\s*caps\s*:", candidate.read_text(), re.MULTILINE):
                 raise SystemExit(f"Put the app capabilities in {app / build_initfs.MANIFEST} before building; {filename} is ignored.")
-    if is_python:
-        return build_python(work, name)
-    if not is_rust:
-        raise SystemExit(f"no app at {app} (make python/{name}/main.py, or apps/{name}/Cargo.toml and src/main.rs)")
+    if not (app / "Cargo.toml").is_file():
+        if (work / "python" / name / "main.py").is_file():
+            raise SystemExit(f"python/{name} is a Python app, and VioletOS apps are written in Rust: rewrite it as apps/{name} (AGENTS.md)")
+        raise SystemExit(f"no app at {app} (make apps/{name}/Cargo.toml and src/main.rs)")
     cargo, env, arch = environment(work, target_flags=True)
     if (url := endpoint_url(work, app, name)) is not None:
         env["VIOLET_APP_BASE_URL"] = url

@@ -1,6 +1,6 @@
 ---
 name: violet-app-design
-description: Design and check a VioletOS phone app before it is built, so it looks and works like Violet (DESIGN.md). Use for every app you write or change in this workspace, Python or Rust.
+description: Design and check a VioletOS phone app before it is built, so it looks and works like Violet (DESIGN.md). Use for every app you write or change in this workspace.
 ---
 
 # Designing a Violet app
@@ -28,25 +28,24 @@ the rules; this is the order to apply them in, and the checks to run before you 
 
 ## 3. Make every touch answer
 
-- Pressed tiles draw in TILE_DOWN on `down`; the action happens on `up` inside the same tile.
-- The main key shrinks by 6 while pressed and can beep.
+- Pressed tiles draw in TILE_DOWN on `TOUCH_DOWN`; the action happens on `TOUCH_UP` inside the same tile.
+- The main key shrinks by 6 while pressed and answers with `violet::haptic("press")`.
 - Anything that throws data away asks once or offers Undo.
-- Redraw everything on `focus`; otherwise redraw only what changed.
+- Redraw everything on `focus_gained()`; otherwise redraw only what changed.
 
 ## 4. Break it on purpose before you build
 
-Run through these in your head (or in the check run) and fix what breaks:
+Run through these in your head and fix what breaks:
 
 - **Empty**: the first open, nothing saved. One line in SOFT says what to do.
 - **One, and many**: one item, then fifty. Lists either scroll or show the newest few and say how many more.
 - **Long**: the longest name or number a person could enter. It fits its tile or ends in "…", never runs off.
 - **Big numbers**: 0, 1, 1 000 000, negative where it can be. Units and plurals read right ("1 tap", "2 taps").
-- **Restart**: close and open again; everything that matters is where it was (`violet.save` / `violet.load`),
+- **Restart**: close and open again; everything that matters is where it was (`violet::store::Journal`),
   and an older saved shape still loads.
 - **Fast fingers**: two taps at once, a tap while something is pressed, a press that slides off the tile.
 
-## 5. Build and look
+## 5. Build and check
 
-`./build NAME` runs the app against a fake screen with taps across it and writes what it drew
-(`target/python/NAME.ppm` for a Python app). Look at it against DESIGN.md: margins, sizes, one ink, the home bar,
-nothing cut off. Fix the first difference you see, rebuild, and look again.
+`./build NAME` compiles the app for the phone. Then read your drawing code against DESIGN.md: margins, sizes, one ink,
+the home bar last, nothing in the bottom 112 px, nothing cut off. Fix the first difference you find and rebuild.

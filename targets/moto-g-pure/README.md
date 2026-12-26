@@ -225,12 +225,12 @@ The boot history now tells which loader got how far: the AArch64 loader records 
 The full 64-bit image no longer fits this phone's limits: the Open Runtime built for speed is over its package window, the catalog with every service is over the catalog limit, and the compressed apps image is over the 16 MiB the boot image has before the storage marker. Until the layout grows, this builds one that fits:
 
 ```sh
-VIOLET_NO_BLUETOOTH=1 VIOLET_OPEN_OPT=z VIOLET_OPEN_NO_PYTHON=1 VIOLET_OPEN_SKIP=bitchat,hypernova make moto
+VIOLET_NO_BLUETOOTH=1 VIOLET_OPEN_OPT=z VIOLET_OPEN_SKIP=bitchat,hypernova make moto
 ```
 
 - `VIOLET_NO_BLUETOOTH=1` leaves the Bluetooth service out of the catalog. The Supervisor accepts the catalog without it, nobody maps Radio's HCI pages, and the Open Runtime answers its apps that Bluetooth is off. It is refused with `VIOLET_RELEASE=1`.
 - `VIOLET_OPEN_OPT=z` builds the Open Runtime for size instead of speed.
-- `VIOLET_OPEN_NO_PYTHON=1` and `VIOLET_OPEN_SKIP` leave the bundled Python and the named apps out of the apps image ([tools/build_initfs.py](../../tools/build_initfs.py)).
+- `VIOLET_OPEN_SKIP` leaves the named apps out of the apps image ([tools/build_initfs.py](../../tools/build_initfs.py)).
 
 Sizes of that build: catalog 1,486,276 bytes of 1,507,328; apps image 14,458,427 bytes compressed; `boot.img` 20,844,032 bytes. It was installed and started on an XT2163DL on December 22, 2026.
 

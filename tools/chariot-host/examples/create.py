@@ -14,12 +14,15 @@ for app, title in (("sketch-feed", "Sketch Feed"), ("scorekeeper", "Scorekeeper"
     repo = args.directory / app
     repo.mkdir(parents=True, exist_ok=False)
     for dest, text in (("manifest.txt", "caps: net"), ("app.txt", title),
+                       ("Cargo.toml", f'[package]\nname = "{app}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
+                                      'violet = { workspace = true, features = ["net"] }'),
                        ("README.md", f"# {title}\n\nCopy server/ into servers/{app}/ in the trial workspace. "
                         f"Run ./build-server {app} ARCH and ./release with the granted channel. "
-                        f"Copy the client files into python/{app}/ and run "
+                        f"Copy Cargo.toml, app.txt, manifest.txt and src/ into apps/{app}/ and run "
                         f"VIOLET_APP_BASE_URL=<release URL> ./build {app}.")):
         (repo / dest).write_text(text + "\n")
-    shutil.copy2(HERE / app / "main.py", repo)
+    (repo / "src").mkdir()
+    shutil.copy2(HERE / app / "main.rs", repo / "src")
     shutil.copytree(template, repo / "server", ignore=shutil.ignore_patterns("target"))
     if (HERE / app / "app.rs").exists():
         shutil.copy2(HERE / app / "app.rs", repo / "server/src/app.rs")
