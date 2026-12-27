@@ -321,13 +321,21 @@ def cargo_package(folder):
     return re.search(r'^name\s*=\s*"([^"]+)"', section, re.M).group(1)
 
 
-def build_cargo():
+def speaker_aec_enabled(board, skip=()):
+    """Echo cancellation in the Agent, for the board whose speaker reference it knows."""
+    return board == "play" and "agent" not in skip
+
+
+def build_cargo(board=None, skip=()):
     cargo, env = cargo_build_env()
-    skip = {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n} | native_apps()
+    skip = set(skip) | {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n} | native_apps()
     listed = re.search(r"members\s*=\s*\[(.*?)\]", (ROOT / "apps/Cargo.toml").read_text(), re.S).group(1)
     members = [ROOT / "apps" / m for m in re.findall(r'"([^"]+)"', listed)]
     chosen = [arg for folder in members if folder.name not in skip for arg in ("-p", cargo_package(folder))] if skip else ["--workspace"]
-    subprocess.run([cargo, "build", "--release", "--target", TARGET, "--features", "violet/image-fonts", *chosen], cwd=ROOT / "apps", env=env, check=True)
+    features = ["violet/image-fonts"]
+    if speaker_aec_enabled(board, skip):
+        features.append("agent/speaker-aec")
+    subprocess.run([cargo, "build", "--release", "--target", TARGET, "--features", ",".join(features), *chosen], cwd=ROOT / "apps", env=env, check=True)
     return ROOT / "build/open-cargo" / TARGET / "release"
 
 
@@ -843,6 +851,8 @@ def main(out, compress=False, skip=(), board=None):
 
     active_apps = [a for a in apps if a.is_dir() and a.name not in skip and
                    (a.name != "wireguard" or board == "play")]
+    if speaker_aec_enabled(board, skip):
+        files["etc/licenses/speexdsp.txt"] = ((ROOT / "apps/open/agent/vendor/speexdsp/COPYING").read_bytes(), 0o100444)
     standalone = {"ladybird", "wireguard"}
     crates = [a for a in active_apps if (a / "Cargo.toml").exists() and a.name not in standalone]
     native = [a for a in crates if a.name in native_apps()]
@@ -913,7 +923,7 @@ def main(out, compress=False, skip=(), board=None):
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
         certs_fut = pool.submit(root_certificates)
         font_futs = [pool.submit(_load_asset, asset) for asset in font_assets]
-        cargo_fut = pool.submit(build_cargo) if need_cargo else None
+        cargo_fut = pool.submit(build_cargo, board, skip) if need_cargo else None
         app_futs = [(app, pool.submit(_build_one, app)) for app in active_apps if not (app / "Cargo.toml").exists() or app.name in standalone]
 
         for ff in font_futs:

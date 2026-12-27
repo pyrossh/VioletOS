@@ -137,24 +137,6 @@ test-ladybird: qemu-image
 test-wifi-app: qemu-image
 	$(PYTHON) targets/qemu/test_wifi_app.py
 
-# The voice agent: QR pairing, an encrypted install that survives a restart, reconnect
-# and unpair, with the real Mac app (companion/mac) and a local relay.
-test-agent:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu-image
-	$(PYTHON) targets/qemu/test_agent.py
-
-# Violet voice server end to end (needs Codex signed in and companion/mac/voice/setup.sh).
-test-voice:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=violet-relay.test:3478 $(MAKE) qemu-image
-	$(PYTHON) targets/qemu/test_voice.py
-
-# Uses the downloaded Mac app and its installed models. Runs locally only.
-LOCOMO_APP ?= /Applications/Locomo Music.app
-.PHONY: test-locomo
-test-locomo:
-	VIOLET_AGENT_RELAY=http://violet-relay.test VIOLET_AGENT_STUN=off VIOLET_OPEN_SKIP=ladybird $(MAKE) qemu-image
-	$(PYTHON) targets/qemu/test_locomo.py "$(LOCOMO_APP)"
-
 .PHONY: test-open-apps
 test-open-apps: qemu-image
 	$(PYTHON) targets/qemu/test_open_apps.py
@@ -325,7 +307,7 @@ moto-component: setup
 
 # Violet Shield (docs/violet-shield-poc.md).
 SHIELD_PY := build/shield/venv/bin/python
-.PHONY: shield-setup shield-train test-shield-unit test-shield test-shield-proxy moto-shield
+.PHONY: shield-setup shield-train test-shield-unit test-shield moto-shield
 $(SHIELD_PY):
 	$(PYTHON) -m venv build/shield/venv
 	$(SHIELD_PY) -m pip install -q torch "transformers>=5.24" sentence-transformers coremltools numpy cryptography pillow
@@ -336,10 +318,7 @@ test-shield-unit: $(SHIELD_PY)
 	SHIELD_PYTHON=$(SHIELD_PY) HOST_RUSTC="$(HOST_RUSTC)" targets/qemu/test_shield_unit.sh
 test-shield: qemu-image $(SHIELD_PY)
 	$(SHIELD_PY) targets/qemu/test_shield.py
-SHIELD_PROXY ?= Mac
-test-shield-proxy: qemu-image
-	$(PYTHON) targets/qemu/test_shield_proxy.py "$(SHIELD_PROXY)"
-# Moto image with the demo apps for use with the Mac companion.
+# Moto image with the demo apps.
 moto-shield: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath apps/shield-demo) $(PYTHON) tools/build_sel4.py moto
 # The phone's own enforcement (docs/violet-shield-poc.md): host tests, all run by

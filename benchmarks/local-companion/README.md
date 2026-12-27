@@ -45,7 +45,7 @@ git worktree add ../violetos-python-bench f463ad0a
 
 Its README has the replay and generate commands. The original machine had a 14-core M4 Pro and 64 GiB unified memory. The original builder checkout was c83b09147d9eab0a2b497d626c9d2228e26e43f8. Replaying or regenerating measures a new run.
 
-[suite/runner.py](suite/runner.py) measures the current builder ([violet_builder](../../companion/mac/violet_builder)) on 42 Rust apps. Start the companion's local model, then:
+[suite/runner.py](suite/runner.py) measured the Mac app's own builder (`companion/mac/violet_builder`) on 42 Rust apps. That builder went with the Mac app in December 2026, so running this needs a checkout from before (`fa1cc415`). Start the companion's local model, then:
 
 ```sh
 python3 benchmarks/local-companion/suite/runner.py --split train --port 8080

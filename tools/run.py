@@ -120,7 +120,7 @@ def resolve_accel(emulator_binary, accel=None):
     return "tcg", reason
 
 
-def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,None),peer=None,accel=None):
+def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,None),peer=None,accel=None,disk_writes=None):
     image = Path(IMAGE if image is None else image)
     network="guestport" if peer is not None else "wifi"
     emulator, boot = boot_devices(image)
@@ -142,8 +142,10 @@ def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,No
               "-netdev",f"socket,id=httpspeer,fd={peer}",
               "-netdev","hubport,id=httpsport,hubid=0,netdev=httpspeer"]
     if disk is not None:
+        # disk_writes: the most writes a second it takes, for a test that needs a slow disk.
+        slow = "" if disk_writes is None else f",throttling.iops-write={disk_writes}"
         cmd += [
-                "-drive", f"if=none,id=violetdisk,format=raw,file={str(disk).replace(',', ',,')}",
+                "-drive", f"if=none,id=violetdisk,format=raw,file={str(disk).replace(',', ',,')}{slow}",
                 "-device", "virtio-blk-device,drive=violetdisk,bus=virtio-mmio-bus.0"]
         volume = Path(str(disk) + ".packages")
         try:

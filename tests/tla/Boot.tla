@@ -153,10 +153,11 @@ System(z) == z.cell[z.run][1]     \* the system that runs
 \* On the Moto G Play, Storage knows the slot it runs from by the image: the loader hands
 \* over what it started. That is the active slot with this image, unless the slot was only
 \* switched to: when a system was installed again over itself, both slots hold it, and a
-\* slot that has all the tries of a switch left has not started since.
+\* slot that has all the tries of a switch left has not started since. One try left is all
+\* of them only for a system that is just tried; a trial has one left after some starts.
 Waits(m, c, i) ==
   LET r == m.rec[i]  o == m.rec[1 - i] IN
-  (r = Armed(r, TRUE) \/ r = Armed(r, FALSE)) /\ o.ok /\ ~o.bad /\ c[1 - i][1] = c[i][1]
+  (r = Armed(r, FALSE) \/ (r = Armed(r, TRUE) /\ OnlyTried(m, i))) /\ o.ok /\ ~o.bad /\ c[1 - i][1] = c[i][1]
 Found(z) ==
   LET on(i) == z.meta.rec[i].active /\ ~z.meta.rec[i].bad IN
   IF ~Play THEN z.run

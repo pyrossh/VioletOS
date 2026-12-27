@@ -1,106 +1,57 @@
 #!/usr/bin/env python3
 """Independent Red-Team adversarial verification suite for VioletOS release & CI pipelines.
 
-Covers four invariant classes without touching live Apple notarization or production R2:
-  1. Reproducibility & leak invariants (/Users leaks, deterministic archives, Mach-O parity, guest cpio/ELF scans).
-  2. Cache-key soundness & invalidation (CompileCAS C/Rust/Swift/ar/SDK/headers/link-arg, Shield lock/override, xcodegen).
-  3. Signing, Sparkle fail-closed, Emulator manifest, and cryptographic SigV4 Mock-S3 atomic R2 ordering invariants.
-  4. Optional live-artifact & end-to-end pipeline audit behind /tmp/violet-speed-cpu.lock (`--audit-artifacts`, `--e2e-bench`).
+Covers three invariant classes without touching production R2:
+  1. Release guardrails: what a release build refuses, and the USB test image that is never one.
+  2. Reproducibility & leak invariants (/Users leaks, deterministic archives, guest cpio scans).
+  3. Cache-key soundness & invalidation (CompileCAS C/Rust/ar/headers/link-arg), signing and boot manifests that fail closed.
+
+`--audit-artifacts` also scans the image under build/sel4/qemu-aarch64.
 """
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
-import datetime
-import fcntl
-import hashlib
-import hmac
-import http.server
 import importlib.util
 import io
-import json
 import os
-import plistlib
-import shutil
+import re
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
-import urllib.parse
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
-MAC_SCRIPTS = REPO_ROOT / "companion" / "mac" / "scripts"
 IMG_PACKAGES = REPO_ROOT / "image" / "packages"
 
 sys.path.insert(0, str(TOOLS_DIR))
-sys.path.insert(0, str(MAC_SCRIPTS))
 sys.path.insert(0, str(IMG_PACKAGES))
 
-import assemble_release_app as ara  # noqa: E402
 import boot_manifest  # noqa: E402
-import bundle_emulator as be  # noqa: E402
-import generate_appcast  # noqa: E402
-import mac_build_utils as mbu  # noqa: E402
 import ota_bundle  # noqa: E402
 import publish_ota  # noqa: E402
-import publish_r2  # noqa: E402
 import run_unit_tests as rut  # noqa: E402
 import rustc_wrapper  # noqa: E402
-import scan_macos_bundle as smb  # noqa: E402
-import shield_models as sm  # noqa: E402
 import sign as qsign  # noqa: E402
-import sign_and_notarize_macos as snm  # noqa: E402
-import sparkle_framework as sf  # noqa: E402
 import violet_build_cas as vbc  # noqa: E402
 
-CPU_LOCK_PATH = Path("/tmp/violet-speed-cpu.lock")
 # Set by --audit-artifacts. Without it (make test-unit) nothing under build/ is
 # judged: an image left by an older branch would fail a change that is sound.
 AUDIT_BUILT_IMAGES = False
 
 
-def _make_thin_arm64_exe(dst: Path, c_src: bytes = b"int main(void) { return 0; }\n") -> None:
-    if sys.platform != "darwin":
-        raise unittest.SkipTest("needs the macOS toolchain to build a Mach-O")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["/usr/bin/cc", "-arch", "arm64", "-x", "c", "-", "-o", str(dst)],
-        input=c_src,
-        check=True,
-        capture_output=True,
-    )
+USER_PATH_RE = re.compile(rb"(?<![A-Za-z]:)/Users/([A-Za-z0-9._-]+)")
 
 
-def _make_minimal_app(root: Path, *, name: str = "Violet Agent.app", extra_info: dict | None = None) -> Path:
-    app = root / name
-    macos = app / "Contents" / "MacOS"
-    res = app / "Contents" / "Resources"
-    macos.mkdir(parents=True, exist_ok=True)
-    res.mkdir(parents=True, exist_ok=True)
-    _make_thin_arm64_exe(macos / "VioletAgent")
-    helpers = app / "Contents" / "Helpers"
-    helpers.mkdir(parents=True, exist_ok=True)
-    _make_thin_arm64_exe(helpers / "node")  # the scan requires the bundled Node
-    info = {
-        "CFBundleIdentifier": "com.immortal.violet.agent",
-        "CFBundleExecutable": "VioletAgent",
-        "CFBundleShortVersionString": "1.3.0",
-        "CFBundleVersion": "8",
-        "LSMinimumSystemVersion": "15.0",
-    }
-    if extra_info:
-        info.update(extra_info)
-    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info))
-    return app
+def scan_user_paths(path: Path) -> list[str]:
+    """The names in every /Users/NAME path that `path` holds."""
+    return sorted({m.decode("ascii", "replace") for m in USER_PATH_RE.findall(path.read_bytes())})
 
 
 def _read_cpio_newc_entries(cpio_path: Path) -> list[dict]:
@@ -153,6 +104,77 @@ class UsbTestImageTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.defines(VIOLET_TEST_USB_PROMPTS=other)
 
+    def test_no_release_can_fail_a_draw_or_hold_the_power_key(self) -> None:
+        source = REPO_ROOT / "image/packages/build.py"
+        spec = importlib.util.spec_from_file_location("violet_package_build_usb", source)
+        build = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", [str(source.parent), str(REPO_ROOT / "tools"), *sys.path]):
+            spec.loader.exec_module(build)
+        ask = {"VIOLET_TEST_USB_PROMPTS": "1"}
+        self.assertTrue(build.usb_test_image("fogona", ask))
+        self.assertTrue(build.usb_test_image("fogona", {**ask, "VIOLET_RELEASE": "0"}))
+        for target, environ in (("fogona", {}), ("fogona", {"VIOLET_TEST_USB_PROMPTS": "0"}), ("moto", ask), ("qemu", ask),
+                                ("fogona", {**ask, "VIOLET_RELEASE": "1"})):
+            self.assertFalse(build.usb_test_image(target, environ), (target, environ))
+        # and nothing but that turns the two on
+        lines = [line for line in source.read_text().splitlines() if '"cable_key"' in line or '"gpu_fault_test"' in line]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all("if usb_test and" in line for line in lines))
+        # each use of the module is behind the flag
+        for name in ("gpu.rs", "gpu_mesh.rs", "gpu_recover.rs"):
+            code = (self.BOARD / name).read_text().splitlines()
+            for n, line in enumerate(code):
+                if "inject" in line or "gpu_fault::" in line or "fault_word" in line:
+                    self.assertIn("gpu_fault_test", "".join(code[max(0, n - 3):n + 1]), f"{name}:{n + 1}")
+
+    def test_a_frame_of_a_page_is_found_in_a_component(self) -> None:
+        source = REPO_ROOT / "image/packages/build.py"
+        spec = importlib.util.spec_from_file_location("violet_package_build_frames", source)
+        build = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "path", [str(source.parent), str(REPO_ROOT / "tools"), *sys.path]):
+            spec.loader.exec_module(build)
+            import violet_arch
+            # sub sp, sp, #0x380; sub sp, sp, #1, lsl #12; sub x0, x0, #1, lsl #12
+            code = struct.pack("<3I", 0xD10E03FF, 0xD14007FF, 0xD1400400)
+            text, data = (0, 1, 6, 0x100000, 0, len(code)), (0, 1, 2, 0x110000, 0, len(code))
+            with mock.patch.object(violet_arch, "sections", return_value=([text, data], 0)):
+                self.assertEqual(build.page_frames(code), [(0x100004, 4096)])
+
+    def test_a_release_has_vulkan_with_its_own_key_and_no_gpu_diagnostic(self) -> None:
+        spec = importlib.util.spec_from_file_location("violet_fogona_build_vulkan", self.BOARD / "build.py")
+        board = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(board)
+        packages = board.packages_build()
+        env = {"VIOLET_RELEASE": "1"}
+        board.release_defaults(env)
+        self.assertEqual((env["VIOLET_TURNIP_PLAY"], env["VIOLET_GPU_GOVERNOR"]), ("1", "auto"))
+        packages.refuse_diagnostics(env)
+        off = {"VIOLET_RELEASE": "1", "VIOLET_TURNIP_PLAY": "0"}
+        board.release_defaults(off)
+        self.assertNotIn("VIOLET_GPU_GOVERNOR", off)
+        for flavour in ("0", ""):
+            dev = {"VIOLET_RELEASE": flavour}
+            board.release_defaults(dev)
+            self.assertEqual(dev, {"VIOLET_RELEASE": flavour})
+        for name in packages.GPU_DIAGNOSTICS:
+            packages.refuse_diagnostics({"VIOLET_RELEASE": "0", name: "1"})
+            with self.assertRaises(SystemExit, msg=name):
+                packages.refuse_diagnostics({**env, name: "1"})
+            with mock.patch.dict(os.environ, {**env, name: "1"}), self.assertRaises(SystemExit, msg=name):
+                board.build(Path("/unused"), gpu_firmware=Path("/unused"))
+        with self.assertRaises(SystemExit):
+            packages.refuse_diagnostics({**env, "VIOLET_GPU_GOVERNOR": "2"})
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, dest = Path(tmp) / "repo", Path(tmp)
+            pinned = packages.shader_key(REPO_ROOT, dest, env).read_text()
+            point = ota_bundle.sign.public_point(REPO_ROOT / "image/keys/vulkan-games.pub.pem")
+            self.assertIn(",".join(map(str, point)), pinned)
+            self.assertEqual(packages.GAMES_MARK, ota_bundle.GAMES_MARK)
+            with self.assertRaises(SystemExit):  # no committed key: no image, never the machine's own
+                packages.shader_key(repo, dest, env)
+            with self.assertRaises(SystemExit):
+                packages.shader_key(REPO_ROOT, dest, {})
+
     def test_nothing_else_can_turn_it_on(self) -> None:
         tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "grep", "-l", "FOGONA_USB_TEST_PROMPTS"],
                                  capture_output=True, text=True, check=True).stdout.split()
@@ -172,10 +194,11 @@ class UsbTestImageTests(unittest.TestCase):
 
     def test_the_release_key_signs_no_test_image(self) -> None:
         note = ota_bundle.VERSION_NOTE + struct.pack("<2I", 3, 3 ^ 0xFFFFFFFF)
-        plain, marked = b"Z" * 64 + note, b"Z" * 64 + note + ota_bundle.TEST_MARK + b"\n"
         with tempfile.TemporaryDirectory() as tmp:
             key = ota_bundle.sign.developer_key(Path(tmp))
             point = ota_bundle.sign.public_point(key)
+            plain = b"Z" * 64 + note + ota_bundle.RELEASE_MARK + point
+            marked = plain + ota_bundle.TEST_MARK + b"\n"
 
             def signer(key_id):
                 return ota_bundle.sign.Signer("qemu", key_id, {key_id: point}, private=key)
@@ -202,129 +225,299 @@ class UsbTestImageTests(unittest.TestCase):
                 run.assert_not_called()
 
 
-class ReproducibilityAndLeakTests(unittest.TestCase):
-    def test_scan_rejects_posix_user_leaks_and_allows_windows_docstring(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            app = _make_minimal_app(root)
-            (app / "Contents" / "Resources" / "ntpath_doc.txt").write_text("C:/Users/Barney/example\n", encoding="utf-8")
-            clean = smb.scan_bundle(
-                app,
-                expected_bundle_id="com.immortal.violet.agent",
-                expected_arch="arm64",
-                team_id="3UGCLFLDJ6",
-                verify_signed=False,
-                allow_resource_macho=False,
-                extra_forbidden_terms=[],
-            )
-            self.assertTrue(clean["passed"], clean["problems"])
+class ReleaseBuildGuardrailsTests(unittest.TestCase):
+    """Release-only guardrails across real build entry points: refuse --audio-bench,
+    --timeout-sec, --fp-probe, private test env vars, and accidental local development
+    companion keys in VIOLET_RELEASE=1 while preserving normal developer builds."""
 
-            # Adversarial chunk-boundary /Users/ string detection
-            big = app / "Contents" / "Resources" / "chunk_leak.bin"
-            pad = b"\x00" * ((4 << 20) - 5)
-            big.write_bytes(pad + b"/Users/developer99/secret/repo")
-            rep = smb.scan_bundle(
-                app,
-                expected_bundle_id="com.immortal.violet.agent",
-                expected_arch="arm64",
-                team_id="3UGCLFLDJ6",
-                verify_signed=False,
-                allow_resource_macho=False,
-                extra_forbidden_terms=[],
-            )
-            self.assertFalse(rep["passed"])
-            self.assertTrue(any("/Users/developer99" in p for p in rep["problems"]), rep["problems"])
+    FOGONA_BUILD = REPO_ROOT / "targets/moto-g-play-2024/build.py"
+    MOTO64_BUILD = REPO_ROOT / "targets/moto-g-pure/build64.py"
+    QEMU64_BUILD = REPO_ROOT / "targets/qemu64/stack.py"
+    PACKAGES_BUILD = REPO_ROOT / "image/packages/build.py"
 
-    def test_scan_enforces_only_runner_in_third_party_cli_and_nested_dev_id(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            app = _make_minimal_app(Path(td))
-            helpers = app / "Contents" / "Helpers"
-            helpers.mkdir(parents=True, exist_ok=True)
-            _make_thin_arm64_exe(
-                helpers / "codex-aarch64",
-                c_src=b'const char *p = "/Users/randomdev/workspace/codex"; int main(void){return p[0]==0;}\n',
-            )
-            rep = smb.scan_bundle(
-                app,
-                expected_bundle_id="com.immortal.violet.agent",
-                expected_arch="arm64",
-                team_id="3UGCLFLDJ6",
-                verify_signed=False,
-                allow_resource_macho=False,
-                extra_forbidden_terms=[],
-            )
-            self.assertFalse(
-                rep["passed"],
-                "Third-party CLI containing /Users/randomdev (non-runner) must fail scan_bundle",
-            )
+    @staticmethod
+    def _load(name: str, path: Path):
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
 
-        with tempfile.TemporaryDirectory() as td:
-            app = _make_minimal_app(Path(td))
-            nested_bundle = app / "Contents" / "Resources" / "Foo.bundle"
-            (nested_bundle / "Contents").mkdir(parents=True)
-            (nested_bundle / "Contents" / "Info.plist").write_text("<plist><dict/></plist>", encoding="utf-8")
-            fake_dev_cs = {
-                "identifier": "com.immortal.violet.agent",
-                "format": "bundle",
-                "flags": "CodeDirectory flags=0x10000(runtime)",
-                "runtime": True,
-                "adhoc": False,
-                "authorities": ["Apple Development: Test Dev (3UGCLFLDJ6)"],
-                "team_id": "3UGCLFLDJ6",
-                "timestamp": "Dec 9, 2026",
-            }
-            fake_app_ents = {"com.apple.security.device.audio-input": True, "com.apple.security.device.camera": True}
-            ok_sub = subprocess.CompletedProcess([], 0, stdout="", stderr="")
-            with mock.patch.object(smb, "inspect_codesign_and_entitlements", return_value=(True, "", fake_dev_cs, fake_app_ents)), \
-                 mock.patch.object(smb, "run_cmd", return_value=ok_sub):
-                rep = smb.scan_bundle(
-                    app,
-                    expected_bundle_id="com.immortal.violet.agent",
-                    expected_arch="arm64",
-                    team_id="3UGCLFLDJ6",
-                    verify_signed=True,
-                    allow_resource_macho=False,
-                    extra_forbidden_terms=[],
+    @staticmethod
+    def _make_disposable_p256(directory: Path, stem: str = "companion") -> tuple[Path, Path]:
+        priv = directory / f"{stem}.pem"
+        pub = directory / f"{stem}.pub.pem"
+        subprocess.run(
+            ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(priv)],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["openssl", "ec", "-in", str(priv), "-pubout", "-out", str(pub)],
+            check=True,
+            capture_output=True,
+        )
+        return priv, pub
+
+    def test_release_refuses_audio_bench_timeout_sec_and_fp_probe_while_dev_keeps_them(self) -> None:
+        board = self._load("violet_fogona_guardrails", self.FOGONA_BUILD)
+        with tempfile.TemporaryDirectory() as tmp:
+            _, pub = self._make_disposable_p256(Path(tmp))
+            rel_env = {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(pub), "VIOLET_SYSTEM_VERSION": "22"}
+
+            # Positive release check: clean release options + explicit VIOLET_SYSTEM_VERSION pass guardrails.
+            board.refuse_release_options(rel_env, timeout_sec=0, audio_bench=False, fp_probe=False)
+            self.assertEqual(board.require_release_system_version(rel_env), 22)
+            sentinel = RuntimeError("reached-downstream-board-setup")
+            with mock.patch.dict(os.environ, {**rel_env, "VIOLET_TURNIP_PLAY": "1", "VIOLET_GPU_GOVERNOR": "auto"}, clear=False), \
+                    mock.patch.object(board, "require_touch", side_effect=sentinel):
+                with self.assertRaisesRegex(RuntimeError, "reached-downstream-board-setup"):
+                    board.build(Path(tmp) / "out", gpu_firmware=Path(tmp) / "gpu", wlan_firmware=Path(tmp) / "wlan")
+
+            # Negative release check: Fogona release requires explicit valid VIOLET_SYSTEM_VERSION.
+            for bad_ver in ("", "0", "abc", "-1", "1000000000"):
+                bad_env = {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(pub)}
+                if bad_ver:
+                    bad_env["VIOLET_SYSTEM_VERSION"] = bad_ver
+                with self.assertRaisesRegex(SystemExit, "VIOLET_SYSTEM_VERSION", msg=bad_ver):
+                    board.require_release_system_version(bad_env)
+                with mock.patch.dict(os.environ, bad_env, clear=True):
+                    with self.assertRaisesRegex(SystemExit, "VIOLET_SYSTEM_VERSION", msg=bad_ver):
+                        board.build(Path(tmp) / "out", gpu_firmware=Path(tmp) / "gpu")
+
+            # Positive developer parity check: VIOLET_RELEASE=0 with VIOLET_SYSTEM_VERSION=21 and VIOLET_RELEASE_PARITY=1 passes.
+            parity_env = {"VIOLET_RELEASE": "0", "VIOLET_SYSTEM_VERSION": "21", "VIOLET_RELEASE_PARITY": "1"}
+            self.assertIsNone(board.require_release_system_version(parity_env))
+            with mock.patch.dict(os.environ, parity_env, clear=True), \
+                    mock.patch.object(board, "require_touch", side_effect=sentinel):
+                with self.assertRaisesRegex(RuntimeError, "reached-downstream-board-setup"):
+                    board.build(Path(tmp) / "out", timeout_sec=0)
+
+            # Negative release checks: board.refuse_release_options, board.build, board.build_kernel, and real CLI.
+            for kwargs, needle in (
+                ({"audio_bench": True}, "--audio-bench"),
+                ({"timeout_sec": 180}, "--timeout-sec"),
+                ({"timeout_sec": -5}, "--timeout-sec"),
+                ({"fp_probe": True}, "--fp-probe"),
+            ):
+                with self.assertRaisesRegex(SystemExit, needle, msg=kwargs):
+                    board.refuse_release_options(rel_env, **kwargs)
+                with mock.patch.dict(os.environ, {**rel_env, "VIOLET_TURNIP_PLAY": "0"}, clear=False):
+                    with self.assertRaisesRegex(SystemExit, needle, msg=kwargs):
+                        board.build(Path(tmp) / "out", **kwargs)
+
+            with mock.patch.dict(os.environ, rel_env, clear=False):
+                with self.assertRaisesRegex(SystemExit, "--timeout-sec"):
+                    board.build_kernel(Path(tmp) / "out", timeout_sec=60)
+
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("VIOLET_")}
+            clean_env.update(rel_env)
+            for cli_args, extra_env, needle in (
+                (["--audio-bench"], {}, "--audio-bench"),
+                (["--timeout-sec", "180"], {}, "--timeout-sec"),
+                (["--fp-probe"], {"VIOLET_TURNIP_PLAY": "0"}, "--fp-probe"),
+            ):
+                res = subprocess.run(
+                    [sys.executable, str(self.FOGONA_BUILD), *cli_args],
+                    cwd=REPO_ROOT,
+                    env={**clean_env, **extra_env},
+                    capture_output=True,
+                    text=True,
                 )
-            self.assertFalse(rep["passed"], "Nested bundle signed with non-Developer-ID cert must fail verify_signed")
+                self.assertNotEqual(res.returncode, 0, cli_args)
+                self.assertIn(needle, res.stderr, cli_args)
 
-    @unittest.skipUnless(sys.platform == "darwin", "compares with lipo and otool on macOS binaries")
-    def test_macho_parser_parity_and_fat64_struct(self) -> None:
-        # Compare in-process Mach-O parser against lipo + otool on real system binaries
-        for cand in (Path("/usr/bin/true"), Path("/usr/bin/python3"), Path("/bin/ls")):
-            if not cand.is_file():
-                continue
-            got = mbu.inspect_macho(cand)
-            self.assertIsNotNone(got, f"Failed to parse {cand}")
-            archs = subprocess.check_output(["/usr/bin/lipo", "-archs", str(cand)], text=True).split()
-            self.assertEqual(got["archs"], archs)
-            otool_out = subprocess.check_output(["/usr/bin/otool", "-L", str(cand)], text=True).splitlines()[1:]
-            libs = [line.strip().split(" (")[0] for line in otool_out if line.strip() and not line.strip().startswith("/")]
-            all_libs = [line.strip().split(" (")[0] for line in otool_out if line.strip()]
-            self.assertEqual(got["libs"], all_libs)
-            _ = libs
+            # Positive developer checks: VIOLET_RELEASE=0 and unset keep --audio-bench, --timeout-sec, --fp-probe.
+            for dev_env in ({"VIOLET_RELEASE": "0"}, {}):
+                board.refuse_release_options(dev_env, timeout_sec=180, audio_bench=True, fp_probe=True)
+            with mock.patch.dict(os.environ, {"VIOLET_RELEASE": "0"}, clear=False), \
+                    mock.patch.object(board, "require_touch", side_effect=sentinel):
+                with self.assertRaisesRegex(RuntimeError, "reached-downstream-board-setup"):
+                    board.build(Path(tmp) / "out", timeout_sec=180, audio_bench=True)
 
-        # Negative test: Java .class sharing 0xCAFEBABE magic must return None
-        with tempfile.TemporaryDirectory() as td:
-            cls = Path(td) / "Hello.class"
-            cls.write_bytes(b"\xca\xfe\xba\xbe\x00\x00\x00\x3d" + b"\x00" * 64)
-            self.assertIsNone(mbu.inspect_macho(cls))
+    def test_release_refuses_local_dev_companion_key_and_accepts_explicit_key(self) -> None:
+        packages = self._load("violet_packages_guardrails", self.PACKAGES_BUILD)
+        moto64 = self._load("violet_moto64_guardrails", self.MOTO64_BUILD)
+        qemu64 = self._load("violet_qemu64_guardrails", self.QEMU64_BUILD)
 
-            # Construct valid FAT64 container (0xCAFEBABF, fat_arch_64 = 32 bytes per <mach-o/fat.h>)
-            thin = Path(td) / "thin"
-            _make_thin_arm64_exe(thin)
-            thin_bytes = thin.read_bytes()
-            fat64 = Path(td) / "fat64"
-            slice_off = 4096
-            header = struct.pack(">4sI", b"\xca\xfe\xba\xbf", 1) + struct.pack(
-                ">iiQQII", 0x0100000C, 0, slice_off, len(thin_bytes), 14, 0
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_repo = root / "repo"
+            fake_repo.mkdir()
+            dest = root / "dest"
+            dest.mkdir()
+            ext_keys = root / "ext-keys"
+            ext_keys.mkdir()
+            _, rel_pub = self._make_disposable_p256(ext_keys, "release-companion")
+
+            # Negative release 1: unset VIOLET_SHIELD_KEY never creates or uses build/shield/companion-signing.pem.
+            with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
+                packages.companion_key(fake_repo, dest, {"VIOLET_RELEASE": "1"})
+            self.assertFalse((fake_repo / "build/shield/companion-signing.pem").exists())
+
+            # Negative release 2: missing VIOLET_SHIELD_KEY path fails closed without generating a file.
+            missing = ext_keys / "missing.pub.pem"
+            with self.assertRaisesRegex(SystemExit, "not found"):
+                packages.companion_key(fake_repo, dest, {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(missing)})
+            self.assertFalse(missing.exists())
+
+            # Positive developer 1: unset VIOLET_SHIELD_KEY generates build/shield/companion-signing.pem and pins it.
+            dev_rs = packages.companion_key(fake_repo, dest, {"VIOLET_RELEASE": "0"})
+            dev_pem = fake_repo / "build/shield/companion-signing.pem"
+            self.assertTrue(dev_pem.is_file())
+            self.assertEqual(stat.S_IMODE(dev_pem.stat().st_mode), 0o600)
+            dev_point = qsign.public_point(dev_pem)
+            self.assertIn(",".join(map(str, dev_point)), dev_rs.read_text())
+
+            # Negative release 3: even when build/shield/companion-signing.pem already exists, unset VIOLET_SHIELD_KEY fails.
+            with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
+                packages.companion_key(fake_repo, dest, {"VIOLET_RELEASE": "1"})
+
+            # Negative release 4: pointing VIOLET_SHIELD_KEY at build/shield/companion-signing.pem (directly or via symlink) fails.
+            symlink_to_dev = ext_keys / "link-to-dev.pem"
+            symlink_to_dev.symlink_to(dev_pem)
+            for bad_path in (dev_pem, symlink_to_dev):
+                with self.assertRaisesRegex(SystemExit, "local development companion key", msg=bad_path):
+                    packages.companion_key(fake_repo, dest, {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(bad_path)})
+
+            # Negative release 5: VIOLET_DEV_KEY_SEED is refused in release even with a valid VIOLET_SHIELD_KEY.
+            for seed in ("shared-seed", "0"):
+                env = {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(rel_pub), "VIOLET_DEV_KEY_SEED": seed}
+                with self.assertRaisesRegex(SystemExit, "VIOLET_DEV_KEY_SEED", msg=seed):
+                    packages.refuse_diagnostics(env)
+                with self.assertRaisesRegex(SystemExit, "VIOLET_DEV_KEY_SEED", msg=seed):
+                    packages.companion_key(fake_repo, dest, env)
+
+            # Positive release: explicit existing public PEM outside build/shield is pinned cleanly.
+            rel_dest = root / "rel-dest"
+            rel_dest.mkdir()
+            rel_rs = packages.companion_key(fake_repo, rel_dest, {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(rel_pub)})
+            rel_point = qsign.public_point(rel_pub)
+            self.assertIn(",".join(map(str, rel_point)), rel_rs.read_text())
+            self.assertNotEqual(rel_point, dev_point)
+
+            # Positive developer 2: deterministic VIOLET_DEV_KEY_SEED still works for developer builds.
+            repo_a, repo_b = root / "dev-a", root / "dev-b"
+            dest_a, dest_b = root / "dest-a", root / "dest-b"
+            for d in (repo_a, repo_b, dest_a, dest_b):
+                d.mkdir()
+            rs_a = packages.companion_key(repo_a, dest_a, {"VIOLET_RELEASE": "0", "VIOLET_DEV_KEY_SEED": "dev-seed-1"})
+            rs_b = packages.companion_key(repo_b, dest_b, {"VIOLET_DEV_KEY_SEED": "dev-seed-1"})
+            self.assertEqual(rs_a.read_text(), rs_b.read_text())
+
+            # Real build entry points fail closed when VIOLET_RELEASE=1 has no VIOLET_SHIELD_KEY.
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("VIOLET_")}
+            clean_env["VIOLET_RELEASE"] = "1"
+            res = subprocess.run(
+                [sys.executable, str(self.FOGONA_BUILD)],
+                cwd=REPO_ROOT,
+                env=clean_env,
+                capture_output=True,
+                text=True,
             )
-            payload = header.ljust(slice_off, b"\x00") + thin_bytes
-            fat64.write_bytes(payload)
-            got_fat64 = mbu.inspect_macho(fat64)
-            self.assertIsNotNone(got_fat64, "inspect_macho failed on valid 32-byte fat_arch_64 header")
-            self.assertEqual(got_fat64["archs"], ["arm64"])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("VIOLET_SHIELD_KEY", res.stderr)
 
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
+                    moto64.build(root / "moto-out", root / "unused-stock.img")
+                with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
+                    qemu64.build(root / "qemu-out")
+                with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
+                    packages.components(fake_repo, root / "pkg-out", "clang", [], [], "rustc", [])
+
+    def test_release_refuses_other_dev_only_env_flags_while_dev_keeps_them(self) -> None:
+        packages = self._load("violet_packages_env_guardrails", self.PACKAGES_BUILD)
+        for name in ("VIOLET_SENTINEL_FAULT", "VIOLET_LOOP_METER", "VIOLET_MOTION_SLOW"):
+            packages.refuse_diagnostics({"VIOLET_RELEASE": "0", name: "1"})
+            packages.refuse_diagnostics({name: "1"})
+            packages.refuse_diagnostics({"VIOLET_RELEASE": "1", name: "0"})
+            with self.assertRaisesRegex(SystemExit, name, msg=name):
+                packages.refuse_diagnostics({"VIOLET_RELEASE": "1", name: "1"})
+
+    def test_release_refuses_omitted_gpu_radio_or_app_inputs_while_dev_keeps_them(self) -> None:
+        board = self._load("violet_fogona_incomplete_guardrails", self.FOGONA_BUILD)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, pub = self._make_disposable_p256(root)
+            rel_env = {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(pub), "VIOLET_SYSTEM_VERSION": "22"}
+            gpu_dir = root / "gpu"
+            wlan_tar = root / "wlan.tar"
+            sentinel = RuntimeError("reached-downstream-board-setup")
+
+            # Positive release checks: valid complete release profiles (both default Vulkan and VIOLET_TURNIP_PLAY=0).
+            board.refuse_release_options(
+                rel_env, timeout_sec=0, audio_bench=False, fp_probe=False,
+                skip_initfs=False, no_radio=False, no_gpu=False,
+            )
+            for extra_env in (
+                {"VIOLET_TURNIP_PLAY": "1", "VIOLET_GPU_GOVERNOR": "auto"},
+                {"VIOLET_TURNIP_PLAY": "0"},
+            ):
+                with mock.patch.dict(os.environ, {**rel_env, **extra_env}, clear=False), \
+                        mock.patch.object(board, "require_touch", side_effect=sentinel):
+                    with self.assertRaisesRegex(RuntimeError, "reached-downstream-board-setup", msg=extra_env):
+                        board.build(root / "out", gpu_firmware=gpu_dir, wlan_firmware=wlan_tar)
+
+            # Negative release checks on refuse_release_options(): bring-up flags & app-stripping env vars.
+            for kwargs, extra_env, needle in (
+                ({"skip_initfs": True}, {}, "--skip-initfs"),
+                ({"no_radio": True}, {}, "--no-radio"),
+                ({"no_gpu": True}, {}, "--no-gpu"),
+                ({}, {"VIOLET_OPEN_SKIP": "home,settings"}, "VIOLET_OPEN_SKIP"),
+                ({}, {"VIOLET_OPEN_NO_PYTHON": "1"}, "VIOLET_OPEN_NO_PYTHON"),
+            ):
+                with self.assertRaisesRegex(SystemExit, needle, msg=(kwargs, extra_env)):
+                    board.refuse_release_options({**rel_env, **extra_env}, **kwargs)
+
+            # Negative release checks on board.build() even when VIOLET_TURNIP_PLAY=0.
+            for build_kwargs, extra_env, needle in (
+                ({"skip_initfs": True, "gpu_firmware": gpu_dir, "wlan_firmware": wlan_tar}, {"VIOLET_TURNIP_PLAY": "0"}, "--skip-initfs"),
+                ({"gpu_firmware": None, "wlan_firmware": wlan_tar}, {"VIOLET_TURNIP_PLAY": "0"}, "--gpu-firmware"),
+                ({"gpu_firmware": gpu_dir, "wlan_firmware": None}, {"VIOLET_TURNIP_PLAY": "0"}, "--wlan-firmware"),
+                ({"gpu_firmware": gpu_dir, "wlan_firmware": wlan_tar}, {"VIOLET_TURNIP_PLAY": "0", "VIOLET_OPEN_SKIP": "home"}, "VIOLET_OPEN_SKIP"),
+                ({"gpu_firmware": gpu_dir, "wlan_firmware": wlan_tar}, {"VIOLET_TURNIP_PLAY": "0", "VIOLET_OPEN_NO_PYTHON": "1"}, "VIOLET_OPEN_NO_PYTHON"),
+            ):
+                with mock.patch.dict(os.environ, {**rel_env, **extra_env}, clear=False):
+                    with self.assertRaisesRegex(SystemExit, needle, msg=(build_kwargs, extra_env)):
+                        board.build(root / "out", **build_kwargs)
+
+            # Negative release checks via real Fogona CLI subprocess (including VIOLET_TURNIP_PLAY=0).
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("VIOLET_")}
+            clean_env.update(rel_env)
+            for cli_args, extra_env, needle in (
+                (["--skip-initfs"], {"VIOLET_TURNIP_PLAY": "0"}, "--skip-initfs"),
+                (["--no-radio"], {"VIOLET_TURNIP_PLAY": "0"}, "--no-radio"),
+                (["--no-gpu"], {"VIOLET_TURNIP_PLAY": "0"}, "--no-gpu"),
+                ([], {"VIOLET_TURNIP_PLAY": "0", "VIOLET_OPEN_SKIP": "home"}, "VIOLET_OPEN_SKIP"),
+                ([], {"VIOLET_TURNIP_PLAY": "0", "VIOLET_OPEN_NO_PYTHON": "1"}, "VIOLET_OPEN_NO_PYTHON"),
+            ):
+                res = subprocess.run(
+                    [sys.executable, str(self.FOGONA_BUILD), *cli_args],
+                    cwd=REPO_ROOT,
+                    env={**clean_env, **extra_env},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(res.returncode, 0, (cli_args, extra_env))
+                self.assertIn(needle, res.stderr, (cli_args, extra_env))
+
+            # Positive developer checks: VIOLET_RELEASE=0 and unset preserve --skip-initfs, --no-radio, --no-gpu,
+            # omitted firmware, VIOLET_OPEN_SKIP, and VIOLET_OPEN_NO_PYTHON.
+            for dev_env in (
+                {"VIOLET_RELEASE": "0", "VIOLET_OPEN_SKIP": "ladybird", "VIOLET_OPEN_NO_PYTHON": "1"},
+                {"VIOLET_OPEN_SKIP": "ladybird", "VIOLET_OPEN_NO_PYTHON": "1"},
+            ):
+                board.refuse_release_options(
+                    dev_env, timeout_sec=60, audio_bench=True, fp_probe=True,
+                    skip_initfs=True, no_radio=True, no_gpu=True,
+                )
+                with mock.patch.dict(os.environ, dev_env, clear=False), \
+                        mock.patch.object(board, "require_touch", side_effect=sentinel):
+                    with self.assertRaisesRegex(RuntimeError, "reached-downstream-board-setup", msg=dev_env):
+                        board.build(root / "out", skip_initfs=True, gpu_firmware=None, wlan_firmware=None)
+
+
+class ReproducibilityAndLeakTests(unittest.TestCase):
     def test_archive_c_reproducibility_across_builds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -370,9 +563,9 @@ class ReproducibilityAndLeakTests(unittest.TestCase):
             self.skipTest("scans the built image only with --audit-artifacts")
         if not (qbin.is_file() and initfs.is_file()):
             self.skipTest("build/sel4/qemu-aarch64 not present")
-        bin_leaks = mbu.scan_user_paths(qbin, smb.USER_PATH_RE)
+        bin_leaks = scan_user_paths(qbin)
         self.assertEqual(bin_leaks, [], f"POSIX /Users/ leaks found in qemu64.bin: {bin_leaks}")
-        cpio_leaks = mbu.scan_user_paths(initfs, smb.USER_PATH_RE)
+        cpio_leaks = scan_user_paths(initfs)
         self.assertEqual(cpio_leaks, [], f"POSIX /Users/ leaks found in initfs.cpio: {cpio_leaks}")
         entries = _read_cpio_newc_entries(initfs)
         self.assertGreater(len(entries), 10)
@@ -391,14 +584,14 @@ class ReproducibilityAndLeakTests(unittest.TestCase):
             with mock.patch.object(rut, "REPO", fake_repo), mock.patch.object(rut, "REPO_REAL", fake_repo.resolve()):
                 ok, err, _hit = cas.compile_rustc(rustc_bin, ["--edition=2021", "-O", str(src)], out_bin, cwd=fake_repo)
                 self.assertTrue(ok, err)
-                leaks = mbu.scan_user_paths(out_bin, smb.USER_PATH_RE)
+                leaks = scan_user_paths(out_bin)
                 self.assertNotIn("fakedev", leaks, f"Unremapped REPO /Users/fakedev leaked into rustc binary: {leaks}")
                 stripped_bin = Path(td) / "bin" / "remapped_stripped"
                 ok_s, err_s, _ = cas.compile_rustc(
                     rustc_bin, ["--edition=2021", "-O", "-Cstrip=symbols", str(src)], stripped_bin, cwd=fake_repo
                 )
                 self.assertTrue(ok_s, err_s)
-                self.assertEqual(mbu.scan_user_paths(stripped_bin, smb.USER_PATH_RE), [])
+                self.assertEqual(scan_user_paths(stripped_bin), [])
 
 
 class CacheSoundnessTests(unittest.TestCase):
@@ -494,73 +687,6 @@ class CacheSoundnessTests(unittest.TestCase):
             self.assertFalse(hit, "Editing `-C link-arg=<path>` object failed to invalidate rustc CAS")
             self.assertEqual(subprocess.run([str(rs_out)], capture_output=True).returncode, 19)
 
-    def test_shield_stage_honors_override_and_lockfile_upgrade(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            stage = tmp / "stage"
-            override1 = tmp / "override_v1"
-            override2 = tmp / "override_v2"
-            for odir, marker in ((override1, b"v1"), (override2, b"v2")):
-                for rel in sm.REQUIRED_STAGED_FILES:
-                    p = odir / rel
-                    p.parent.mkdir(parents=True, exist_ok=True)
-                    p.write_bytes(marker + b":" + rel.encode("utf-8"))
-
-            old_env = os.environ.get("VIOLET_SHIELD_ASSETS")
-            try:
-                os.environ["VIOLET_SHIELD_ASSETS"] = str(override1)
-                self.assertTrue(sm.stage_assets(stage))
-                w_path = stage / "VioletShieldHead.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
-                self.assertTrue(w_path.read_bytes().startswith(b"v1:"))
-
-                # Switching VIOLET_SHIELD_ASSETS to override2 when stage already exists MUST update stage
-                os.environ["VIOLET_SHIELD_ASSETS"] = str(override2)
-                self.assertTrue(sm.stage_assets(stage))
-                self.assertTrue(
-                    w_path.read_bytes().startswith(b"v2:"),
-                    "VIOLET_SHIELD_ASSETS override was ignored because stage_dir already existed",
-                )
-            finally:
-                if old_env is None:
-                    os.environ.pop("VIOLET_SHIELD_ASSETS", None)
-                else:
-                    os.environ["VIOLET_SHIELD_ASSETS"] = old_env
-
-            # Bumping lockfile revision + SHA-256 invalidates already-stamped stage_dir
-            os_env_clear = os.environ.pop("VIOLET_SHIELD_ASSETS", None)
-            try:
-                lock_p = tmp / "shield_models.lock.json"
-                cache_root = tmp / "cache"
-                stage2 = tmp / "stage_lock"
-
-                def _write_rev(rev: str, tag: bytes) -> None:
-                    entries = []
-                    rev_dir = cache_root / rev
-                    for rel in sm.REQUIRED_STAGED_FILES:
-                        f = rev_dir / rel
-                        f.parent.mkdir(parents=True, exist_ok=True)
-                        raw = tag + b":" + rel.encode("utf-8")
-                        f.write_bytes(raw)
-                        entries.append({"local": rel, "remote": rel, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
-                    lock_p.write_text(json.dumps({
-                        "repo": "test/shield",
-                        "revision": rev,
-                        "url_template": "https://invalid/{repo}/{revision}/{remote}",
-                        "files": entries,
-                    }), encoding="utf-8")
-
-                _write_rev("rev1", b"R1")
-                self.assertTrue(sm.stage_assets(stage2, cache_root=cache_root, lock_path=lock_p))
-                w2 = stage2 / "VioletShieldHead.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
-                self.assertTrue(w2.read_bytes().startswith(b"R1:"))
-
-                _write_rev("rev2", b"R2")
-                self.assertTrue(sm.stage_assets(stage2, cache_root=cache_root, lock_path=lock_p))
-                self.assertTrue(w2.read_bytes().startswith(b"R2:"), "Lockfile revision upgrade served stale staged Shield assets")
-            finally:
-                if os_env_clear is not None:
-                    os.environ["VIOLET_SHIELD_ASSETS"] = os_env_clear
-
     def test_violet_build_cas_prefix_remap_and_closure(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -642,551 +768,16 @@ class CacheSoundnessTests(unittest.TestCase):
         self.assertIn("extra-filename=-abc123", got)
         self.assertEqual(got[-1], "--remap-path-prefix=/x=/violet")
 
-    def test_xcodegen_stamp_invalidates_cleanly(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            mac_dir = root / "companion" / "mac"
-            src_dir = mac_dir / "VioletAgent"
-            src_dir.mkdir(parents=True)
-            (mac_dir / "project.yml").write_text("name: VioletAgent\n", encoding="utf-8")
-            (src_dir / "App.swift").write_text("struct App {}\n", encoding="utf-8")
-            calls = root / "xg.log"
-            fake_xg = root / "xg"
-            fake_xg.write_text(
-                f"#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"
-                f"if sys.argv[1:] == ['--version']: print('2.42.0'); raise SystemExit(0)\n"
-                f"Path({str(calls)!r}).open('a').write('run\\n')\n"
-                f"(Path.cwd() / 'VioletAgent.xcodeproj').mkdir(exist_ok=True)\n"
-                f"(Path.cwd() / 'VioletAgent.xcodeproj' / 'project.pbxproj').write_text('ok')\n",
-                encoding="utf-8",
-            )
-            fake_xg.chmod(0o755)
-            self.assertTrue(ara.ensure_xcodeproj(mac_dir, fake_xg))
-            self.assertFalse(ara.ensure_xcodeproj(mac_dir, fake_xg))
-            (src_dir / "NewView.swift").write_text("struct NewView {}\n", encoding="utf-8")
-            self.assertTrue(ara.ensure_xcodeproj(mac_dir, fake_xg))
-            self.assertEqual(len(calls.read_text().splitlines()), 2)
-
-
-class _CryptoSigV4MockR2:
-    """Mock S3/R2 HTTP server that verifies real AWS SigV4 HMAC-SHA256 on every request."""
-
-    def __init__(self, *, access_key: str, secret_key: str, abort_on_complete: bool = False) -> None:
-        self.access_key = access_key
-        self.secret_key = secret_key
-        self.abort_on_complete = abort_on_complete
-        self.objects: dict[str, bytes] = {}
-        self.headers: dict[str, dict[str, str]] = {}
-        self.uploads: dict[str, dict] = {}
-        self.events: list[tuple[str, str]] = []
-        self.sigv4_failures: list[str] = []
-        self._lock = threading.Lock()
-        self._next_uid = 1
-        srv = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def _verify_sigv4(self, method: str, body: bytes) -> bool:
-                auth = self.headers.get("Authorization", "")
-                if not auth.startswith("AWS4-HMAC-SHA256 "):
-                    srv.sigv4_failures.append(f"Missing SigV4 prefix: {auth!r}")
-                    return False
-                try:
-                    kv = {}
-                    for part in auth[len("AWS4-HMAC-SHA256 "):].split(","):
-                        k, v = part.strip().split("=", 1)
-                        kv[k] = v
-                    cred_parts = kv["Credential"].split("/")
-                    ak, date_stamp, region, service, req_tag = cred_parts
-                    if ak != srv.access_key or req_tag != "aws4_request":
-                        srv.sigv4_failures.append(f"Bad credential: {kv['Credential']}")
-                        return False
-                    signed_names = kv["SignedHeaders"].split(";")
-                    amz_date = self.headers.get("x-amz-date", "")
-                    body_sha = hashlib.sha256(body).hexdigest()
-                    if self.headers.get("x-amz-content-sha256") != body_sha:
-                        srv.sigv4_failures.append("x-amz-content-sha256 mismatch")
-                        return False
-                    parsed = urllib.parse.urlsplit(self.path)
-                    canon_hdrs = "".join(f"{name}:{(self.headers.get(name) or '').strip()}\n" for name in signed_names)
-                    canon_req = "\n".join([
-                        method,
-                        parsed.path,
-                        parsed.query,
-                        canon_hdrs,
-                        kv["SignedHeaders"],
-                        body_sha,
-                    ])
-                    scope = f"{date_stamp}/{region}/{service}/aws4_request"
-                    sts = "\n".join([
-                        "AWS4-HMAC-SHA256",
-                        amz_date,
-                        scope,
-                        hashlib.sha256(canon_req.encode("utf-8")).hexdigest(),
-                    ])
-                    k_date = hmac.new(b"AWS4" + srv.secret_key.encode("utf-8"), date_stamp.encode(), hashlib.sha256).digest()
-                    k_reg = hmac.new(k_date, region.encode(), hashlib.sha256).digest()
-                    k_svc = hmac.new(k_reg, service.encode(), hashlib.sha256).digest()
-                    k_sign = hmac.new(k_svc, b"aws4_request", hashlib.sha256).digest()
-                    expected_sig = hmac.new(k_sign, sts.encode("utf-8"), hashlib.sha256).hexdigest()
-                    if not hmac.compare_digest(expected_sig, kv["Signature"]):
-                        srv.sigv4_failures.append(f"Signature mismatch on {method} {self.path}")
-                        return False
-                    return True
-                except Exception as exc:
-                    srv.sigv4_failures.append(f"SigV4 parse exception: {exc}")
-                    return False
-
-            def _read_body(self) -> bytes:
-                n = int(self.headers.get("Content-Length", "0"))
-                return self.rfile.read(n) if n else b""
-
-            def do_POST(self):
-                body = self._read_body()
-                if not self._verify_sigv4("POST", body):
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                parsed = urllib.parse.urlsplit(self.path)
-                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                key = parsed.path.lstrip("/")
-                with srv._lock:
-                    if "uploads" in qs:
-                        uid = f"u-{srv._next_uid}"
-                        srv._next_uid += 1
-                        srv.uploads[uid] = {
-                            "key": key,
-                            "parts": {},
-                            "headers": {
-                                "content-type": self.headers.get("Content-Type", ""),
-                                "cache-control": self.headers.get("Cache-Control", ""),
-                            },
-                        }
-                        srv.events.append(("INIT_MPU", key))
-                        xml = f"<InitiateMultipartUploadResult><UploadId>{uid}</UploadId></InitiateMultipartUploadResult>".encode()
-                        self.send_response(200)
-                        self.send_header("Content-Length", str(len(xml)))
-                        self.end_headers()
-                        self.wfile.write(xml)
-                        return
-                    if "uploadId" in qs:
-                        uid = qs["uploadId"][0]
-                        if srv.abort_on_complete:
-                            self.send_response(500)
-                            self.end_headers()
-                            return
-                        up = srv.uploads.pop(uid)
-                        root_xml = ET.fromstring(body)
-                        buf = bytearray()
-                        for pe in root_xml.findall("Part"):
-                            buf.extend(up["parts"][int(pe.findtext("PartNumber"))])
-                        srv.objects[up["key"]] = bytes(buf)
-                        srv.headers[up["key"]] = up["headers"]
-                        srv.events.append(("COMPLETE_MPU", up["key"]))
-                        etag = hashlib.md5(buf).hexdigest()
-                        xml = f'<CompleteMultipartUploadResult><ETag>"{etag}"</ETag></CompleteMultipartUploadResult>'.encode()
-                        self.send_response(200)
-                        self.send_header("Content-Length", str(len(xml)))
-                        self.end_headers()
-                        self.wfile.write(xml)
-                        return
-
-            def do_PUT(self):
-                body = self._read_body()
-                if not self._verify_sigv4("PUT", body):
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                parsed = urllib.parse.urlsplit(self.path)
-                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                key = parsed.path.lstrip("/")
-                with srv._lock:
-                    if "uploadId" in qs and "partNumber" in qs:
-                        uid = qs["uploadId"][0]
-                        pno = int(qs["partNumber"][0])
-                        srv.uploads[uid]["parts"][pno] = body
-                        srv.events.append((f"PART_{pno}", key))
-                        etag = hashlib.md5(body).hexdigest()
-                        self.send_response(200)
-                        self.send_header("ETag", f'"{etag}"')
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
-                    srv.objects[key] = body
-                    srv.headers[key] = {
-                        "content-type": self.headers.get("Content-Type", ""),
-                        "cache-control": self.headers.get("Cache-Control", ""),
-                    }
-                    srv.events.append(("PUT", key))
-                    etag = hashlib.md5(body).hexdigest()
-                    self.send_response(200)
-                    self.send_header("ETag", f'"{etag}"')
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-
-            def do_HEAD(self):
-                if not self._verify_sigv4("HEAD", b""):
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                key = urllib.parse.urlsplit(self.path).path.lstrip("/")
-                with srv._lock:
-                    if key not in srv.objects:
-                        self.send_response(404)
-                        self.end_headers()
-                        return
-                    srv.events.append(("HEAD", key))
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(srv.objects[key])))
-                    self.end_headers()
-
-            def do_GET(self):
-                if not self._verify_sigv4("GET", b""):
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                key = urllib.parse.urlsplit(self.path).path.lstrip("/")
-                with srv._lock:
-                    if key not in srv.objects:
-                        self.send_response(404)
-                        self.end_headers()
-                        return
-                    srv.events.append(("GET", key))
-                    data = srv.objects[key]
-                    self.send_response(200)
-                    self.send_header("Content-Length", str(len(data)))
-                    self.end_headers()
-                    self.wfile.write(data)
-
-            def do_DELETE(self):
-                if not self._verify_sigv4("DELETE", b""):
-                    self.send_response(403)
-                    self.end_headers()
-                    return
-                parsed = urllib.parse.urlsplit(self.path)
-                key = parsed.path.lstrip("/")
-                qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                with srv._lock:
-                    srv.uploads.pop(qs.get("uploadId", [""])[0], None)
-                    srv.events.append(("ABORT_MPU", key))
-                self.send_response(204)
-                self.end_headers()
-
-            def log_message(self, format, *args):
-                pass
-
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.httpd.server_port}"
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
-        self.thread.start()
-
-    def close(self) -> None:
-        self.httpd.shutdown()
-        self.httpd.server_close()
-
-
-class SigningSparkleEmulatorR2Tests(unittest.TestCase):
-    def test_bottom_up_signing_order_nested_bundles_and_manifest_refresh(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            app = _make_minimal_app(root)
-            helpers = app / "Contents" / "Helpers"
-            emu = helpers / "emulator"
-            fw_ver = app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B"
-            updater_macos = fw_ver / "Updater.app" / "Contents" / "MacOS"
-            parent_b = app / "Contents" / "PlugIns" / "Outer.app"
-            child_b = parent_b / "Contents" / "XPCServices" / "Inner.xpc"
-            res = app / "Contents" / "Resources"
-            emu.mkdir(parents=True)
-            updater_macos.mkdir(parents=True)
-            child_b.mkdir(parents=True)
-
-            _make_thin_arm64_exe(helpers / "codex-aarch64")
-            _make_thin_arm64_exe(emu / "qemu-system-aarch64")
-            _make_thin_arm64_exe(fw_ver / "Autoupdate")
-            _make_thin_arm64_exe(fw_ver / "Sparkle")
-            _make_thin_arm64_exe(updater_macos / "Updater")
-            (res / "Emulator" / "image").mkdir(parents=True)
-            (res / "Emulator" / "image" / "qemu64.json").write_text('{"image":"qemu64.bin"}', encoding="utf-8")
-            (res / "Emulator" / "image" / "qemu64.bin").write_bytes(b"kernel")
-            (res / "Emulator" / "image" / "initfs.cpio").write_bytes(b"initfs")
-            (res / "Emulator" / "manifest.json").write_text(
-                json.dumps(be._compute_manifest(app, qemu_version="11.1.4", image_version="1.3.0")),
-                encoding="utf-8",
-            )
-            ent = root / "app.entitlements"
-            codex_ent = root / "codex.entitlements"
-            ent.write_text("<plist><dict/></plist>\n", encoding="utf-8")
-            codex_ent.write_text("<plist><dict/></plist>\n", encoding="utf-8")
-
-            recorded: list[tuple[str, list[str]]] = []
-            rec_lock = threading.Lock()
-
-            class FakeRunner:
-                def run(self, name, cmd, **kwargs):
-                    cmd_s = [str(c) for c in cmd]
-                    with rec_lock:
-                        recorded.append((name, cmd_s))
-                    # Simulate qemu signing changing qemu-system-aarch64 bytes before manifest refresh
-                    if name == "sign-machos" and str(emu / "qemu-system-aarch64") in cmd_s:
-                        with (emu / "qemu-system-aarch64").open("ab") as fh:
-                            fh.write(b"SIGNED")
-                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-            snm.sign_bundle_inside_out(FakeRunner(), app, "DEVID", ent, codex_ent)
-            names = [n for n, _ in recorded]
-            self.assertEqual(names[0], "strip-main-exec")
-            self.assertEqual(names[1], "xattr-clear")
-            self.assertEqual(names[-1], "sign-app")
-            for _n, cmd in recorded:
-                if cmd and cmd[0] == "codesign":
-                    self.assertNotIn("--deep", cmd)
-            # Manifest digest must match modified qemu-system-aarch64 BEFORE top-level sign-app
-            refreshed = json.loads((res / "Emulator" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(refreshed["sha256"]["qemuBinary"], mbu.sha256_file(emu / "qemu-system-aarch64"))
-
-            # Nested non-Sparkle Inner.xpc must finish BEFORE Outer.app starts signing
-            idx_inner = next(i for i, (_n, c) in enumerate(recorded) if str(child_b) in c)
-            idx_outer = next(i for i, (_n, c) in enumerate(recorded) if str(parent_b) in c)
-            self.assertLess(idx_inner, idx_outer, "Parent nested bundle signed before child nested bundle!")
-
-    def test_sparkle_fail_closed_invariants(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            app = _make_minimal_app(root)
-            fw = app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B"
-            fw.mkdir(parents=True)
-            _make_thin_arm64_exe(fw / "Sparkle")
-            (app / "Contents" / "Resources" / sf.LICENSE_NAME).write_text("MIT\n", encoding="utf-8")
-            good_key = base64.b64encode(b"\x01" * 32).decode("ascii")
-            sf.configure_info_plist(app, good_key, feed_url=sf.PRODUCTION_FEED_URL, allow_staging=False)
-            self.assertEqual(sf.validate_app_bundle(app, allow_staging=False, require_sparkle=True), [])
-
-            # Mutate SURequireSignedFeed=False -> MUST fail
-            plist_p = app / "Contents" / "Info.plist"
-            for bad_patch in (
-                {"SURequireSignedFeed": False},
-                {"SUVerifyUpdateBeforeExtraction": False},
-                {"SUSignedFeedFailureExpirationInterval": 60},
-                {"SUEnableAutomaticChecks": True},
-                {"SUFeedURL": "http://downloads.tellviolet.com/mac/appcast.xml"},
-                {"SUPublicEDKey": "not-32-bytes"},
-            ):
-                info = plistlib.loads(plist_p.read_bytes())
-                orig = info.copy()
-                info.update(bad_patch)
-                plist_p.write_bytes(plistlib.dumps(info))
-                probs = sf.validate_app_bundle(app, allow_staging=False, require_sparkle=True)
-                self.assertTrue(probs, f"Expected fail-closed validation failure for {bad_patch}")
-                plist_p.write_bytes(plistlib.dumps(orig))
-
-            # Leftover .xpc inside Sparkle.framework -> MUST fail
-            (fw / "XPCServices" / "Downloader.xpc").mkdir(parents=True)
-            self.assertTrue(sf.validate_app_bundle(app, allow_staging=False, require_sparkle=True))
-
-    def test_r2_sigv4_atomic_ordering_and_fail_closed(self) -> None:
-        sign_update = REPO_ROOT / "build" / "sparkle" / "bin" / "sign_update"
-        if not sign_update.is_file():
-            self.skipTest("build/sparkle/bin/sign_update not staged")
-
-        srv = _CryptoSigV4MockR2(access_key="VIOLET_AK", secret_key="VIOLET_SECRET_XYZ")
-        self.addCleanup(srv.close)
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            priv_key = root / "ed.key"
-            priv_key.write_text(base64.b64encode(b"\x3c" * 32).decode("ascii") + "\n", encoding="utf-8")
-            priv_key.chmod(0o600)
-            dmg = root / "Violet-Agent-1.3.0-macos-arm64.dmg"
-            dmg.write_bytes((b"SIGV4_R2_PART_" * 30_000)[:360_000])
-            sha_hex = hashlib.sha256(dmg.read_bytes()).hexdigest()
-            sha_p = root / f"{dmg.name}.sha256"
-            sha_p.write_text(f"{sha_hex}  {dmg.name}\n", encoding="utf-8")
-            meta_p = root / "release-metadata.json"
-            meta = {
-                "product": "Violet Agent",
-                "bundle_id": "com.immortal.violet.agent",
-                "version": "1.3.0",
-                "build": "8",
-                "platform": "macos",
-                "arch": "arm64",
-                "min_macos": "15.0",
-                "source_commit": "abcd1234",
-                "filename": dmg.name,
-                "sha256": sha_hex,
-                "size_bytes": dmg.stat().st_size,
-                "notarization_id": "notary-dmg-1",
-                "notary_dmg_id": "notary-dmg-1",
-                "team_id": "3UGCLFLDJ6",
-                "published_at": "2026-12-09T10:00:00Z",
-            }
-            meta_p.write_text(json.dumps(meta), encoding="utf-8")
-            appcast = root / "appcast.xml"
-            generate_appcast.main([
-                "--artifact", str(dmg), "--metadata", str(meta_p), "--output", str(appcast),
-                "--sign-update", str(sign_update), "--ed-key-file", str(priv_key),
-            ])
-
-            # Confirm live non-loopback endpoint guard refuses without --confirm-live-r2
-            with self.assertRaises(SystemExit):
-                publish_r2.main([
-                    "--dmg", str(dmg), "--metadata", str(meta_p), "--appcast", str(appcast),
-                    "--sign-update", str(sign_update), "--ed-key-file", str(priv_key),
-                    "--endpoint-url", "https://example.r2.cloudflarestorage.com",
-                    "--access-key", "AK", "--secret-key", "SK",
-                ])
-
-            client = publish_r2.S3Client(endpoint_url=srv.url, access_key="VIOLET_AK", secret_key="VIOLET_SECRET_XYZ")
-            publish_r2.publish_release(
-                client=client,
-                bucket="violet-downloads",
-                key_prefix="mac",
-                public_base_url=publish_r2.DEFAULT_PUBLIC_BASE,
-                dmg_path=dmg,
-                sha_path=sha_p,
-                meta_path=meta_p,
-                appcast_path=appcast,
-                sign_update=sign_update,
-                ed_key_file=priv_key,
-                part_size=100_000,
-                max_workers=4,
-            )
-            self.assertEqual(srv.sigv4_failures, [], f"SigV4 HMAC failures: {srv.sigv4_failures}")
-            i_comp = srv.events.index(("COMPLETE_MPU", "violet-downloads/mac/Violet-Agent-1.3.0-macos-arm64.dmg"))
-            i_head = srv.events.index(("HEAD", "violet-downloads/mac/Violet-Agent-1.3.0-macos-arm64.dmg"))
-            i_lat = srv.events.index(("PUT", "violet-downloads/mac/latest.json"))
-            i_cast = srv.events.index(("PUT", "violet-downloads/mac/appcast.xml"))
-            self.assertLess(i_comp, i_head)
-            self.assertLess(i_head, i_lat)
-            self.assertLess(i_lat, i_cast)
-            self.assertEqual(
-                srv.headers["violet-downloads/mac/Violet-Agent-1.3.0-macos-arm64.dmg"]["cache-control"],
-                publish_r2.IMMUTABLE_CACHE_CONTROL,
-            )
-            self.assertEqual(
-                srv.headers["violet-downloads/mac/appcast.xml"]["cache-control"],
-                publish_r2.FEED_CACHE_CONTROL,
-            )
-
-
-def audit_dist_artifacts(dist_dir: Path) -> dict:
-    app = dist_dir / "Violet Agent.app"
-    if not app.is_dir():
-        raise SystemExit(f"Missing dist app bundle: {app}")
-    scan = smb.scan_bundle(
-        app,
-        expected_bundle_id="com.immortal.violet.agent",
-        expected_arch="arm64",
-        team_id="3UGCLFLDJ6",
-        verify_signed=True,
-        allow_resource_macho=False,
-        extra_forbidden_terms=[],
-        allow_guest_image_paths=False,
-    )
-    if not scan["passed"]:
-        raise SystemExit(f"Dist bundle scan failed: {scan['problems']}")
-    sp_probs = sf.validate_app_bundle(app, allow_staging=False, require_sparkle=True)
-    if sp_probs:
-        raise SystemExit(f"Dist Sparkle validation failed: {sp_probs}")
-    emu_rep = be.verify_bundled_emulator(app, skip_codesign=False)
-    if not emu_rep["passed"]:
-        raise SystemExit(f"Dist emulator validation failed: {emu_rep['problems']}")
-
-    meta_p = dist_dir / "release-metadata.json"
-    meta = json.loads(meta_p.read_text(encoding="utf-8"))
-    dmg_p = dist_dir / meta["filename"]
-    sha_p = dist_dir / f"{dmg_p.name}.sha256"
-    actual_sha = mbu.sha256_file(dmg_p)
-    if actual_sha != meta["sha256"] or sha_p.read_text(encoding="utf-8").split()[0] != actual_sha:
-        raise SystemExit(f"Dist DMG SHA mismatch for {dmg_p}")
-
-    info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
-    appcast_p = dist_dir / "appcast.xml"
-    if not appcast_p.is_file():
-        raise SystemExit(f"Missing dist appcast.xml in {dist_dir}")
-    root_xml = ET.fromstring(appcast_p.read_bytes())
-    item = root_xml.find("./channel/item")
-    enclosure = root_xml.find(".//enclosure")
-    if item is None or enclosure is None:
-        raise SystemExit(f"Invalid appcast.xml in {appcast_p}")
-    sp_ns = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-    ac_ver = item.findtext(f"{sp_ns}shortVersionString")
-    ac_build = item.findtext(f"{sp_ns}version")
-    if ac_ver != str(info.get("CFBundleShortVersionString")) or ac_build != str(info.get("CFBundleVersion")):
-        raise SystemExit(f"Appcast version mismatch: ({ac_ver}, {ac_build}) != ({info.get('CFBundleShortVersionString')}, {info.get('CFBundleVersion')})")
-    if enclosure.attrib.get("length") != str(dmg_p.stat().st_size):
-        raise SystemExit(f"Appcast enclosure length mismatch: {enclosure.attrib.get('length')} != {dmg_p.stat().st_size}")
-    ed_sig = enclosure.attrib.get("sparkle:edSignature") or enclosure.attrib.get(f"{sp_ns}edSignature")
-    if not ed_sig:
-        raise SystemExit("Appcast enclosure missing sparkle:edSignature")
-
-    return {
-        "bundle_scan_files": scan["file_count"],
-        "bundle_machos": scan["macho_count"],
-        "emulator_machos": emu_rep["macho_count"],
-        "dmg_name": dmg_p.name,
-        "dmg_size_bytes": dmg_p.stat().st_size,
-        "dmg_sha256": actual_sha,
-        "appcast_verified": True,
-    }
-
-
-def run_e2e_audit(dist_dir: Path, *, cold: bool) -> dict:
-    cmd = [
-        sys.executable,
-        str(TOOLS_DIR / "release_pipeline.py"),
-        "--no-cpu-lock",
-        "--dist-dir",
-        str(dist_dir),
-    ]
-    if cold:
-        cmd.append("--cold")
-    load_before = os.getloadavg()
-    t0 = time.monotonic()
-    r = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
-    wall = round(time.monotonic() - t0, 3)
-    if r.returncode != 0:
-        raise SystemExit(f"release_pipeline.py ({'cold' if cold else 'warm'}) failed (rc={r.returncode}):\n{r.stdout[-1500:]}\n{r.stderr[-1500:]}")
-    summary = json.loads((dist_dir / "logs" / "pipeline-summary.json").read_text(encoding="utf-8"))
-    load_after = os.getloadavg()
-    return {
-        "mode": "cold_dd" if cold else "warm",
-        "wrapper_wall_seconds": wall,
-        "loadavg_before": [round(x, 2) for x in load_before],
-        "loadavg_after": [round(x, 2) for x in load_after],
-        "pipeline_summary": summary,
-    }
-
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--audit-artifacts", action="store_true", help="Also verify built artifacts under build/release-mac/dist")
-    ap.add_argument("--e2e-audit", action="store_true", help="Run warm release_pipeline.py audit under CPU lock")
-    ap.add_argument("--cold-audit", action="store_true", help="Also run clean-DerivedData --cold release_pipeline.py audit")
-    ap.add_argument("--dist-dir", type=Path, default=REPO_ROOT / "build" / "release-mac" / "dist")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--audit-artifacts", action="store_true", help="Also scan the built image under build/sel4/qemu-aarch64")
     ap.add_argument("-v", "--verbose", action="store_true")
-    args, remaining = ap.parse_known_args(argv)
+    args = ap.parse_args(argv)
     global AUDIT_BUILT_IMAGES
     AUDIT_BUILT_IMAGES = args.audit_artifacts
-
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
-    runner = unittest.TextTestRunner(verbosity=2 if args.verbose else 1)
-    e2e_reports: list[dict] = []
-    with open(CPU_LOCK_PATH, "w", encoding="utf-8") as lk:
-        # Only the timed audits wait for the lock: make test-unit runs the unit
-        # tests, and must not stall behind a release build elsewhere on this Mac.
-        if args.cold_audit or args.e2e_audit:
-            fcntl.flock(lk, fcntl.LOCK_EX)
-        t0 = time.monotonic()
-        res = runner.run(suite)
-        unit_sec = round(time.monotonic() - t0, 3)
-        if res.wasSuccessful() and args.cold_audit:
-            e2e_reports.append(run_e2e_audit(args.dist_dir, cold=True))
-        if res.wasSuccessful() and args.e2e_audit:
-            e2e_reports.append(run_e2e_audit(args.dist_dir, cold=False))
-        dist_summary = audit_dist_artifacts(args.dist_dir) if ((args.audit_artifacts or e2e_reports) and res.wasSuccessful()) else None
-
-    if dist_summary is not None or e2e_reports:
-        print(json.dumps({"unit_seconds": unit_sec, "e2e_audits": e2e_reports, "dist_audit": dist_summary}, indent=2))
-    return 0 if res.wasSuccessful() else 1
+    return 0 if unittest.TextTestRunner(verbosity=2 if args.verbose else 1).run(suite).wasSuccessful() else 1
 
 
 if __name__ == "__main__":

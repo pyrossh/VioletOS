@@ -73,6 +73,10 @@ def find_rustc(target):
 
 
 def build(out):
+    packages = module("violet_package_build", REPO / "image/packages/build.py")
+    packages.refuse_diagnostics(os.environ)
+    if os.environ.get("VIOLET_RELEASE") == "1":
+        packages.companion_key_path(REPO, os.environ)
     import violet_arch
     violet_arch.check()
     # One package alone, not an image (above), and the image whose Home is a probe.
@@ -84,7 +88,6 @@ def build(out):
             sys.exit("VIOLET_TEST_ISOLATION=1 is a diagnostic image, never a release")
         out = out / "isolation-test"
     image = module("qemu64_image_build", HERE / "build.py")
-    packages = module("violet_package_build", REPO / "image/packages/build.py")
     board = boards.load("qemu64")
     out.mkdir(parents=True, exist_ok=True)
     out = out.resolve()

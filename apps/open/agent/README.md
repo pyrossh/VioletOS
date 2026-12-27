@@ -1,6 +1,6 @@
 # Agent
 
-The phone's half of the voice agent ([docs/agent-protocol.md](../../../docs/agent-protocol.md)); the Mac's is [Violet Agent](../../../companion/mac/README.md).
+The phone's half of the voice agent ([docs/agent-protocol.md](../../../docs/agent-protocol.md)). The Mac's half, the Violet Agent app, was removed from this repository in December 2026, so for now nothing answers it.
 
 - **Unpaired**, it shows a one-time QR code (relay, its key, a secret) for the Mac's camera, or, with **Scan the Mac's code**, reads the code Violet Agent on the Mac shows with the rear camera ([scan.rs](src/scan.rs): grey frames from `/dev/violet/camera`, decoded by `rqrr`). Its identity, the paired Mac's key and the relay a Mac's code named are kept in `/data/agent`, so restarts and network changes need no new scan. **Unpair** forgets the Mac.
 - **Direct path.** Once connected it looks for a direct UDP path to the Mac (STUN, then both sides probe each other's candidates) and sends everything over it when one opens, falling back to the relay when it fails ([direct.rs](src/direct.rs)). The header line says `· direct` or `· relay`. `@sys set stun off` keeps it on the relay; `@sys set stun HOST:PORT` names another STUN server.

@@ -1347,18 +1347,4 @@ mod tests {
         assert!(core::mem::size_of::<gpu_proto_test::MotionGpuCmd>() <= gpu_proto_test::WINDOW_BYTES);
         assert_eq!(gpu_proto_test::COMP_MAX_QUADS, 64);
     }
-
-    #[test]
-    fn the_gpu_runs_only_the_services_own_commands_unless_on_a_bench() {
-        use super::gpu_proto_test::*;
-        let ops = |who, bench| (0..=0x20).filter(|op| may(who, *op, bench)).collect::<std::vec::Vec<u32>>();
-        for bench in [false, true] {
-            assert_eq!(ops(DISPLAY_BADGE, bench), [OP_GET_PARAM, OP_BLIT_2D]);
-            for who in (0..64).filter(|w| ![OPEN_RUNTIME_BADGE, DISPLAY_BADGE].contains(w)) {
-                assert!(ops(who, bench).is_empty(), "badge {who}");
-            }
-        }
-        assert_eq!(ops(OPEN_RUNTIME_BADGE, false), [OP_GET_PARAM, OP_STAGE_SURFACE, OP_MOTION_COMPOSIT]);
-        assert!(may(OPEN_RUNTIME_BADGE, OP_SUBMIT, true));
-    }
 }

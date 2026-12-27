@@ -4,7 +4,7 @@
 Replaces the serial bash loop in `make test-unit` with a dependency-aware task
 DAG while keeping EVERY test binary, Python suite, Swift host check, Cargo
 test, and AArch64 cross-compile executing on every run. Only compilation
-artifacts (`rustc`, `cc`, `ar`, `swiftc`) are cached in a content-addressed
+artifacts (`rustc`, `cc`, `ar`) are cached in a content-addressed
 store (`build/tests/cas` or `$VIOLET_UNIT_CAS`) keyed on toolchain identity,
 SDK version, normalized flags, relevant env vars, and transitive dep-info /
 `-MMD` dependency hashes.
@@ -57,7 +57,6 @@ NOT_HOST_TESTS = (
     "targets/moto-g-pure/test_supplicant.py",  # needs hostap's sources, a download (make test-wpa)
     "system/package-manager/test_signed_boot.py",  # boots QEMU (make test-packages)
     "services/radio/test_tls.py",  # needs BearSSL's source from an image build (make test-radio-tls)
-    "companion/mac/scripts/test_staging_update.py",  # installs a Developer-ID-signed Violet Agent and updates it
     "benchmarks/",  # apps that models wrote in benchmark runs, kept as results
 )
 SYSTEM_INCLUDE_PREFIXES = (
@@ -303,10 +302,6 @@ class CompileCAS:
         if include_linker:
             return f"{ver}\nCC={self.cc_identity(cc_bin)}"
         return ver
-
-    def swiftc_identity(self, swiftc_bin: str = "swiftc") -> str:
-        ver = self._memo_cmd(("swiftc", swiftc_bin, "--version"), [swiftc_bin, "--version"])
-        return f"{ver}\nSDK={self.sdk_identity()}"
 
     def _atomic_write_bytes(self, dest: Path, data: bytes, mode: int | None = None) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -589,7 +584,16 @@ class CompileCAS:
                 f"--remap-path-prefix={REPO_REAL}=.",
                 "-o", str(tmp_out),
             ]
-            run = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+            run_env = env
+            if HOST_SYSTEM == "Darwin":
+                tc_lib = Path(tool).resolve().parent.parent / "lib"
+                if tc_lib.is_dir():
+                    existing = env.get("DYLD_FALLBACK_LIBRARY_PATH", "")
+                    parts = [p for p in existing.split(":") if p]
+                    if str(tc_lib) not in parts:
+                        run_env = dict(env)
+                        run_env["DYLD_FALLBACK_LIBRARY_PATH"] = ":".join([str(tc_lib), *parts])
+            run = subprocess.run(cmd, cwd=cwd, env=run_env, capture_output=True, text=True)
             if log_path is not None:
                 write_if_changed(log_path, run.stderr.encode("utf-8", errors="replace"))
             if run.returncode != 0:
@@ -823,66 +827,6 @@ class CompileCAS:
             os.chmod(tmp_ar, 0o644)
             tmp_ar.replace(dest)
         return True, "", False
-
-    def compile_swift(
-        self, srcs: list[Path], dest: Path, flags: list[str] | None = None,
-        swiftc_bin: str = "swiftc",
-    ) -> tuple[bool, str, bool]:
-        """Compile a Swift host test executable via CAS keyed on sources, flags, and SDK."""
-        flags = list(flags or [])
-        src_entries = [[norm_path(s), file_sha256(s)] for s in srcs]
-        clean_flags: list[str] = []
-        i = 0
-        while i < len(flags):
-            f = str(flags[i])
-            clean_flags.append(normalize_text_paths(f))
-            if f in ("-I", "-F", "-import-objc-header") and i + 1 < len(flags):
-                val = str(flags[i + 1])
-                p = Path(val) if Path(val).is_absolute() else (REPO / val)
-                clean_flags.append(normalize_text_paths(val))
-                if f == "-import-objc-header" and p.is_file():
-                    src_entries.append([norm_path(p), file_sha256(p)])
-                i += 2
-                continue
-            i += 1
-        sw_env = self._toolchain_env_snapshot(os.environ)
-        primary = {
-            "kind": "swiftc",
-            "id": self.swiftc_identity(swiftc_bin),
-            "flags": clean_flags,
-            "srcs": sorted(src_entries),
-            "env": sw_env,
-        }
-        # `#filePath` and `#file` compile this folder into the program: another
-        # clone's, or one of this clone before it moved, would look for its
-        # files there.
-        if any(b"#file" in Path(s).read_bytes() for s in srcs):
-            primary["repo"] = str(REPO)
-        key = hashlib.sha256(json.dumps(primary, sort_keys=True).encode()).hexdigest()
-        manifest_path = self.manifests / f"swift-{key}.json"
-        hit = self._deliver_hit(manifest_path, os.environ, dest, 0o755)
-        if hit is not None:
-            return hit[0], hit[1], True
-
-        self._record_stat(hit=False)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=dest.parent) as td:
-            tmp_out = Path(td) / dest.name
-            cmd = [swiftc_bin, *flags, *[str(s) for s in srcs], "-o", str(tmp_out)]
-            run = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
-            if run.returncode != 0:
-                return False, run.stdout + run.stderr, False
-            if not self.disabled and tmp_out.exists():
-                blob_sha = self._store_blob(tmp_out)
-                manifest_data = {"blob": blob_sha, "deps": src_entries, "env_deps": sw_env, "stderr": run.stderr}
-                self._atomic_write_bytes(
-                    manifest_path,
-                    json.dumps(manifest_data, separators=(",", ":")).encode("utf-8"),
-                    0o644,
-                )
-            os.chmod(tmp_out, 0o755)
-            tmp_out.replace(dest)
-        return True, run.stderr, False
 
 
 def ensure_bearssl() -> Path:
@@ -1163,27 +1107,6 @@ def add_cc_test(
     dag.add(f"run:{name}", do_run, deps=[comp_name], priority=priority)
 
 
-def add_swift_test(
-    dag: DAGRunner, cas: CompileCAS, name: str, srcs: list[Path], out_bin: Path,
-    priority: int = 15, flags: list[str] | None = None,
-) -> None:
-    """Register compile + run nodes for a Darwin Swift host test."""
-    comp_name = f"compile:swift:{name}"
-
-    def do_compile() -> tuple[bool, str]:
-        ok, err, _ = cas.compile_swift(srcs, out_bin, flags=flags)
-        return ok, err
-
-    dag.add(comp_name, do_compile, priority=priority)
-
-    def do_run() -> tuple[bool, str]:
-        if not dag.results[comp_name][0]:
-            return False, "skipped due to compile failure"
-        return run_cmd([str(out_bin)], cwd=REPO)
-
-    dag.add(f"run:swift:{name}", do_run, deps=[comp_name], priority=priority)
-
-
 def discover_python_tests() -> list[tuple[str, str]]:
     """(task name, path) of every test_*.py git tracks or would add, less NOT_HOST_TESTS."""
     # git's list leaves out build/ and the other ignored trees without a second list of them here.
@@ -1214,8 +1137,22 @@ ONLY_SKIPS = re.compile(r"^OK \(skipped=(\d+)\)\s*$", re.M)
 UNITTEST_SOURCE = re.compile(r"^\s*class\s+\w+\s*\([^)]*TestCase\b|^\s+def test_\w+\(\s*self\b", re.M)
 
 
+# The block that runs the file's tests when it is run as a script, written at column 0.
+MAIN_BLOCK = re.compile(r"""^if\s+__name__\s*==\s*["']__main__["']\s*:.*$""", re.M)
+
+
+def tests_after_main(source: str) -> bool:
+    """Whether a test class or method is defined below the file's last `if __name__ == "__main__":`
+    block: unittest.main() exits there, so such a test is never defined, however many others ran."""
+    blocks = list(MAIN_BLOCK.finditer(source))
+    return bool(blocks and UNITTEST_SOURCE.search(source, blocks[-1].end()))
+
+
 def python_test_guard(source: str, out: str) -> str | None:
-    """Why a test file that exited 0 still ran no test, or None. Judged by what it printed."""
+    """Why a test file that exited 0 still ran no test, or left some out, or None. Judged by what it printed
+    and by where its tests stand."""
+    if tests_after_main(source):
+        return 'defines tests after unittest.main(); they never run: move the `if __name__ == "__main__":` block to the end'
     ran = [int(n) for n in RAN_TESTS.findall(out)]
     if ran:  # unittest ran, however the file is written: it must have run a test, or skipped (setUpClass, setUpModule)
         if not any(ran) and not ONLY_SKIPS.search(out):
@@ -1277,7 +1214,7 @@ def all_skipped_clause() -> str:
 
 
 def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: CompileCAS) -> DAGRunner:
-    """Assemble every unit/host test node from Makefile test-unit + companion Swift tests."""
+    """Assemble every unit/host test node of `make test-unit`."""
     dag = DAGRunner(jobs)
     py = sys.executable
 
@@ -1388,7 +1325,9 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
 
     dag.add("compile:libviolet_verify", compile_verify_rlib, deps=["prep:libpackagecrypto", "prep:fx:integration"], priority=1)
 
-    for tag, extra in (("integration", []), ("integration-page64", ["--cfg", "page64", "--cfg", "loop_meter"])):
+    # The page64 build is also the one with the mesh draws of a Vulkan image (tests/integration/run.sh).
+    vulkan = ["fogona_vulkan", "fogona_gpu_governor", "fogona_gpu_rate_diag", "gpu_async_meter"]
+    for tag, extra in (("integration", []), ("integration-page64", [x for c in ["page64", "loop_meter", *vulkan] for x in ("--cfg", c)])):
         cname = f"compile:{tag}"
         bin_path = int_out / tag
 
@@ -1618,6 +1557,8 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("power_motor", "services/power/motor.rs", "build/tests/power_motor", [], [], None, 15),
         ("haptic_host", "runtime/open/haptic.rs", "build/tests/haptic_host", [], [], None, 15),
         ("motion_draw", "runtime/open/motion_draw.rs", "build/tests/motion_draw", [], [], None, 15),
+        ("gpu_clock", "targets/moto-g-play-2024/test_gpu_clock.rs", "build/tests/gpu_clock", ["-O"], [], None, 15),
+        ("fogona_telemetry", "targets/moto-g-play-2024/test_telemetry.rs", "build/tests/fogona_telemetry", ["-O"], [], None, 15),
         ("intf_beam", "targets/moto-g-play-2024/test_intf_beam.rs", "build/tests/intf_beam", [], [], None, 15),
         ("powerctl_host", "runtime/open/tests/powerctl_host.rs", "build/tests/powerctl_host", ["-A", "dead_code"], [], None, 15),
         ("resume_host", "runtime/open/tests/resume_host.rs", "build/tests/resume_host", ["-A", "dead_code"], [], None, 15),
@@ -1721,6 +1662,9 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("service_core_fogona", ["system/supervisor/tests/service_core_test.c"], "build/tests/aarch64-supervisor/service_core_fogona_test", [*sys_c_flags, "-DVIOLET_FOGONA"]),
         ("ssc_wire", ["targets/moto-g-play-2024/ssc_wire.c", "targets/moto-g-play-2024/test_ssc_wire.c"], "build/tests/power2/ssc_wire_test", [*sys_c_flags, "-Werror"]),
         ("fastrpc_vfs", ["targets/moto-g-play-2024/fastrpc_vfs.c", "targets/moto-g-play-2024/test_fastrpc_vfs.c"], "build/tests/power2/fastrpc_vfs_test", [*sys_c_flags, "-Werror"]),
+        ("gpu_ceiling", ["targets/moto-g-play-2024/test_gpu_ceiling.c"], "build/tests/gpu-ceiling", [*sys_c_flags, "-Werror"]),
+        ("gpu_votes", ["targets/moto-g-play-2024/wlan/test_gpu_votes.c"], "build/tests/gpu-votes", [*sys_c_flags, "-Werror"]),
+        ("power_left", ["targets/moto-g-play-2024/wlan/test_power_left.c"], "build/tests/power-left", [*sys_c_flags, "-Werror", "-DFOGONA_RADIO", "-DFOGONA_GPU_GOVERNOR", "-I", "targets/moto-g-play-2024/wlan"]),
         ("gpu_pm4", ["targets/moto-g-play-2024/test_gpu_pm4.c"], "build/tests/power2/gpu_pm4_test", [*sys_c_flags, "-Werror"]),
         ("open_recover", ["system/supervisor/test_open_recover.c"], "build/tests/tcbsplit/open_recover", sys_c_flags),
         ("ellis_smc", ["targets/moto-g-pure/test_ellis_smc.c", "targets/moto-g-pure/test_ellis_reference.c"], "build/tests/bootchain/ellis-smc", [*sys_c_flags, "-Werror"]),
@@ -1768,96 +1712,12 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     return dag
 
 
-def register_swift_tests(dag: DAGRunner, cas: CompileCAS) -> None:
-    """Register all verified Darwin Swift host tests."""
-    if HOST_SYSTEM != "Darwin" or not shutil.which("swiftc"):
-        return
-    va = REPO / "companion/mac/VioletAgent"
-    ts = REPO / "companion/mac/Tests"
-    ios_socks = REPO / "companion/ios/App/Socks5Server.swift"
-    swift_specs: list[tuple[str, list[Path], Path, int]] = [
-        # Existing 11 from Makefile + shield_host.sh:
-        ("ShieldRelayEvidence", [va / "Shield/ShieldWindows.swift", ts / "ShieldRelayEvidence.swift"], REPO / "build/tests/companion-shield/ShieldRelayEvidence", 12),
-        ("ShieldTier0", [va / "Shield/ShieldWindows.swift", ts / "ShieldTier0.swift"], REPO / "build/tests/companion-shield/ShieldTier0", 12),
-        ("ShieldMultiDeviceHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "Shield/ShieldWindows.swift", va / "Shield/ShieldChecker.swift", va / "Shield/ShieldSigner.swift", ios_socks, ts / "ShieldMultiDeviceHost.swift"], REPO / "build/tests/companion-shield/ShieldMultiDeviceHost", 8),
-        ("MultiPhoneStoreHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", ts / "MultiPhoneStoreHost.swift"], REPO / "build/tests/companion-store/host", 10),
-        ("YourAppsCatalogHost", [va / "PhoneApps.swift", va / "YourAppsCatalog.swift", ts / "YourAppsCatalogHost.swift"], REPO / "build/tests/companion-store/your-apps", 10),
-        ("MultiPhoneRoutingHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneLink.swift", va / "Direct.swift", va / "Relay.swift", ts / "MultiPhoneRoutingHost.swift"], REPO / "build/tests/companion-store/routing", 8),
-        ("PairingCameraHost", [va / "Secure.swift", va / "PairingCamera.swift", ts / "PairingCameraHost.swift"], REPO / "build/tests/companion-pairing-camera/host", 8),
-        ("PairingRecoveryHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneLink.swift", va / "Direct.swift", va / "Relay.swift", ts / "PairingRecoveryHost.swift"], REPO / "build/tests/companion-store/pairing-recovery", 8),
-        ("PairingStoreRecoveryHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", ts / "PairingStoreRecoveryHost.swift"], REPO / "build/tests/companion-store/store-recovery", 8),
-        ("MissionBuildsHost", [va / "MissionBuilds.swift", ts / "MissionBuildsHost.swift"], REPO / "build/tests/companion-store/mission-builds", 10),
-        ("PublisherHost", [va / "AgentIsolation.swift", va / "HostJobQueue.swift", va / "Publisher.swift", ts / "PublisherHost.swift"], REPO / "build/tests/companion-publisher/host", 10),
-        ("AppModelHost", [va / "AppModel.swift", va / "AppModelCodex.swift", va / "Codex.swift", va / "CodexLogin.swift", ts / "AppModelHost.swift", ts / "AppModelCodexHost.swift"], REPO / "build/tests/companion-app-model/host", 8),
-        ("LocalModelsStatusHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", ts / "LocalModelsStatusHost.swift"], REPO / "build/tests/companion-local-models/host", 10),
-        ("OnboardingHost", [va / "AgentIsolation.swift", va / "ModelInstaller.swift", va / "LocalModelsStatus.swift", va / "Onboarding.swift", ts / "OnboardingHost.swift"], REPO / "build/tests/companion-onboarding/host", 10),
-        ("MacTypedAudioHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelSelection.swift", va / "VoiceBackend.swift", va / "BroAgent.swift", ts / "MacTypedAudioHost.swift"], REPO / "build/tests/companion-mac-typed-audio/host", 8),
-        ("BroGatingHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelSelection.swift", va / "VoiceBackend.swift", va / "BroAgent.swift", ts / "BroGatingHost.swift"], REPO / "build/tests/companion-bro-gating/host", 8),
-        ("BroTaskModelHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelSelection.swift", va / "VoiceBackend.swift", va / "BroAgent.swift", ts / "BroTaskModelHost.swift"], REPO / "build/tests/companion-bro-gating/task-models", 8),
-        ("VoiceModelContractHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelSelection.swift", va / "VoiceBackend.swift", va / "BroAgent.swift", va / "VoiceAgent.swift", va / "CodexLogin.swift", va / "AntigravityLogin.swift", va / "ClaudeCodeLogin.swift", ts / "VoiceModelContractHost.swift"], REPO / "build/tests/companion-bro-gating/voice-model-contract", 2),
-        ("AntigravityHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelSelection.swift", va / "ChatSendRouter.swift", va / "CodexLogin.swift", va / "CloudMCPServer.swift", va / "AntigravityLogin.swift", va / "Antigravity.swift", ts / "AntigravityHost.swift"], REPO / "build/tests/companion-app-model/antigravity", 6),
-        ("ClaudeCodeHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelSelection.swift", va / "ChatSendRouter.swift", va / "CodexLogin.swift", va / "CloudMCPServer.swift", va / "AntigravityLogin.swift", va / "ClaudeCodeLogin.swift", va / "ClaudeCode.swift", ts / "ClaudeCodeHost.swift"], REPO / "build/tests/companion-app-model/claude-code", 6),
-        ("ModelSelectionHost", [va / "AgentIsolation.swift", va / "ModelSelection.swift", va / "AppModel.swift", va / "AppModelCodex.swift", va / "Codex.swift", va / "CodexLogin.swift", ts / "ModelSelectionHost.swift"], REPO / "build/tests/companion-app-model/model-selection", 8),
-        # 9 newly wired pure-Foundation standalone host tests:
-        ("BundledEmulatorHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", va / "BuyViolet.swift", va / "Direct.swift", va / "Relay.swift", va / "PhoneLink.swift", va / "LocalRelayServer.swift", va / "EmulatorNetRelay.swift", va / "EmulatorCPIO.swift", va / "EmulatorOSStore.swift", va / "EmulatorShmRing.swift", va / "BundledEmulator.swift", va / "EmulatorQMP.swift", va / "EmulatorSnapshot.swift", ts / "BundledEmulatorHost.swift"], REPO / "build/tests/companion-emulator/bundled", 1),
-        ("EmulatorControlHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", va / "BuyViolet.swift", va / "Direct.swift", va / "Relay.swift", va / "PhoneLink.swift", va / "LocalRelayServer.swift", va / "EmulatorNetRelay.swift", va / "EmulatorCPIO.swift", va / "EmulatorOSStore.swift", va / "EmulatorShmRing.swift", va / "BundledEmulator.swift", va / "EmulatorProcessGuard.swift", va / "EmulatorQMP.swift", va / "EmulatorRAMInspector.swift", ts / "EmulatorControlHost.swift"], REPO / "build/tests/companion-emulator/control", 0),
-        ("CapabilityRuntimeHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", va / "BuyViolet.swift", va / "Direct.swift", va / "Relay.swift", va / "PhoneLink.swift", va / "LocalRelayServer.swift", va / "EmulatorNetRelay.swift", va / "EmulatorCPIO.swift", va / "EmulatorOSStore.swift", va / "EmulatorShmRing.swift", va / "BundledEmulator.swift", va / "EmulatorProcessGuard.swift", va / "EmulatorQMP.swift", va / "EmulatorRAMInspector.swift", va / "CapabilityCatalog.swift", va / "CapabilityRuntime.swift", va / "EmulatorControlServer.swift", ts / "CapabilityRuntimeHost.swift"], REPO / "build/tests/companion-emulator/capability-runtime", 0),
-        ("OwnerOSBundleHost", [va / "OwnerOSBundle.swift", ts / "OwnerOSBundleHost.swift"], REPO / "build/tests/companion-promotion/owner-bundle", 12),
-        ("OwnerOSInstallHost", [va / "AgentIsolation.swift", va / "HermeticToolchain.swift", va / "PromotionService.swift", va / "OwnerOSBuild.swift", va / "OwnerOSBundle.swift", va / "OwnerOSTransfer.swift", va / "OwnerOSInstaller.swift", ts / "OwnerOSInstallHost.swift"], REPO / "build/tests/companion-promotion/owner-install", 18),
-        ("PromotionServiceHost", [va / "PromotionService.swift", ts / "PromotionServiceHost.swift"], REPO / "build/tests/companion-promotion/host", 8),
-        ("PhoneTwinSyncHost", [va / "AgentIsolation.swift", va / "EmulatorCPIO.swift", va / "EmulatorShmRing.swift", va / "BundledEmulator.swift", va / "EmulatorOSStore.swift", va / "CapabilityCatalog.swift", va / "CapabilityRuntime.swift", va / "EmulatorControlServer.swift", va / "PromotionService.swift", va / "PhoneTwinSync.swift", ts / "PhoneTwinSyncHost.swift"], REPO / "build/tests/companion-twin/host", 4),
-        ("DeviceCoexistenceHost", [va / "AgentIsolation.swift", va / "UnifiedChatStore.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", va / "YourAppsCatalog.swift", va / "BuyViolet.swift", va / "DeviceCoexistence.swift", ts / "DeviceCoexistenceHost.swift"], REPO / "build/tests/companion-store/coexistence", 8),
-        ("UnifiedChatHost", [va / "AgentIsolation.swift", va / "UnifiedChatStore.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", va / "YourAppsCatalog.swift", va / "BuyViolet.swift", va / "DeviceCoexistence.swift", va / "CapabilityCatalog.swift", va / "EmulatorPolicy.swift", va / "HermeticToolchain.swift", ts / "UnifiedChatHost.swift"], REPO / "build/tests/companion-store/unified-chat", 6),
-        ("ModelResourceUsageHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelInstaller.swift", va / "ModelResourceUsage.swift", ts / "ModelResourceUsageHost.swift"], REPO / "build/tests/companion-local-models/resource-usage", 8),
-        ("LocalModelStartupHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelInstaller.swift", va / "LocalModelStartup.swift", ts / "LocalModelStartupHost.swift"], REPO / "build/tests/companion-local-models/startup", 5),
-        ("ModelInstallerHost", [va / "AgentIsolation.swift", va / "LocalModelsStatus.swift", va / "ModelInstaller.swift", ts / "ModelInstallerHost.swift"], REPO / "build/tests/companion-local-models/installer", 10),
-        ("BuyVioletHost", [va / "AgentIsolation.swift", va / "Secure.swift", va / "Store.swift", va / "PhoneApps.swift", va / "BuyViolet.swift", ts / "BuyVioletHost.swift"], REPO / "build/tests/companion-store/buy-violet", 10),
-        ("CodexLoginHost", [va / "CodexLogin.swift", ts / "CodexLoginHost.swift"], REPO / "build/tests/companion-app-model/codex-login", 0),
-        ("AppManifestTest", [va / "AppManifest.swift", ts / "AppManifestTest.swift"], REPO / "build/tests/companion-store/app-manifest", 12),
-        ("WhatsNewHost", [va / "WhatsNew.swift", va / "WhatsNewController.swift", ts / "WhatsNewHost.swift"], REPO / "build/tests/companion-store/whats-new", 12),
-        ("AppUpdaterHost", [va / "UpdaterPolicy.swift", ts / "AppUpdaterHost.swift"], REPO / "build/tests/companion-store/app-updater", 12),
-        ("MacChatHost", [*(va / f"{n}.swift" for n in (
-            "AgentIsolation", "ModelSelection", "AppModel", "AppModelCodex", "Codex", "CodexLogin", "CloudMCPServer", "AntigravityLogin", "Antigravity", "ClaudeCodeLogin", "ClaudeCode", "ChatSendRouter", "UnifiedChatStore",
-            "Secure", "Store", "PhoneApps", "YourAppsCatalog", "BuyViolet", "DeviceCoexistence", "HostJobQueue", "MacChat", "VoiceChat")),
-            ts / "MacChatStubs.swift", ts / "MacChatHost.swift"], REPO / "build/tests/companion-app-model/mac-chat", 8),
-        ("ChatSendRouterHost", [va / "ChatSendRouter.swift", ts / "ChatSendRouterHost.swift"], REPO / "build/tests/companion-store/chat-send-router", 12),
-        ("HandsetTextQueueAdversarialHost", [va / "ChatSendRouter.swift", ts / "HandsetTextQueueAdversarialHost.swift"], REPO / "build/tests/companion-store/handset-text-queue", 12),
-        ("ChatModelSelectionAdversarialHost", [va / "ChatSendRouter.swift", ts / "ChatModelSelectionAdversarialHost.swift"], REPO / "build/tests/companion-store/chat-model-selection", 12),
-    ]
-    if (va / "HermeticToolchain.swift").is_file() and (ts / "HermeticToolchainHost.swift").is_file():
-        swift_specs.append(("HermeticToolchainHost", [va / "HermeticToolchain.swift", ts / "HermeticToolchainHost.swift"], REPO / "build/tests/companion-hermetic/host", 8))
-    for sname, srcs, out_bin, prio in swift_specs:
-        add_swift_test(dag, cas, sname, srcs, out_bin, priority=prio)
-    add_swift_test(
-        dag, cas, "EmulatorFramebufferHost",
-        [va / "EmulatorFramebuffer.swift", ts / "EmulatorFramebufferHost.swift"],
-        REPO / "build/tests/companion-emulator/framebuffer",
-        priority=1,
-        flags=["-import-objc-header", str(va / "FrameAtomics.h")],
-    )
-    add_swift_test(
-        dag, cas, "FrameDoorbellHost",
-        [va / "FrameDoorbell.swift", ts / "FrameDoorbellHost.swift"],
-        REPO / "build/tests/companion-emulator/frame-doorbell",
-        priority=1,
-        flags=["-import-objc-header", str(va / "FrameAtomics.h")],
-    )
-    add_swift_test(
-        dag, cas, "EmulatorAudioHost",
-        [va / "EmulatorAudioEngine.swift", va / "FrameDoorbell.swift", ts / "EmulatorAudioHost.swift"],
-        REPO / "build/tests/companion-emulator/audio",
-        priority=1,
-        flags=["-import-objc-header", str(va / "FrameAtomics.h")],
-    )
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="VioletOS parallel DAG host unit test runner")
     parser.add_argument("--jobs", type=int, default=int(os.environ.get("VIOLET_UNIT_JOBS", min(16, os.cpu_count() or 4))))
     parser.add_argument("--rustc", default=None)
     parser.add_argument("--cargo", default=None)
     parser.add_argument("--cc", default=None)
-    parser.add_argument("--swift-only", action="store_true", help="Run only Darwin Swift host tests")
     parser.add_argument("--integration-prep", type=Path, default=None, help="Prepare integration BearSSL/PKI/fixtures in OUT")
     parser.add_argument("--cas-rustc", type=Path, default=None, metavar="DEST", help="Compile with CAS into DEST (args after --)")
     parser.add_argument("rest", nargs=argparse.REMAINDER)
@@ -1885,14 +1745,9 @@ def main() -> None:
         raise SystemExit(0 if ok else 1)
 
     t0 = time.monotonic()
-    if options.swift_only:
-        dag = DAGRunner(options.jobs)
-        register_swift_tests(dag, cas)
-    else:
-        rustc_bin = resolve_rustc(options.rustc)
-        cargo_bin = resolve_cargo(rustc_bin, options.cargo)
-        dag = build_dag(options.jobs, rustc_bin, cargo_bin, cc_bin, cas)
-        register_swift_tests(dag, cas)
+    rustc_bin = resolve_rustc(options.rustc)
+    cargo_bin = resolve_cargo(rustc_bin, options.cargo)
+    dag = build_dag(options.jobs, rustc_bin, cargo_bin, cc_bin, cas)
     ok, timings = dag.run()
     # Run microbenchmark-sensitive `agent` test binary sequentially after the parallel DAG
     # so `faceplate` frame timing checks aren't perturbed by concurrent compilers/tests.

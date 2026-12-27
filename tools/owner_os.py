@@ -16,7 +16,7 @@ The arguments for build.py come from build/moto-fogona/owner-build.json in the
 primary checkout (or --args-file): {"args": ["--fp-service", ...], "env": {"VIOLET_OPEN_SKIP": ...}}.
 Without it, none: the daily image.
 
-Violet Agent on the Mac runs this and reads its output, one JSON object a line:
+Its output is for the program that runs it, one JSON object a line:
 {"pct": P, "message": M} as it goes, then {"image", "size", "sha256", "version",
 "warnings"}, or {"error": why} and exit status 1. `image` is the slot image padded
 to whole sectors, and `sha256` is of those bytes. build.py's own output goes to

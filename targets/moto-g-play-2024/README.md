@@ -486,6 +486,10 @@ The last 64 bytes of the reservation hold numeric timekeeper, USB, Radio
 and modem progress. When the record survives a warm reset, the next
 VioletOS boot includes it in the `prev_*` fields of USB status.
 
+### GPU clock
+
+The loader leaves the GPU at 320 MHz. A Vulkan development image built with `VIOLET_GPU_GOVERNOR=auto` raises it for a foreground game that needs it: [services/gpu/README.md](../../services/gpu/README.md), "The clock governor".
+
 ## Boot slots and handset acceptance
 
 On November 28, 2026, stock Android completed boot on slot A and the
@@ -1011,15 +1015,12 @@ and tone levels. The clip stays on the phone.
 
 ### Graphics chip
 
-The Adreno 610 draws a window's opening and closing and copies frames to the screen. Only the
-[GPU service](../../services/gpu/process.rs) writes its commands; the Open Runtime and Display ask
-the service for whole operations ([proto.rs](../../services/gpu/proto.rs) `may`). Apps get no access
-to the chip. Nobody checks what a command does, and commands reach the screen and the lock screen on
-it, so an app that could write them could read and draw everything the person sees.
-
-On a bench phone, add `--gpu-bench` to the handset build command. The image then has the `Adreno 3D`
-demo ([gputest](gpu-apps/gputest/main.c)) and Linux's `/dev/dri/renderD128`, which built-in apps with
-the `system` capability may open. A release (`VIOLET_RELEASE=1`) refuses the option.
+The Adreno 610 draws a window's opening and closing, copies frames to the screen and draws 3D for
+apps. Only the [GPU service](../../services/gpu/README.md) writes its commands; the Open Runtime and
+Display ask the service for whole operations ([proto.rs](../../services/gpu/proto.rs)), and an app
+reaches those for 3D through `/dev/violet/gpu`. Commands reach the screen and the lock screen on it,
+and nobody could check what an app's own would do, so no app may give any: Linux's
+`/dev/dri/renderD128` is closed.
 
 ### Reading a supervisor stop on the handset
 

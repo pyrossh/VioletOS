@@ -54,6 +54,7 @@ app folders in VIOLET_OPEN_EXTRA_APPS. A program whose toolchain was missing
 when the image was built is reported as skipped.
 """
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -87,6 +88,10 @@ SYSTEM_VERSION = 2
 # alone), the Open Runtime unpacks /apps and draws on the 720 x 1600 screen,
 # and Home, a 64-bit program the Open Runtime loads and serves through its one
 # dispatcher (runtime/arch/enter64.rs), shows.
+# Writes a second the disk takes. Apps' writes are with Storage as they are made, so
+# an fsync has only its commit to wait for: a few milliseconds on a Mac's disk, too
+# short for abi64 to tell whether other calls waited for it.
+DISK_WRITES = 200
 LAYERS = [
     ("the process manager (component 27) holds the apps' memory", "[open] memory: the process manager holds the pool"),
     ("the network bridge (component 28) answers the Open Runtime", "[open] net: the network bridge (component 28) answers (online 3)"),
@@ -523,6 +528,21 @@ per = max(after[1], 1)
 passed(f"an open app's frames reach scanout only through Display ({after[2] - before[2]} compositions, last {after[4] * 1000 // per} us, "
        f"worst {after[5] * 1000 // per} us, {after[3]} over the 8 ms budget), the band is Display's")
 
+# The screen off and on with no passcode: the app in front is shown whole again at once (mod.rs
+# refocus; 18 December, its whole frame was dropped and only what it redrew came back on black).
+n = everything().count("screen on")
+power()
+until("the power key turns the screen off", lambda: "screen off" in everything()[start:], 15)
+time.sleep(0.3)
+power()
+until("the power key turns the screen on", lambda: everything().count("screen on") > n, 15)
+time.sleep(0.5)
+if "whole frame of the app in front dropped" in everything()[start:]:
+    fail("waking dropped the whole frame of the app in front")
+if px(360, 700) != 0xfff3f2ed:
+    fail(f"Settings is not whole after the screen came on ({px(360, 700):#x} below the band)")
+passed("screen off and on: the app in front shown whole again")
+
 # ---- 6. A signed update staged in the other slot ----
 settings_open("Updates")
 until("Updates opens", lambda: "settings: updates, system=Some(%s)" % os.environ["OTA_SYSTEM"] in everything(), 30)
@@ -850,6 +870,7 @@ def main():
         disk = image / "stopwatch.disk"
         ota_boot.provision(disk, image_bytes)
         run.IMAGE = image
+        run.machine = partial(run.machine, disk_writes=DISK_WRITES)
         update = f"127.0.0.1:{server.server_address[1]}"
         os.environ.update({
             "SYSTEM_LAYERS": json.dumps(LAYERS), "SYSTEM_CHECKS": json.dumps(CHECKS), "SYSTEM_PRESENT": json.dumps(present),

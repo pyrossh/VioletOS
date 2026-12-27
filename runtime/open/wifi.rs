@@ -157,6 +157,9 @@ struct Cellular {
     meter: cell_meter::Meter,
     available: bool,
     bg_enabled: bool,
+    /// Nothing was saved (CELLULAR_SAVED) when the poll looked. Only
+    /// `cellular_cmd` writes it, and that sets `bg_enabled`.
+    none_saved: bool,
     enabled: bool,
     probe_only: bool,
     default_route: bool,
@@ -203,6 +206,7 @@ impl Default for Cellular {
             #[cfg(any(fogona_board, test))]
             meter: Default::default(),
             bg_enabled: false,
+            none_saved: false,
             enabled: false,
             probe_only: false,
             default_route: false,
@@ -283,6 +287,14 @@ pub fn parse_cellular_saved(text: &str) -> (u8, Option<(String, u8)>) {
     (enabled, override_apn)
 }
 
+/// Nothing is saved, as opposed to an answer that did not come (EIO after a
+/// fault in the file bridge).
+fn cellular_absent(fs: &Files) -> bool {
+    #[cfg(target_os = "none")]
+    return fs.absent(CELLULAR_SAVED);
+    #[cfg(not(target_os = "none"))]
+    return fs.stat(CELLULAR_SAVED).is_none();
+}
 fn format_cellular_saved(enabled: u8, manual_apn: Option<&(String, u8)>) -> String {
     match manual_apn {
         Some((apn, ip)) => format!("enabled={}\nmanual=1\napn={}\nip={}\n", enabled, apn, ip),
@@ -1188,7 +1200,14 @@ impl Wifi {
 
     fn tick_cellular(&mut self, fs: &Files, now: u64) {
         if !cfg!(fogona_board) && !self.cell.bg_enabled {
+            // Asked until it is known, then not again: the answer comes from
+            // Storage, after any commit it is making, and every app's calls
+            // wait with this loop meanwhile.
+            if self.cell.none_saved {
+                return;
+            }
             if fs.with(CELLULAR_SAVED, |_| ()).is_none() {
+                self.cell.none_saved = cellular_absent(fs);
                 return;
             }
             self.cell.bg_enabled = true;
@@ -1214,10 +1233,7 @@ impl Wifi {
         let mut pushed = false;
         if !self.cell.restored {
             let saved = fs.with(CELLULAR_SAVED, |d| core::str::from_utf8(d).ok().map(String::from)).flatten();
-            #[cfg(target_os = "none")]
-            let absent = saved.is_none() && fs.absent(CELLULAR_SAVED);
-            #[cfg(not(target_os = "none"))]
-            let absent = saved.is_none() && fs.stat(CELLULAR_SAVED).is_none();
+            let absent = saved.is_none() && cellular_absent(fs);
             if self.restore_cellular_from(saved.as_deref(), absent, cfg!(fogona_board)) {
                 pushed = true;
             }
@@ -1565,6 +1581,20 @@ mod cell_tests {
         assert!(!w.apply_cell_page0(&Message::error(OFFLINE)));
         assert!(!w.cell.available);
         assert_eq!(w.cell_band_bits(), 0);
+    }
+
+    /// Where cellular is not turned on by itself, the poll asks for a saved
+    /// choice once: each question waits for the commit Storage is making.
+    #[test]
+    fn no_saved_cellular_is_asked_for_once() {
+        let mut fs = Files::new(&[]);
+        let mut w = Wifi::default();
+        w.tick_cellular(&fs, 1);
+        assert!(w.cell.none_saved && !w.cell.bg_enabled);
+        // Behind `cellular_cmd`'s back, so that a second look would show.
+        assert!(fs.replace(CELLULAR_SAVED, b"enabled=0\nmanual=0\n", 1));
+        w.tick_cellular(&fs, 2);
+        assert!(!w.cell.bg_enabled);
     }
 
     #[test]

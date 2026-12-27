@@ -240,8 +240,8 @@ pub fn ask(profile: &Profile, _grants: &Grants, owner: &str, cap: Cap) -> Decisi
 /// The capability a device node needs, if it is one that needs any.
 /// Err(()) for a /dev/violet node that does not exist (or no answer).
 pub fn device_cap(path: &str) -> Result<Option<Cap>, ()> {
-    // Not one of those: there is nothing to ask.
-    if !path.starts_with("/dev/violet/") && path != "/dev/dri/renderD128" {
+    // Not a device node: there is nothing to ask.
+    if !path.starts_with("/dev/violet/") {
         return Ok(None);
     }
     match call(OP_DEVICE, 0, 0, &[path.as_bytes()]) {

@@ -90,7 +90,7 @@ CableIsOff == TRUE
 \* tests/integration/scenarios/filebridge.rs a_runtime_that_lies_can_only_make_requests_fail
 RuntimeOnlyRings == TRUE
 \* Only the GPU service writes the graphics chip's commands.
-\* runtime/open/motion_draw.rs the_gpu_runs_only_the_services_own_commands_unless_on_a_bench
+\* tests/integration/scenarios/gpu3d.rs raw_dri_and_pm4_rejected_structured_gpu_allowed
 ChipIsTheSystems == TRUE
 
 \* Not needed here: they say that nothing gets lost or stuck, and that what was erased is gone.

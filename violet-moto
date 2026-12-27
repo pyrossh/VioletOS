@@ -997,9 +997,7 @@ For a clean install, reset --apply quick-formats VioletOS storage and
 reinstalls on A. Run reset without --apply to check the layout and return to Fastboot.
 
 Board guide
-https://github.com/Immortal-Protocols/VioletOS/blob/main/targets/moto-g-play-2024/README.md
-Chariot publishing
-https://github.com/Immortal-Protocols/VioletOS/blob/main/companion/mac/README.md#metered-chariot-publishing""",
+https://github.com/Immortal-Protocols/VioletOS/blob/main/targets/moto-g-play-2024/README.md""",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     repair_tools()

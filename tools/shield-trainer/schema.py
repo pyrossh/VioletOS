@@ -1,8 +1,7 @@
 """Shared `violet-log-v1` canonical window schema and synthetic trace generator.
 
-Matches `CanonicalWindowFormatter` in `companion/mac/VioletAgent/Shield/ShieldChecker.swift`
-so the CoreML ANE student on iPhone sees the exact same token stream format it
-was trained on.
+A companion that scores windows must format them exactly like this, so the model
+sees the token stream it was trained on.
 """
 
 from __future__ import annotations

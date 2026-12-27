@@ -851,12 +851,15 @@ fn slot_matches_stamp(
 /// so that the *other* slot is running. `stamp` cannot tell that when both hold
 /// the same system (one installed again over itself), but the records can:
 /// every start spends one of the tries that the switch gave, and the slot it
-/// left is proven. What cannot be read does not say so.
+/// left is proven. One try is all that a try is given, but it is also what a
+/// trial has left after five starts: the slot it left tells which (`is_try_beside`).
+/// What cannot be read does not say so.
 fn waits(luns: &mut impl LunMedia, slot: BootSlot, attr: SlotAttr, stamp: &[u8; 40]) -> bool {
     (attr.0 == TRIAL_ATTR || attr.0 == TRY_ATTR)
         && luns.with_lun(slot.other().boot_lun(), |d, cap| {
             let left = read_slot_state(d, cap, slot.other())?;
-            Ok(left.successful && !left.unbootable && slot_matches_stamp(d, &left, stamp)?)
+            let whole = attr.0 == TRIAL_ATTR || attr.is_try_beside(SlotAttr(left.attr));
+            Ok(whole && left.successful && !left.unbootable && slot_matches_stamp(d, &left, stamp)?)
         }) == Ok(true)
 }
 

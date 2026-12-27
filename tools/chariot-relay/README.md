@@ -35,7 +35,7 @@ Check `curl --fail https://relay.chariots.sh/health` for `"ok": true`. Updated c
 
 ## Agent-hosted relay
 
-**Rendezvous for the direct path.** The relay carries the candidate exchange (inside the encrypted session), and the two ends learn their public UDP addresses from STUN. A Chariot is HTTPS only, so with it they use public STUN servers (Google's and Cloudflare's); a relay on a host that can take UDP answers STUN itself with `--stun PORT` (`@sys set stun HOST:PORT` on the phone, `VIOLET_AGENT_STUN` on the Mac). `make test-agent` uses that.
+**Rendezvous for the direct path.** The relay carries the candidate exchange (inside the encrypted session), and the two ends learn their public UDP addresses from STUN. A Chariot is HTTPS only, so with it they use public STUN servers (Google's and Cloudflare's); a relay on a host that can take UDP answers STUN itself with `--stun PORT` (`@sys set stun HOST:PORT` on the phone, `VIOLET_AGENT_STUN` on the Mac).
 
 What a Chariot does that matters here (learned November 2026):
 

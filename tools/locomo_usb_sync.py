@@ -41,8 +41,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Sequ
 
 import usb_access
 
-# Canonical 18 Locomo stations, matching apps/open/music/src/library.rs::STATIONS
-# and companion/mac/VioletAgent/LocomoPlugin.swift.
+# Canonical 18 Locomo stations, matching apps/open/music/src/library.rs::STATIONS.
 STATIONS: Tuple[str, ...] = (
     "Future French House",
     "Latin House",

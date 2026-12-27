@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The one place VioletOS's build scripts find their host tools.
 
-A *hermetic toolchain* is a self-contained arm64 macOS tree (staged by
-companion/mac/scripts/bundle_toolchain.py) holding everything the OS and app
+A *hermetic toolchain* is a self-contained arm64 macOS tree (the Mac app this
+repository had until December 2026 carried one) holding everything the OS and app
 builds need, so a Mac without Xcode, the Android NDK, rustup or Homebrew can
 still build:
 
@@ -83,7 +83,11 @@ def _env(env=None):
 
 def _is_exe(path) -> bool:
     p = Path(path)
-    return p.is_file() and os.access(str(p), os.X_OK)
+    try:
+        return p.is_file() and os.access(str(p), os.X_OK)
+    except OSError:
+        # (a place this process may not look at, as under the build sandbox, holds no tool for it)
+        return False
 
 
 def _is_toolchain_root(path) -> bool:

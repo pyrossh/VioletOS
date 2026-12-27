@@ -280,6 +280,7 @@ SUPERVISOR = {
 RUNTIME, SYSCALL = "runtime/open/mod.rs", "runtime/open/syscall.rs"
 CALLS = [
     ("#[derive(Clone)]", RUNTIME, "pub enum Wait {"),
+    ("", RUNTIME, "impl Wait {"),
     ("", RUNTIME, "pub struct Thread {"),
     ("", RUNTIME, "fn badge("),
     ("", RUNTIME, "impl contain::Host for Runtime {"),

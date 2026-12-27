@@ -6,14 +6,14 @@ Violet is built for people who both **use** their phone every day and **modify**
 
 | What you want to change | Track | USB flash needed? | Stays on official OTAs? |
 | --- | --- | --- | --- |
-| **Apps** (new or modified apps via Violet Agent Mac app, Store, or GitHub) | **Official Release OS** (`VIOLET_RELEASE=1`) | **No** | **Yes** |
+| **Apps** (new or modified apps via USB, the Store, or GitHub) | **Official Release OS** (`VIOLET_RELEASE=1`) | **No** | **Yes** |
 | **OS** (seL4 kernel, supervisor, system services, drivers, Home/Settings/system apps) | **Local Dev OS** (`VIOLET_RELEASE=0`) | **Yes** (trial in RAM or flash a boot slot) | **No** (isolated on your local dev key until you flash back to Release) |
 
 ---
 
 ## Track 1: Building & Testing Apps (Stay on Official Release OS)
 
-If you are building or modifying apps through the **Violet Agent** Mac app, the **Store**, or your own GitHub repo:
+If you are building or modifying apps over USB ([`tools/violet_dev.py push`](../tools/violet_dev.py)), through the **Store**, or from your own GitHub repo:
 
 See [Store versions and provenance](store-releases.md) for release metadata and install policy.
 
@@ -65,7 +65,7 @@ python3 tools/ota_bundle.py fogona --owner-key key.pem --owner-name "Studio Mac"
 
 #### Try it first
 
-When the build comes from Violet Agent on the Mac, the phone's card offers **Install** and **Try it first**. Install stays the default. A build you only try goes back by itself:
+When the build comes from a paired Mac, the phone's card offers **Install** and **Try it first**. Install stays the default. A build you only try goes back by itself:
 
 - It asks for the same approval and passcode as installing.
 - After the restart, the card on Home says **Trying it. Restart to go back**. Any restart, also after an empty battery, starts the system from before again. If the build freezes, hold Power to restart.
@@ -75,7 +75,7 @@ When the build comes from Violet Agent on the Mac, the phone's card offers **Ins
 - While you try a system the phone takes no update, no other build and nothing from **Review & Send** on the Mac. An app the agent makes for you still installs, and it stays like any other file.
 - Afterwards the phone says **Back on the system from before**. If the build stopped before it was found to run well, it says that it stopped early.
 
-It needs a system that knows about trying on both sides: the one the phone runs, and the build, which must have the USB access switch too. Violet Agent offers it only then. An older build would keep itself without asking. One exception is known: a phone that is off and is started by plugging in its charger may start the tried system once more.
+It needs a system that knows about trying on both sides: the one the phone runs, and the build, which must have the USB access switch too. The phone's hello tells the Mac when it does. An older build would keep itself without asking. One exception is known: a phone that is off and is started by plugging in its charger may start the tried system once more.
 
 ---
 
@@ -152,3 +152,4 @@ python3 tools/whats_new.py validate image/whats-new/v<N>.json
 2. **Pass 2 (Fact-check):** A second LLM pass checks every line against the codebase (feature exists, reachable on that handset, exact UI labels) and writes `image/whats-new/v<N>.json`.
 3. **Pack & graceful fallback:** `tools/build_initfs.py` automatically packs `image/whats-new/v<VIOLET_SYSTEM_VERSION>.json` into `/etc/whats-new.json` inside the signed image. A handset's build packs only its own board's features and drops `phones` (the phone cannot tell which handset it is); QEMU gets the file whole. If notes are missing for a version, the build still succeeds cleanly and Home simply skips the screen.
 4. **Tagging:** After a publish has succeeded, `tools/publish_ota.py --publish` tags the commit the image was built from (the image records it in `/etc/violet-commit` since v17; it need not be the checkout's `HEAD`) and pushes the tag to `origin`. Production is `os-v<N>` and RC is `os-rc-v<N>`, so an RC is never taken for the previous release in pass 1; other boards put the board first (`os-moto-v<N>`, `os-moto-rc-v<N>`). The `test` channel and dry-runs are not tagged; a dry-run prints the tag a publish would make. Tagging never stops or fails a publish. If the script prints a `RELEASE NOT TAGGED` line, the release is out but has no tag: the line says why (an older image that records no commit, a commit this checkout does not have, `origin` unreachable or refusing the push) and gives the command to run to tag it by hand. A tag that already names another commit is never moved, and the line names both commits. A tag names one commit, so an RC respun from a later commit needs a new version number, and with it gets its own tag.
+5. **Versioned artifact overwrite protection:** `tools/publish_ota.py` refuses to overwrite already published versioned artifacts (`.vota`, `.sha256`, `releases/<ver>/*.json`) with different bytes, while preserving intentional updates to mutable channel pointers (`feed.json`, `latest.json`, `beta/latest.json`, `appcast.xml`). On the R2 S3-compatible backend (`--backend s3` / `VIOLET_R2_S3_ENDPOINT`), versioned writes use server-side `If-None-Match: *` (for both `PutObject` and `CompleteMultipartUpload`), fail closed on non-404 backend errors during preflight `HEAD` or verification `GET`, and treat byte-for-byte identical existing artifacts as safe idempotent retries without overwriting them. Because Cloudflare's `cf r2 objects put` REST CLI does not support server-side `If-None-Match: *`, the `cf` CLI backend only enforces fail-closed preflight `cf -q r2 objects get` checks (blocking sequential overwrites and preserving identical partial retries) and cannot prevent cross-host concurrent-write races; use the S3-compatible R2 backend for concurrent-attempt atomicity.

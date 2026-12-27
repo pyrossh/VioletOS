@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn relay_library_page_parses_mac_library_entry_json() {
-        // Matches LocomoPlugin.LibraryEntry from companion/mac/VioletAgent/LocomoPlugin.swift
+        // A library entry as the paired Mac sends it
         let raw = json!({
             "request": 42,
             "tracks": [{

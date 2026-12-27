@@ -1042,7 +1042,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--fogona-header", type=Path, default=None, help="Override path to fogona_supervisor.h")
     parser.add_argument(
         "--profile",
-        choices=("full", "daily", "minimal"),
+        choices=("full", "governor", "daily", "minimal"),
         default="full",
         help="Fogona feature profile (full = WLAN+DailyAudio+FP+GPU, daily = WLAN+DailyAudio, minimal = base)",
     )
@@ -1053,6 +1053,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     cfg_map = {
         "full": FogonaConfig.full,
+        "governor": FogonaConfig.governor,
         "daily": FogonaConfig.daily,
         "minimal": FogonaConfig.minimal,
     }

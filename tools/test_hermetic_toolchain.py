@@ -6,8 +6,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -19,11 +17,9 @@ TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import agent_build  # noqa: E402
 import build_initfs  # noqa: E402
 import build_musl  # noqa: E402
 import violet_build_cas as cas  # noqa: E402
-import violet_emu  # noqa: E402
 import violet_toolchain as tc  # noqa: E402
 
 
@@ -326,99 +322,6 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
             (tc_root / "sysroot/aarch64-unknown-linux-musl/lib/libc.a").write_bytes(b"corrupted")
             with patch.dict(os.environ, {"VIOLET_TOOLCHAIN_DIR": str(tc_root)}):
                 self.assertIsNone(build_musl._verified_hermetic_musl_sysroot())
-
-
-class AgentBuildAndEmuTests(unittest.TestCase):
-    def setUp(self) -> None:
-        tc._rustc_info.cache_clear()
-        tc._python_version.cache_clear()
-
-    def test_agent_build_setup_and_environment_hermetic_with_spaces(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            repo = base / "Violet Agent Preview.app/Contents/Resources/violet-runtime"
-            helpers_tc = _make_fake_toolchain(
-                base / "Violet Agent Preview.app/Contents/Helpers/toolchain",
-                split_resources=base / "Violet Agent Preview.app/Contents/Resources/toolchain",
-            )
-            shutil.copytree(ROOT / "tools/agent-workspace", repo / "tools/agent-workspace")
-            (repo / "apps/lib/violet").mkdir(parents=True)
-            (repo / "apps/Cargo.lock").write_text("# lock\n")
-            (repo / "tools/agent-example/stopwatch/src").mkdir(parents=True)
-            (repo / "tools/agent-example/stopwatch/Cargo.toml").write_text('[package]\nname = "stopwatch"\n')
-            (repo / "tools/agent-example/stopwatch/src/main.rs").write_text("fn main() {}\n")
-
-            work = base / "Application Support/Violet Agent/studio-workspace"
-            # Request the bundled linker without making Linux use the macOS copy utility.
-            env = {"PATH": "/usr/bin:/bin", "VIOLET_CAS_DIR": str(base / "cas"),
-                   "VIOLET_HERMETIC_HOST_CC": "1"}
-            with patch.dict(os.environ, env, clear=True), \
-                    patch.object(agent_build, "ROOT", repo), \
-                    patch.object(agent_build, "TEMPLATE", repo / "tools/agent-workspace"), \
-                    patch.object(build_initfs, "ROOT", repo), \
-                    patch.object(agent_build, "build", return_value=0):
-                rc = agent_build.setup(work)
-                self.assertEqual(rc, 0)
-                cargo, env = agent_build.environment(work, target_flags=False)
-
-            self.assertEqual(cargo, helpers_tc / "bin/cargo")
-            self.assertEqual(env["RUSTC"], str(helpers_tc / "bin/rustc"))
-            self.assertEqual(env["CC_aarch64_unknown_linux_musl"], str(helpers_tc / "bin/clang"))
-            self.assertEqual(env["AR_aarch64_unknown_linux_musl"], str(helpers_tc / "bin/llvm-ar"))
-            self.assertEqual(env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"], str(helpers_tc / "bin/ld.lld"))
-            self.assertEqual(env["CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"], str(helpers_tc / "bin/host-cc"))
-            self.assertTrue(env["PATH"].startswith(str(helpers_tc / "bin")))
-
-            # Cargo.toml uses json.dumps absolute path (not relative cross-volume path).
-            toml = (work / "Cargo.toml").read_text()
-            self.assertIn(json.dumps(str(repo / "apps/lib/violet")), toml)
-            self.assertNotIn("@VIOLET@", toml)
-
-            # .cargo-home was cloned as a writable directory, not a symlink into the app bundle.
-            self.assertTrue((work / ".cargo-home/registry/cache/fake.crate").is_file())
-            self.assertFalse((work / ".cargo-home").is_symlink())
-            self.assertTrue(os.access(str(work / ".cargo-home"), os.W_OK))
-
-            # Generated build / build-server / release scripts use hermetic python, not hardcoded /usr/bin/python3.
-            for cmd_name in ("build", "build-server", "release"):
-                script_text = (work / cmd_name).read_text()
-                self.assertNotIn("exec /usr/bin/python3", script_text)
-                self.assertIn("VIOLET_HOST_PYTHON", script_text)
-                self.assertIn(str(helpers_tc / "bin/python3"), script_text)
-                self.assertNotIn("@ROOT@", script_text)
-                self.assertNotIn("@PYTHON@", script_text)
-
-            # refresh_sdk propagates updated @PYTHON@ / Cargo.toml into cloned workspaces.
-            clone_ws = base / "cloned-ws"
-            with patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}, clear=True), \
-                    patch.object(agent_build, "ROOT", repo):
-                agent_build.clone_workspace(work, clone_ws)
-            self.assertIn(str(helpers_tc / "bin/python3"), (clone_ws / "build").read_text())
-            self.assertIn(json.dumps(str(repo / "apps/lib/violet")), (clone_ws / "Cargo.toml").read_text())
-
-    def test_violet_emu_root_override_and_stripped_env(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            tc_root = _make_fake_toolchain(base / "tc")
-            override_root = base / "os-workspace"
-            override_root.mkdir()
-            parser = violet_emu.build_parser()
-            args_app = parser.parse_args(["build-app", "home", "--offline", "--root", str(override_root)])
-            args_os = parser.parse_args(["build-os", "--initfs-only", "--root", str(override_root)])
-            self.assertEqual(violet_emu._effective_root(args_app), override_root.resolve())
-            self.assertEqual(violet_emu._effective_root(args_os), override_root.resolve())
-
-            with patch.dict(os.environ, {"VIOLET_TOOLCHAIN_DIR": str(tc_root), "PATH": "/usr/bin:/bin"}, clear=True):
-                self.assertEqual(violet_emu._find_python_310_plus(repo=override_root), tc_root / "bin/python3.12")
-                self.assertEqual(
-                    violet_emu._find_rustc_for_target("aarch64-unknown-linux-musl", repo=override_root),
-                    tc_root / "bin/rustc",
-                )
-                env = violet_emu._configured_build_env("aarch64-unknown-linux-musl", repo=override_root)
-                self.assertEqual(env["RUSTC"], str(tc_root / "bin/rustc"))
-                self.assertEqual(env["CC_aarch64_unknown_linux_musl"], str(tc_root / "bin/clang"))
-                self.assertEqual(env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"], str(tc_root / "bin/ld.lld"))
-                self.assertTrue(env["PATH"].startswith(str(tc_root / "bin")))
 
 
 if __name__ == "__main__":

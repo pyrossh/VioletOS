@@ -113,7 +113,7 @@ Formal verification uncovered **eleven concrete, reproducible bugs**, all now fi
 ### Finding 9 (Whole Phone — Fixed): Any App Could Command the Moto G Play's Graphics Chip
 - **Location:** `services/gpu/proto.rs`, `runtime/open/gpu.rs`; found while writing down who reaches what for `Phone`.
 - **Original Issue:** An app could open `/dev/dri/renderD128` without a permission and give the chip commands of its own. They reach every picture and the lock screen, and the chip's own page tables were within their reach, so any memory of the phone was.
-- **Fix Applied:** Only the `GPU` service writes commands. The device exists on bench images alone (`build.py --gpu-bench`, refused for a release), and the page tables are out of the chip's map.
+- **Fix Applied:** Only the `GPU` service writes commands. `/dev/dri/renderD128` is closed to every app, `/dev/violet/gpu` takes whole drawing requests that the service checks, and the page tables are out of the chip's map.
 
 ### Finding 10 (Whole Phone — Fixed): Runtime Could Hear the Passcode Being Typed
 - **Location:** `system/supervisor/supervisor.c` (`workers`), `system/compositor/server.rs`; found the same way.

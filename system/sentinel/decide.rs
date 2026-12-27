@@ -7,8 +7,8 @@
 //! An app's powers come from its manifest ("caps:" and "data:" lines):
 //!   - a built-in app's is checked in next to it (apps/open/NAME/manifest.txt,
 //!     packed into the image's /apps/.manifests by tools/build_initfs.py);
-//!   - an Agent-built app's travels at the end of its program (`envelope`),
-//!     written by tools/agent_build.py;
+//!   - an installed app's travels at the end of its program (`envelope`),
+//!     written by whatever built it (tools/violet_dev.py for one pushed over USB);
 //!   - anything else (no manifest, a program pushed over USB, one written at
 //!     run time) gets only its own /data, the screen, touch and the
 //!     unprivileged /dev/violet/sys commands.
@@ -186,15 +186,11 @@ pub fn ask(profile: &Profile, grants: &Grants, owner: &str, cap: Cap) -> Decisio
 }
 
 /// The capability a device node needs, if it is one that needs any.
-/// Err(()) for a /dev/violet node that does not exist. The GPU's, which only a bench image has
-/// (runtime/open/gpu.rs `offered`), is for the image's own apps: commands to it reach the whole screen.
+/// Err(()) for a /dev/violet node that does not exist.
 pub fn device_cap(path: &str) -> Result<Option<Cap>, ()> {
-    if path == "/dev/dri/renderD128" {
-        return device_cap("/dev/violet/gpu");
-    }
     let Some(node) = path.strip_prefix("/dev/violet/") else { return Ok(None) };
     match node {
-        "screen" | "events" | "sys" => Ok(None),
+        "screen" | "events" | "sys" | "gpu" => Ok(None),
         "audio" => Ok(Some(Cap::AudioOut)),
         "mic" => Ok(Some(Cap::Mic)),
         "usb-serial" => Ok(Some(Cap::UsbSerial)),
@@ -203,7 +199,7 @@ pub fn device_cap(path: &str) -> Result<Option<Cap>, ()> {
         "bluetooth" => Ok(Some(Cap::Bluetooth)),
         "bio" => Ok(Some(Cap::Biometrics)),
         "agent" => Ok(Some(Cap::Llm)),
-        "vpn" | "gpu" => Ok(Some(Cap::System)),
+        "vpn" => Ok(Some(Cap::System)),
         _ => Err(()),
     }
 }
@@ -256,8 +252,13 @@ pub fn path_rule(owner: &str, profile: &Profile, path: &str, write: bool) -> Res
     }
     let under = |root: &str| path.strip_prefix(root).filter(|r| r.is_empty() || r.starts_with('/'));
     if let Some(r) = under("/dev") {
+        // Raw DRM render nodes (`/dev/dri`, `/dev/dri/renderD128`) are closed
+        // to open apps: apps use the hardened structured `/dev/violet/gpu`.
+        if r == "/dri" || r.starts_with("/dri/") {
+            return Err(EACCES);
+        }
         // Device nodes (which need `device_cap`); nothing new can be made here.
-        let node = matches!(r, "/null" | "/urandom" | "/random" | "/tty" | "/stdout" | "/stderr" | "/console" | "/dri/renderD128") || r.starts_with("/violet/");
+        let node = matches!(r, "/null" | "/urandom" | "/random" | "/tty" | "/stdout" | "/stderr" | "/console") || r.starts_with("/violet/");
         return if write && !node { refuse(true) } else { Ok(()) };
     }
     for root in ["/tmp", "/data"] {

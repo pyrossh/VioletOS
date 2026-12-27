@@ -25,7 +25,7 @@ import owner_os  # noqa: E402
 import sign  # noqa: E402
 
 REPO = TOOLS.parent
-FIXTURE = REPO / "companion/mac/Tests/owner_os_manifest.json"
+FIXTURE = REPO / "tools/test_owner_os_manifest.json"
 
 # What the real build.py leaves behind, and what it says on the way.
 BUILD = '''
@@ -289,8 +289,7 @@ class OwnerBuild(unittest.TestCase):
 
 
 class OwnerManifest(unittest.TestCase):
-    """The bytes the Mac writes (companion/mac/VioletAgent/OwnerOSBundle.swift, which made the
-    fixture; OwnerOSBundleHost.swift checks it still would)."""
+    """The bytes a Mac wrote: the fixture is from Violet Agent, the Mac app VioletOS had until December 2026."""
 
     def setUp(self):
         f = json.loads(FIXTURE.read_text())

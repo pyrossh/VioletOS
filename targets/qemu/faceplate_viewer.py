@@ -8,8 +8,6 @@ import os
 from pathlib import Path
 import struct
 import sys
-import subprocess
-import re
 
 import time
 
@@ -473,48 +471,6 @@ def check_other_apps():
     swipe_home("health")
 
 
-def check_agent():
-    # The Store asks Home to launch Agent. Only the local test identity is paired.
-    if {"abi64","c64"}.isdisjoint(names):
-        capture("home-device-catalog")
-    launch("store", "store: ready")
-    tap(640, 400)
-    wait_for("Store opens Agent with the Weather request", lambda: log_has("agent: pairing code"), 45)
-    match = re.search(rb"agent: pairing code (\S+)", ram[LOG:LOG + 4088])
-    assert match and b"violet-relay.test" in ram[LOG:LOG + 4088], "QEMU needs the dedicated test relay build"
-    app = Path("build/mac-agent/Build/Products/Release/Violet Agent.app/Contents/MacOS/Violet Agent")
-    companion = subprocess.Popen([str(app.resolve()), "--no-speech", "--pair", match[1].decode()],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        wait_for("pair with the local companion", lambda: log_has("agent: paired with a new Mac"), 65)
-        time.sleep(1.8)
-        capture("agent-store-draft")
-        tap(640,118)
-        time.sleep(.4)
-        tap(320,242)
-        time.sleep(.8)
-        at_rest("Agent", [(46, 1110, 0xff4a4947), (470, 1470, 0xff4a4947), (626,1510,ACCENT)])
-        capture("agent-app")
-        tap(72,1527)
-        time.sleep(.8)
-        capture("agent-app-attach")
-        tap(200,1210)
-        time.sleep(.6)
-        capture("agent-chip")
-        tap(91,1394)  # Remove the attachment chip.
-        time.sleep(.4)
-        tap(125,1452)  # Focus the composer after it returns to its resting height.
-        at_rest("Agent keyboard", [(16,1194,0xff343432),(690,1520,0xffe8e8e7)])
-        tap(37,1412)   # Sentence-initial capital.
-        type_letters("where is the nearest water")
-        time.sleep(.7)
-        capture("agent-app-typing")
-        swipe_home("agent")
-    finally:
-        companion.terminate()
-        companion.wait(timeout=8)
-
-
 with open(sys.argv[1], "rb") as guest:
     with mmap.mmap(guest.fileno(), 0, access=mmap.ACCESS_READ) as ram:
         wait_for("native Home", lambda: log_has("home: ready"), 90)
@@ -525,6 +481,4 @@ with open(sys.argv[1], "rb") as guest:
             check_apps()
         if suite in ("all", "applications"):
             check_other_apps()
-        if suite == "agent":
-            check_agent()
         (output / ("frame-timings-" + suite + ".json")).write_text(json.dumps(metrics, indent=2) + "\n")

@@ -2,7 +2,7 @@
 
 Round 38 w (8 December 2026). The owner: "Studio is the way to go. Redesign all essential apps in this style and create a new design system, for the agent and for us, to redesign the full OS."
 
-Studio comes from the studio taste: the owner's captures of a vault app and a round-key keyboard, taken apart in `companion/mac/taste/studio` in VioletOS. Its first use was the Missions app's studio layout. This file is the rule book. Read it before you design or build anything for the OS, whether you are a person or the agent writing an app.
+Studio comes from the studio taste: the owner's captures of a vault app and a round-key keyboard, taken apart in `companion/mac/taste/studio`, which went with the Mac app in December 2026. Its first use was the Missions app's studio layout. This file is the rule book. Read it before you design or build anything for the OS, whether you are a person or the agent writing an app.
 
 - **See it:** `taste/studio-os/index.html` is the canvas. Every part is shown live at its real size.
 - **Lift it:** `taste/studio-os/studio.css` holds every part as one stylesheet with the values on top. An app the agent writes takes this file whole.

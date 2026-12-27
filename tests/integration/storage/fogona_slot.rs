@@ -1557,6 +1557,11 @@ fn fogona_a_system_installed_over_itself_proves_nothing_before_it_starts() {
             assert_eq!(dev.attr(home.other()), waits);
             // It has started: from now on it is the one, and proves itself as any other.
             assert_eq!(dev.power_on(), home.other());
+            // (Also at the last of a trial's starts but one, which leaves as many tries as a try is given.)
+            for _ in 0..if as_try { 0 } else { slot_health::TRIAL_TRIES - 2 } {
+                assert_eq!(dev.power_on(), home.other());
+            }
+            assert_eq!(dev.attr(home.other()), if as_try { slot_health::TRY_ATTR & !slot_health::ATTR_TRIES_MASK } else { slot_health::TRY_ATTR });
             let held = if as_try { Marked::Held } else { Marked::Now };
             assert_eq!(slot_health::mark_or_hold(&mut dev, &stamp), Ok(held));
             assert_eq!(dev.power_on(), if as_try { home } else { home.other() });

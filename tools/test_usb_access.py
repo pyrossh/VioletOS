@@ -11,7 +11,6 @@ import io
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -444,17 +443,7 @@ class DeveloperTools(unittest.TestCase):
         with self.assertRaisesRegex(locomo.SyncError, "refused /data/music/library.json"):
             transport.push_data("music/library.json", b"{}")
 
-    def test_the_mac_app_carries_what_its_usb_sync_needs(self):
-        """LocomoPlugin.swift runs the script from the app's own copy and shows the words it ends with."""
-        sys.path.insert(0, str(ROOT / "companion/mac/scripts"))
-        import bundle_runtime
-        with tempfile.TemporaryDirectory() as directory:
-            for name in bundle_runtime.REQUIRED_FILES:
-                if Path(name).parent == Path("tools") and name.endswith(".py"):
-                    shutil.copy(ROOT / name, directory)
-            script = ["-I", "-c", f"import sys; sys.path.insert(0, {directory!r}); import locomo_usb_sync as l; l.build_parser()"]
-            done = subprocess.run([sys.executable, *script], capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
+    def test_the_sync_ends_with_the_words_it_was_refused_with(self):
         said = io.StringIO()
         with mock.patch.object(locomo, "open_transport"), contextlib.redirect_stdout(said), \
                 mock.patch.object(locomo, "sync_library", side_effect=locomo.SyncError(say.OFF)):
@@ -468,8 +457,7 @@ class DeveloperTools(unittest.TestCase):
         self.assertIsNone(say.needed("touch_xy 0x1\n--- open log ---\nusb_access 0x0\n"))
 
     def test_the_screen_tools_stop_at_the_start(self):
-        for script, args in (("tools/ladybird_device_eval.py", ["--location", "0x04100000", "--out", BUILD.name]),
-                             ("tools/ui_eval/run_device_eval.py", ["--location", "0x04100000", "--artifacts-dir", BUILD.name])):
+        for script, args in (("tools/ladybird_device_eval.py", ["--location", "0x04100000", "--out", BUILD.name]),):
             for word, sentence in ((OFF, say.OFF), (PAD, say.PRIVATE)):
                 done = Phone(word).run(sys.executable, ROOT / script, *args, "--fogona-host", FOGONA)
                 self.assertEqual(done.returncode, say.REFUSED, done.stderr)
