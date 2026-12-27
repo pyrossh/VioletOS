@@ -3,6 +3,7 @@ import concurrent.futures
 import copy
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -176,6 +177,12 @@ class Supervisor(unittest.TestCase):
                 dts = repo / file
                 dts.write_text(dts.read_text().replace("0x00d00000", "0x00c00000"))
                 self.assertTrue(any("kernel_ram" in e for e in boards.fact_errors(boards.load(name), repo)), name)
+
+    def test_the_pixel_emulators_changes_fit_the_sources(self):
+        # Its image is built from a copy of the sources with these changes, and by nothing in CI.
+        patch = boards.REPO / "targets/pixel-10a/emulator/violetos.patch"
+        run = subprocess.run(["git", "apply", "--check", patch], cwd=boards.REPO, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 if __name__ == "__main__":

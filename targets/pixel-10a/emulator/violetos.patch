@@ -67,9 +67,9 @@ installs, and a disk that keeps what is on it.
          for lane in TOUCH..=PACKAGES {
 --- a/targets/pixel-10a/build.py
 +++ b/targets/pixel-10a/build.py
-@@ -100,7 +100,7 @@
+@@ -89,7 +89,7 @@
      packages.components(
-         REPO, out, cc, common, incs, rustc, shims, target="pixel",
+         REPO, out, cc, common, incs, rustc, target="pixel",
          storage_backend=HERE / "ramdisk.rs", touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
 -        radio_backend=HERE / "radio.rs", audio_backend=HERE / "audio.rs",
 +        radio_backend=HERE / "emulator/radio.rs", audio_backend=REPO / "targets/qemu/audio.rs",
