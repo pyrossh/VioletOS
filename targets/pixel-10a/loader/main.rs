@@ -131,7 +131,11 @@ impl Regs for Phone {
         unsafe { (pa as usize as *const u32).read_volatile() }
     }
     fn w32(&mut self, pa: u32, value: u32) {
-        unsafe { (pa as usize as *mut u32).write_volatile(value) }
+        unsafe {
+            (pa as usize as *mut u32).write_volatile(value);
+            // It has arrived before the next one leaves: to two devices the order is not given.
+            asm!("dsb st", options(nostack, preserves_flags));
+        }
     }
     fn us(&mut self, us: u32) {
         let from = ticks();

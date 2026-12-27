@@ -64,7 +64,7 @@ adb shell cat /sys/fs/pstore/console-ramoops-0       # the same alone; may need 
 | Nothing but the bootloader's picture | The loader did not run, or found no picture to write on. The log says which |
 | `the image was damaged on its way here` | The bootloader wrote into it. One place [is known](https://github.com/SimplyLuma/linux/commit/05fdba3), and `loader/link.ld` leaves it free |
 | `… is taken by …`, `no memory for …` | Another bootloader version reserves other memory. `memory.rs` holds the places |
-| `4 …`, then nothing, or a restart after some seconds | The kernel or the supervisor. The log's last lines say how far it came |
+| `4 …`, then nothing, or a restart after some seconds | The kernel or the supervisor. The log's last lines say how far it came. If they say `home: shown`, the system runs and only the display (`dpu.rs`) does not |
 
 ## What is missing
 

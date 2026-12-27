@@ -103,7 +103,9 @@ pub fn run(r: &mut impl Regs) {
 }
 
 /// Show `at` instead, with rows `stride` bytes apart, from the next frame on; the size stays.
-/// The pixels must be in memory already; their fourth byte says nothing (XRGB).
+/// The pixels must be in memory already; their fourth byte says nothing (XRGB). `at` is a physical
+/// address: on the Pixel 9 Pro XL, which has this chip too, the bootloader leaves the display
+/// controller's own address translation off. Not seen on a 10a yet.
 pub fn show(r: &mut impl Regs, at: u32, stride: u32) {
     r.set(DPP_FORMAT, 0x3f << 8, 4 << 8);
     r.w32(DPP_WIDTH, stride / 4);
