@@ -166,6 +166,26 @@ pub struct PresentReq {
     pub flags: u32,
 }
 
+/// One picture of a whole-picture program (`Gpu::play`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlayReq {
+    pub target: u32,
+    pub pipeline: u32,
+    pub push: [f32; 16],
+    pub fence_out: u32,
+    pub sample_out: u32,
+}
+
+/// A signed program for a target (`Gpu::load_program`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadProgramReq {
+    pub target: u32,
+    pub len: u32,
+    pub src_ptr: u64,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DestroyReq {
@@ -606,6 +626,9 @@ mod hw {
     const IOC_PRESENT: u32 = ioc(1, 0x87, size_of::<PresentReq>());
     const IOC_DESTROY: u32 = ioc(1, 0x88, size_of::<DestroyReq>());
     const IOC_GET_STATS: u32 = ioc(2, 0x89, size_of::<Stats>());
+    const IOC_PLAY: u32 = ioc(3, 0x8a, size_of::<PlayReq>());
+    const IOC_LOAD_PROGRAM: u32 = ioc(3, 0x8b, size_of::<LoadProgramReq>());
+    const _: () = assert!(IOC_PLAY == 0xc050_568a && IOC_LOAD_PROGRAM == 0xc010_568b);
 
     pub struct HwDevice {
         file: File,
@@ -684,6 +707,17 @@ mod hw {
         pub fn present(&self, target: u32, y: u32, h: u32) -> io::Result<()> {
             let mut req = PresentReq { target, y, h, flags: 0 };
             self.ask(IOC_PRESENT, &mut req)
+        }
+
+        pub fn play(&self, target: u32, pipeline: u32, push: &[f32; 16]) -> io::Result<u32> {
+            let mut req = PlayReq { target, pipeline, push: *push, fence_out: 0, sample_out: 0 };
+            self.ask(IOC_PLAY, &mut req)?;
+            Ok(req.fence_out)
+        }
+
+        pub fn load_program(&self, target: u32, signed: &[u8]) -> io::Result<()> {
+            let mut req = LoadProgramReq { target, len: signed.len() as u32, src_ptr: signed.as_ptr() as u64 };
+            self.ask(IOC_LOAD_PROGRAM, &mut req)
         }
 
         pub fn destroy(&self, handle: u32) -> io::Result<()> {
@@ -1478,6 +1512,31 @@ impl Gpu {
     /// Present a hardware target directly via zero-copy A2D blit (`VIOLET_GPU_IOC_PRESENT`).
     /// On the software backend this is a no-op; call [`Self::present_with_screen`] or
     /// [`Self::copy_software_to_canvas`] to display software-rendered targets.
+    /// Draw all of `target` with one of the GPU's whole-picture programs and answer its fence:
+    /// 1 to 4 are the image's own, 5 is the one `load_program` gave the target. They draw
+    /// 192 x 384 pixels from the 16 numbers of `push`, the size in the first two. Only a
+    /// Moto G Play 2024 image with Vulkan has them (docs/vulkan/phone-games.md); anything
+    /// else answers an error, and so does the software device.
+    pub fn play(&mut self, target: Target, pipeline: u32, push: &[f32; 16]) -> io::Result<u32> {
+        let _ = (target, pipeline, push);
+        match &mut self.backend {
+            #[cfg(not(target_os = "macos"))]
+            Backend::Hardware(hw) => hw.play(target.0, pipeline, push),
+            Backend::Software(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
+    /// Give `target` a program of the app's own, signed with the key the image trusts
+    /// (tools/vulkan/app-trust): `play` draws with it as pipeline 5.
+    pub fn load_program(&mut self, target: Target, signed: &[u8]) -> io::Result<()> {
+        let _ = (target, signed);
+        match &mut self.backend {
+            #[cfg(not(target_os = "macos"))]
+            Backend::Hardware(hw) => hw.load_program(target.0, signed),
+            Backend::Software(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
     pub fn present(&mut self, target: Target, y: u32, h: u32) -> io::Result<()> {
         let _ = (target, y, h);
         match &mut self.backend {

@@ -133,7 +133,7 @@ def sign_capture(capture, output):
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp)
         fresh = src / "verified"
-        (src / "game.c").write_bytes(b"")
+        (src / "game.rs").write_bytes(b"")
         (src / "scene.frag").write_bytes((capture / "scene.frag").read_bytes())
         subprocess.run([sys.executable, ROOT / "tools/vulkan/app-shader/build.py",
                         "--source", src, "--out", fresh], check=True, timeout=120, env=recompile_env())

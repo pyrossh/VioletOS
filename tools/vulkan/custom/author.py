@@ -5,9 +5,7 @@ ROOT=Path(__file__).resolve().parents[3]
 if str(ROOT/'tools/vulkan') not in sys.path:
  sys.path.insert(0,str(ROOT/'tools/vulkan'))
 import repo_paths
-SHIPPED_EXAMPLES=ROOT/'tools/vulkan/app-shader/examples'
-# The lab's reference models ship in this checkout, byte for byte.
-REFERENCE_GAMES={'neon-run':ROOT/'tools/vulkan/play/game.c','prism-bounce':SHIPPED_EXAMPLES/'prism-aurora/game.c','moon-lander-vk':SHIPPED_EXAMPLES/'moon-lacuna/game.c'}
+import game_rules
 GAMES=('neon-run','prism-bounce','moon-lander-vk','prism-aurora','prism-aurora-update','moon-eclipse','moon-lacuna','tide-run','prism-sprint')
 def run(args,**kw):
  try:p=sp.run(list(map(str,args)),capture_output=True,timeout=30,**kw)
@@ -106,13 +104,13 @@ def png(w,h,raw):
  def c(tag,data):return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
  scan=b''.join(b'\0'+raw[i:i+4*w] for i in range(0,len(raw),4*w))
  return b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>2I5B',w,h,8,6,0,0,0))+c(b'IDAT',zlib.compress(scan))+c(b'IEND',b'')
-def _game_c_for(game,source_dir=None):
- if source_dir is not None:cand=Path(source_dir).resolve()/'game.c'
- else:cand=REFERENCE_GAMES.get(game,SHIPPED_EXAMPLES/game/'game.c')
+def _rules_for(game,source_dir=None):
+ if source_dir is not None:cand=Path(source_dir).resolve()/'game.rs'
+ else:cand=game_rules.RULES.get(game,game_rules.EXAMPLES/game/'game.rs')
  if not cand.is_file():raise ValueError(f'Game source not found: {cand}')
  return cand
 def preview(source,game,out,source_dir=None):
- out=Path(out).resolve();game_c=_game_c_for(game,source_dir=source_dir)
+ out=Path(out).resolve();rules=_rules_for(game,source_dir=source_dir)
  binary,result=validate(source,out)
  st=repo_paths.shader_tools_dir(ROOT)
  play=ROOT/'tools/vulkan/play'
@@ -126,7 +124,7 @@ def preview(source,game,out,source_dir=None):
  mvk_lib=repo_paths.moltenvk_dylib(ROOT)
  if not mvk_lib.is_file():raise ValueError(f'MoltenVK missing at {mvk_lib}; set VIOLET_VULKAN_LIBRARY or VIOLET_MOLTENVK_DIR')
  if not (vk_inc/'vulkan/vulkan.h').is_file():raise ValueError(f'Vulkan headers missing at {vk_inc}; set VIOLET_VULKAN_INCLUDE or VIOLET_MOLTENVK_DIR')
- run(['clang','-O2','-std=c99','-Wall','-Wextra','-Werror','-DPLAY_LIBRARY','-I'+str(vk_inc),'-I'+str(play),'-I'+str(out),play/'main.c',Path(__file__).resolve().parent/'host.c',game_c,'-o',out/'view'])
+ run(['clang','-O2','-std=c99','-Wall','-Wextra','-Werror','-DPLAY_LIBRARY','-I'+str(vk_inc),'-I'+str(play),'-I'+str(out),play/'main.c',Path(__file__).resolve().parent/'host.c',game_rules.library(rules,out),'-o',out/'view'])
  width,height=192,384
  inputs=b''.join(struct.pack('<4f',.05,.5+.1*(i/47),.5,i%12<8) for i in range(48))
  p=run([out/'view'],input=inputs,env={**os.environ,'VIOLET_VULKAN_LIBRARY':str(mvk_lib),'MVK_CONFIG_LOG_LEVEL':'1'})

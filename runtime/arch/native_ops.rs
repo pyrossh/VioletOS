@@ -49,7 +49,8 @@ pub const FUTEX_WAKE: u32 = 5;
 pub const YIELD: u32 = 6;
 /// Sleep `a` nanoseconds.
 pub const SLEEP: u32 = 7;
-/// Answers how many cores apps run on.
+/// Answers how many threads of the app in front run side by side
+/// (runtime/open/cores.rs `abreast`): no more than that are worth starting for speed.
 pub const CORES: u32 = 8;
 /// Answers this program's process id.
 pub const PID: u32 = 9;

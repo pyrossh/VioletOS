@@ -77,6 +77,20 @@ pub fn family_on(app: usize, cores: u32, big_first: bool) -> u32 {
     1
 }
 
+/// How many cores the threads of the app in front run on (sys.rs `tier_thread`): its first
+/// on `front`, its others on `family`'s. An app that splits its work into more parts than
+/// this only pays for the threads.
+pub fn abreast(cores: u32) -> u32 {
+    abreast_on(cores, BIG_FIRST)
+}
+pub fn abreast_on(cores: u32, big_first: bool) -> u32 {
+    let mut used = 1u32 << front_on(cores, big_first);
+    if cores >= 8 {
+        (0..MAX as usize).for_each(|slot| used |= 1 << family_on(slot, cores, big_first));
+    }
+    used.count_ones()
+}
+
 /// How long the serve loop may run without a pause before it lets the
 /// services' priority run once (4 ms: half a frame).
 pub const RELIEF_NS: u64 = 4_000_000;
@@ -135,6 +149,16 @@ mod tests {
             assert_eq!(front_on(8, false), 1);
             assert_eq!(family_on(app, 4, true), 1);
             assert_eq!(background_on(app, 4, true), background_on(app, 4, false));
+        }
+    }
+
+    #[test]
+    fn an_app_is_told_of_the_cores_its_own_threads_run_on() {
+        assert_eq!(abreast_on(8, true), 3); // The G Play: 4, 2 and 3.
+        assert_eq!(abreast_on(8, false), 1); // The G Pure: all of them on core 1.
+        for cores in 1..8 {
+            assert_eq!(abreast_on(cores, true), 1);
+            assert_eq!(abreast_on(cores, false), 1);
         }
     }
 

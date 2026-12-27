@@ -1,6 +1,6 @@
 # Two additional fixed game fixtures
 
-`build.py` builds Prism Bounce and Moon Lander using their existing lab fragment shaders and C game state. It compiles a private renderer from the shared play renderer, generates private SPIR-V headers, and imports the template/record helpers to capture zero, sentinel and real game-start push payloads. It writes only under `build/vulkan-multi`; the original play, template and recorder files remain untouched.
+`build.py` builds Prism Bounce and Moon Lander using their existing lab fragment shaders and the rules in Rust ([game_rules.py](../game_rules.py)). It compiles a private renderer from the shared play renderer, generates private SPIR-V headers, and imports the template/record helpers to capture zero, sentinel and real game-start push payloads. It writes only under `build/vulkan-multi`; the original play, template and recorder files remain untouched.
 
 ```sh
 python3 tools/vulkan/multi/build.py
@@ -16,7 +16,7 @@ Both fixtures use exactly the same resource layout, buffer sizes/flags, primary 
 
 Those shader byte sizes come from the actual captured Turnip pipeline variants, using a private extension to inspect `cmd->state.shaders[stage]->variant->info.sizedwords`. Stage0 is vertex, stage4 is fragment. They are distinct from SPIR-V sizes and earlier standalone IR3 compiler experiments. The extra metadata print did not change either fixture hash.
 
-Each game directory contains `game.fixed`, `game.json`, all three capture directories and its private renderer. Metadata records shader and C source hashes, renderer hash, SPIR-V sizes, pushes, buffers and draw commands. `verified.json` contains the nonzero word ranges and all word ranges differing from Neon for each BO. All differences across game variants must be treated as immutable parts of that game's fixture; only the64-byte constant payload is mutable at runtime.
+Each game directory contains `game.fixed`, `game.json`, all three capture directories and its private renderer. Metadata records shader and game source hashes, renderer hash, SPIR-V sizes, pushes, buffers and draw commands. `verified.json` contains the nonzero word ranges and all word ranges differing from Neon for each BO. All differences across game variants must be treated as immutable parts of that game's fixture; only the64-byte constant payload is mutable at runtime.
 
 The verifier pins both fixture hashes and sizes, confirms exact Neon layout, bounds-checks every sparse address and rejects duplicates. It reconstructs each complete zeroed BO image, applies the three distinct push payloads and compares every byte against the corresponding capture. Both fixtures passed all three reconstructions. The independent second capture produced the same hashes.
 

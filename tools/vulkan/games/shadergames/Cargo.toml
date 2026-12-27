@@ -1,0 +1,12 @@
+[package]
+name = "shadergames"
+version = "0.1.0"
+edition = "2021"
+workspace = "../../../../apps"
+
+[lib]
+name = "shader_games"
+path = "src/lib.rs"
+
+[dependencies]
+violet = { workspace = true }

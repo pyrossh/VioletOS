@@ -1,12 +1,12 @@
 # Vulkan games on the Moto G Play 2024
 
-**These games no longer start.** They are Linux programs in C, and VioletOS runs only [native Rust apps](../../apps/lib/native/README.md). This page records the experiment as it ran on VioletOS 21 and 22.
+**This page records the experiment as it ran on VioletOS 21 and 22**, with clients in C that carried a full Mesa driver. They were Linux programs, which VioletOS no longer runs, and are gone. The games are now [one native Rust app](../../tools/vulkan/games/README.md) that asks the same GPU service for the same programs; that has not been measured on a phone yet.
 
 This is a private Vulkan 1.3 experiment based on VioletOS 21. Three games running on the Adreno 610 recorded dynamic rendering commands and submitted them with Mesa Turnip 26.3.3. Each full client contains a static driver. A separate small client for each game bypasses Mesa and calls the very same restricted GPU service directly.
 
 ## App-supplied shaders on one developer boot
 
-Build from a trusted VioletOS development checkout with the Turnip and AArch64 toolchains described below. The [app builder](../../tools/vulkan/app-client/README.md) takes game.c and scene.frag. The ordinary game logic is cross-compiled. The local compiler uses a separate trusted state generator to capture GPU work. A new fragment shader requires a new app bundle only. No app name, shader hash, or per-game rule goes into the OS.
+Build from a trusted VioletOS development checkout with the Turnip and AArch64 toolchains described below. The [app builder](../../tools/vulkan/app-client/README.md) takes game.rs and scene.frag, and builds a native app. The local compiler uses a separate trusted state generator to capture GPU work. A new fragment shader requires a new app bundle only. No app name, shader hash, or per-game rule goes into the OS.
 
 ```sh
 python3 tools/vulkan/app-client/build.py "$PWD/tools/vulkan/app-shader/examples/tide-run" --output "$PWD/build/tide-example"
@@ -61,7 +61,7 @@ The signed development image SHA-256 was `233ec9edb4f3a9340e5fb973f4cb86cac3869e
 
 ## Runtime and builder verification
 
-The [experimental workspace command](../../tools/vulkan/agent-preset/README.md) reproduced all three tested bundles byte for byte. The gameplay-only mod changed the Neon Run speed from 0.24 to 0.32. The game reached six gates with taps timed for the faster speed. The baseline also scored six under its own timing. This covers custom gameplay code with the existing graphics preset. Neither the production Mac UI nor model-generated changes were timed.
+An experimental workspace command reproduced all three tested bundles byte for byte. The gameplay-only mod changed the Neon Run speed from 0.24 to 0.32. The game reached six gates with taps timed for the faster speed. The baseline also scored six under its own timing. This covers custom gameplay code with the existing graphics preset. Neither the production Mac UI nor model-generated changes were timed.
 
 An initial switching run stopped at a USB long press on the Home tile. A fresh pass with shorter taps completed 24 consecutive transitions between full clients, confirming the selected pipeline, increasing frame counts, no reported SMMU fault, and a stopped queue after each return to Home. A separate series did nine switches between the small clients and another did five Neon full-app resumes. That trial exposed a stale frozen instance after replacement. The speed mod used a fresh process. The follow-up retires old processes by package root on committed updates.
 
@@ -72,9 +72,9 @@ The host integration suite passed 731 tests in each of two page-size configurati
 1. Use the board’s [firmware and build guide](../../targets/moto-g-play-2024/README.md) and the local Mesa [Turnip build](../../tools/vulkan/turnip-modern/README.md) and [AArch64 cross build](../../tools/vulkan/cross/README.md). The lab and toolchain inputs are development dependencies. See each tool’s README for paths.
 2. Build and check [the renderer](../../tools/vulkan/play/README.md), [Neon capture](../../tools/vulkan/template/README.md) [other captures](../../tools/vulkan/multi/README.md) and the [fourth reviewed shader](../../tools/vulkan/sunset/README.md). Reconstruct the recorded buffers and compare all three push inputs. The phone build checks all four sparse payload hashes before embedding the verified bytes.
 3. For this temporary G Play image only, set `VIOLET_RELEASE=0`, `VIOLET_TURNIP_PLAY=1`, and use fresh initfs with GPU firmware and `--require-gpu`. Release mode, simultaneous staging checks, separate qualification probes, missing firmware, fingerprint probe and skipped initfs were each tested and rejected. Keep the original boot image available and identify the phone by serial and USB location before any reboot.
-4. Build the [three full clients](../../tools/vulkan/play-phone/README.md). Build the sunset client as described above. Verify `vk: games ready  0x4`, serial, image identity, health, and the initial frame counter. Install the matching VBDLs. Confirm the app ID and a new process after an update. Run two copies on the same preset and compare `vk_client` and `vk_asid` across a verified freeze and replacement.
+4. Build [Shader Games](../../tools/vulkan/games/README.md) into the image. Verify `vk: games ready  0x4`, serial, image identity, health, and the initial frame counter. Install the matching VBDLs. Confirm the app ID and a new process after an update. Run two copies on the same preset and compare `vk_client` and `vk_asid` across a verified freeze and replacement.
 5. Start each game via its Home tile. Check Mesa initialization, a changing `vk_frames`, `vk_fence`, the expected `vk_pipeline`, and zero `vk_fsr`. Steer, observe the image, lose and restart, and switch through Home. After return to Home the counter should settle with `vk_stage=6`. Capture interval timing from a monotonic clock. Repeat transitions under load. A diagnostic USB tap can turn into a long press if its release is delayed.
-6. Run `bash tests/integration/run.sh` for both host configurations and the [queue tests](../../tools/vulkan/play-phone/README.md) for each client. Tests use simulated hardware faults. Never induce an actual memory fault on a user’s phone. Measurements for individual build steps are [here](../../tools/vulkan/timing/README.md).
+6. Run `bash tests/integration/run.sh` for both host configurations. Tests use simulated hardware faults. Never induce an actual memory fault on a user’s phone.
 
 ## Trust boundary
 

@@ -349,7 +349,7 @@ impl Runtime {
             ops::YIELD => Block(Wait::Yield, None),
             ops::SLEEP => Block(Wait::Sleep, Some(sys::now_ns().saturating_add(a))),
             // The cores apps run on (sys.rs `cores`: eight on the handset).
-            ops::CORES => Done(sys::cores() as i32),
+            ops::CORES => Done(super::cores::abreast(sys::cores()) as i32),
             ops::PID => Done(self.apps[i].as_ref().unwrap().pid as i32),
             ops::RANDOM => self.random(i, a, b),
             // ---- memory ----

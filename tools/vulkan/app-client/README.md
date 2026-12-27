@@ -1,77 +1,24 @@
-# Experimental locally built app shaders
+# A shader game as an app
 
 ```sh
 python3 tools/vulkan/app-client/build.py /absolute/app-source --output /absolute/fresh-output
 ```
 
-The source directory contains `game.c` and `scene.frag`. The game exports the same
-five functions as the existing Vulkan examples. Its state occupies twelve floats;
-the fullscreen fragment shader receives sixteen push floats (192, 384, time, zero,
-then those twelve game floats). Local C headers are supported. GLSL must satisfy
-the existing compatible fragment-shader validator and fixed framebuffer ABI.
+The source folder has `game.rs` and `scene.frag`, and `app.txt` with a name if it should not be the folder's.
 
-This opt-in command snapshots source, compiles and validates its SPIR-V, captures
-three real Mesa recordings using a trusted host game-state stub, signs the AOT
-program through the local trusted signer, and cross-compiles a native phone app.
-It does **not** execute the supplied game C on the host. Existing builder modes
-and previous outputs are unchanged. Output directories must be fresh.
+- `game.rs` has the rules: `pub fn game() -> impl shader_games::games::Game`. That trait ([games.rs](../games/shadergames/src/games.rs)) is five functions: start again, take a step, answer the picture's twelve numbers, the score, and whether the game is over. More `.rs` files can lie beside it; `main.rs` is the builder's.
+- `scene.frag` is one full-screen fragment shader. It gets sixteen floats: 192, 384, the seconds, zero, and the twelve numbers. It must pass the [shader checks](../app-shader/README.md).
 
-The phone client uses actual Vulkan initialization, pipeline creation, command
-recording and `vkQueueSubmit`. The queue hook checks its recorded commands and BOs
-against that app's captured template, extracting only the sixteen actual push
-floats. It uploads the signed app program through `0xc010568b` once per GPU fd and
-target, then submits via app pipeline 5. Device firmware must support this signed
-upload ABI. No firmware game preset or new image is required for each app shader.
-A successful host build alone is not evidence of hardware rendering.
+The [examples](../app-shader/examples) have both files.
 
-The output contains an AArch64 ELF, VBDL bundle, public signed `app.vks`, fragment
-SPIR-V, capture metadata and `build.json`. Signing secrets are not copied. There
-is no install/deploy step. The archive is rebuilt privately for the app's exact
-recording, with the existing static Mesa runtime. This is a developer-checkout
-workflow, not a published Mac app capability.
+The builder copies the source, compiles and checks the shader, records it three times in the offline Mesa Turnip driver with fixed numbers (never with the game), signs the result with the developer key ([sign.py](../app-trust/sign.py)), and compiles a native Rust app of the [Shader Games](../games/README.md) client, the rules and the signed program. The output has the program, its VBDL bundle, `app.vks`, the shader's SPIR-V, the recording's record and `build.json`. The game is not run on the Mac, nothing is installed, and no secret is copied. The output folder must be new.
 
-For a separate negative-test build, add `--tamper-signature`. This flips the last
-signed-program byte before embedding it; `build.json` explicitly marks the output
-as tampered. The phone must reject its upload rather than draw. Never use this
-flag for a normal app.
+On the phone the app hands its program to the GPU service once per target (`violet::gpu::Gpu::load_program`) and then draws with pipeline 5. The image must pin the signing key's public half and be built with `VIOLET_TURNIP_PLAY=1`; the service refuses anything else, and the app then says that it needs the GPU.
 
-`python3 tools/vulkan/app-client/test_upload.py` checks upload caching, fd/target
-changes, failure/retry and invalid draw rejection through a fake ioctl boundary.
-It does not render or execute user game code. Hardware qualification belongs to
-the parent task.
+`--tamper-signature` flips the last byte of the signed program, for a separate app (`vkbad…`) that the phone must refuse.
 
+## Tests
 
-## Verified in this checkout
+`python3 tools/vulkan/test_builder_portability.py` runs the builder in a checkout with a stand-in for the recorder, the signer and Cargo; it is part of `make test-unit`. `python3 tools/vulkan/app-client/test_cli.py` needs the [offline Turnip build](../turnip-modern/README.md) and builds real apps.
 
-The actual workspace command built Prism Aurora (8.51 seconds), Moon Lacuna
-(7.26 seconds), a different Prism shader (7.59 seconds), and a separate
-bad-signature Prism trial (7.38 seconds). These include capture, independent
-signer recapture, driver compilation and packaging; they exclude model and
-installation time. Bundle paths and hashes are recorded in `test-results.json`.
-Normal app IDs are stable per original source directory, independent of ECDSA
-signature randomness. The tampered trial has a separate `vkbad` ID.
-
-Ten upload-adapter checks passed. Eleven real Mesa host queue tests passed using
-the signed Prism program: initialization and recording succeeded, pristine
-submission propagated the unsupported upload ioctl, and ten mutated command/
-push cases stopped before upload. The captured Prism uses eight BOs totaling
-835,584 bytes. This is host driver qualification, not physical GPU execution.
-
-Six CLI checks passed: missing input, invalid GLSL and output conflicts rejected;
-a game file containing a non-AArch64 compile error built successfully only via
-the cross toolchain; repeated builds kept their app ID; the old Sunset preset
-still produced its exact original bundle. No supplied game C was host-executed.
-
-Run `test_cli.py` for those CLI checks. To repeat the real queue tests, prepare a
-private driver with `build_driver.py --capture CAPTURE --out PRIVATE_DRIVER` and
-its `program.h`, then use `test_queue.py --driver PRIVATE_DRIVER --capture CAPTURE
---out FRESH_TEST_OUTPUT`. The tests use only the trusted renderer and fixed host
-state, not the app's gameplay C. No existing build directory is overwritten.
-
-
-The historical Sunset byte-parity check explicitly selects its original
-Rust 1.91.1 toolchain for the RELRO-seal startup object. A newer selected Rust
-changes that object and therefore the ELF hash even with the same C compiler and
-source. This pin applies only to the historical-fixture subprocess; app shader
-builds keep their normal toolchain selection. The fixture and exact comparison
-remain unchanged.
+Since the client is in Rust, no app built this way has run on a phone's GPU.

@@ -11,10 +11,53 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-HERE = Path(__file__).resolve().parent
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+# The app: its rules, its picture's signed program, and the client every shader game has.
+CARGO = """[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+shadergames = {{ path = {games} }}
+violet = {{ path = {violet} }}
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+"""
+MAIN = """//! Written by tools/vulkan/app-client/build.py.
+mod game;
+use shader_games::client::{{run, Entry, Program}};
+
+fn main() {{
+    let entry = Entry {{
+        name: {title},
+        hint: "",
+        game: || Box::new(game::game()),
+        program: Some(Program::Signed(include_bytes!("app.vks"))),
+        scene: None,
+    }};
+    if let Err(e) = run(&entry) {{
+        println!("{name}: {{e}}");
+        std::process::exit(1);
+    }}
+}}
+"""
+
+def quoted(text):
+    """A string of TOML and of Rust."""
+    if not str(text).isprintable():
+        raise ValueError('A name or path has unprintable characters')
+    return '"' + str(text).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 def snapshot(source, target):
     if source.is_symlink() or not source.is_dir():
@@ -24,19 +67,37 @@ def snapshot(source, target):
     for path in source.rglob('*'):
         if path.is_symlink():
             raise ValueError('Source symlinks are unsupported')
-        if path.is_file() and path.suffix in ('.c', '.h', '.frag', '.json'):
+        if path.is_file() and path.suffix in ('.rs', '.frag', '.json', '.txt'):
             total += path.stat().st_size
             files.append(path)
     if total > 16 * 1024 * 1024:
         raise ValueError('App source exceeds 16 MiB')
-    for name in ('game.c', 'scene.frag'):
+    for name in ('game.rs', 'scene.frag'):
         if not (source / name).is_file():
-            raise ValueError('App source needs game.c and scene.frag')
+            raise ValueError('App source needs game.rs and scene.frag')
+    if (source / 'main.rs').exists():
+        raise ValueError('App source has a main.rs; the builder writes that')
     for path in files:
         dest = target / path.relative_to(source)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, dest)
     return {str(p.relative_to(target)): sha(p.read_bytes()) for p in target.rglob('*') if p.is_file()}
+
+def compile_app(stage, copied, app_id, title, program):
+    """The app as a program of the phone, built as the image builds its own."""
+    import build_initfs
+    crate = stage / 'crate'
+    shutil.copytree(copied, crate / 'src')
+    (crate / 'src/app.vks').write_bytes(program)
+    (crate / 'src/main.rs').write_text(MAIN.format(name=app_id, title=quoted(title)))
+    (crate / 'Cargo.toml').write_text(CARGO.format(
+        name=app_id, games=quoted(ROOT / 'tools/vulkan/games/shadergames'), violet=quoted(ROOT / 'apps/lib/violet')))
+    # The versions of the phone's own apps.
+    shutil.copyfile(ROOT / 'apps/Cargo.lock', crate / 'Cargo.lock')
+    cargo, env = build_initfs.native_env()
+    subprocess.run([str(cargo), 'build', '--release', *build_initfs.NATIVE_FLAGS, '--features', 'violet/image-fonts'],
+                   cwd=crate, env=env, check=True, stdout=sys.stderr)
+    return Path(env['CARGO_TARGET_DIR']) / build_initfs.NATIVE_TARGET / 'release' / app_id
 
 def build(source, output, tamper=False):
     output = output.absolute()
@@ -67,37 +128,15 @@ def build(source, output, tamper=False):
         if tamper:
             program[-1] ^= 1
         signed.write_bytes(program)
-        driver = stage / 'driver'
-        driver.mkdir()
-        (driver / 'program.h').write_text('static const unsigned char app_program[]={' +
-                                        ','.join(str(v) for v in program) + '};\n')
-        subprocess.run([sys.executable, str(HERE / 'build_driver.py'), '--capture', str(capture),
-                        '--out', str(driver)], check=True, stdout=sys.stderr)
-        driver_done = time.monotonic()
+        signing_done = time.monotonic()
         sys.path.insert(0, str(ROOT / 'tools/vulkan'))
         import repo_paths
         repo_paths.add_tools_path(ROOT)
-        import c_toolchain, vbundle, elf_check
-        clang, flags, link, tail = c_toolchain.c_toolchain()
+        import vbundle, elf_check
         app_id = ('vkbad' if tamper else 'vkapp') + sha(str(source).encode())[:12]
-        binary = stage / app_id
-        play = ROOT / 'tools/vulkan/play'
-        runtime = repo_paths.vulkan_cross_dir(ROOT) / 'runtime/mbuild/lib'
-        archive = driver / 'libturnip-game.a'
-        vulkan_include = repo_paths.vulkan_include_dir(ROOT)
-        musl_lib = repo_paths.musl_sysroot(ROOT) / 'lib'
-        extra_lib = ['-L' + str(musl_lib)] if (musl_lib / 'libz.a').is_file() else []
-        cmd = [str(clang), *map(str, flags), '-O2', '-std=c11', '-DFULL_TURNIP', '-DPLAY_LIBRARY',
-               '-DPIPELINE_ID=5', '-I' + str(ROOT / 'apps/lib/violet/include'),
-               '-I' + str(vulkan_include), '-I' + str(play),
-               '-I' + str(capture), '-I' + str(copied), *map(str, link),
-               str(ROOT / 'tools/vulkan/play-phone/main.c'), str(play / 'main.c'),
-               str(copied / 'game.c'), str(ROOT / 'tools/vulkan/cross/entry.c'),
-               '-Wl,--build-id=sha1', '-Wl,--gc-sections', '-Wl,--start-group',
-               '-Wl,--whole-archive', str(archive), '-Wl,--no-whole-archive',
-               str(runtime / 'libc++.a'), str(runtime / 'libc++abi.a'), str(runtime / 'libunwind.a'),
-               *map(str, tail), *extra_lib, '-lz', '-Wl,--end-group', '-o', str(binary)]
-        subprocess.run(cmd, check=True, stdout=sys.stderr)
+        name = copied / 'app.txt'
+        title = (name.read_text().strip() if name.is_file() else '') or source.name.replace('-', ' ').title()
+        binary = compile_app(stage, copied, app_id, title, bytes(program))
         data = binary.read_bytes()
         problems = elf_check.problems(elf_check.inspect(data))
         if problems:
@@ -114,13 +153,13 @@ def build(source, output, tamper=False):
         for src, name in [(signed, 'app.vks'), (capture / 'game.json', 'capture.json'),
                           (capture / 'scene.frag.spv', 'scene.frag.spv')]:
             shutil.copy2(src, result / name)
-        record = dict(ok=True, experimental=True, app_id=app_id, pipeline=5, source=str(source),
+        record = dict(ok=True, experimental=True, app_id=app_id, title=title, pipeline=5, source=str(source),
                       sources=sources, tampered_signature=tamper, program_sha256=sha(program),
-                      signed_program_sha256=sha(original_program), archive_sha256=sha(archive.read_bytes()),
+                      signed_program_sha256=sha(original_program),
                       path=str(output / (app_id + '.vbdl')), sha256=sha(bundle), bytes=len(data),
                       seconds=round(time.monotonic() - start, 4),
                       capture_seconds=round(captured-start, 4),
-                      driver_and_sign_seconds=round(driver_done-captured, 4),
+                      sign_seconds=round(signing_done-captured, 4),
                       user_game_executed_on_host=False, deployed=False)
         (result / 'build.json').write_text(json.dumps(record, indent=2) + '\n')
         if output.exists():

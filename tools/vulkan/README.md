@@ -1,6 +1,6 @@
-**Nothing here is part of the system.** The games these tools build for the phone are Linux programs in C, and VioletOS runs only [native Rust apps](../../apps/lib/native/README.md): they no longer start on it. What the tools record, check and sign for the GPU service still holds, and a game would need its client written in Rust on `violet::gpu`.
+**Nothing here is part of the system.** The experiment's games are [one native Rust app](games/README.md), and [app-client](app-client/README.md) builds an app from a game and a shader of your own. The tools that record, check and sign programs for the GPU service run on a Mac and are C, C++ and Python. [arrakis](arrakis/phone/README.md) still builds a Linux program for the phone from a C game that is not in this repository; VioletOS runs only [native Rust apps](../../apps/lib/native/README.md), so it does not start.
 
-For the current phone prototype, see [Vulkan games on the G Play](../../docs/vulkan/phone-games.md) and the [agent build command](agent-preset/README.md). The early compiler adapter below remains a separate experiment.
+For the current phone prototype, see [Vulkan games on the G Play](../../docs/vulkan/phone-games.md). The early compiler adapter below remains a separate experiment.
 
 # Mesa A610 offline compilation experiment
 

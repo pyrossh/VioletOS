@@ -1,5 +1,5 @@
 """Compile reviewed local fragment GLSL and capture its trusted AOT command data.
-Application gameplay C is read and hashed, never compiled or run on the Mac.
+The application's game.rs is read and hashed, never compiled or run here.
 """
 from pathlib import Path
 import argparse,hashlib,importlib.util,json,struct,subprocess as sp,sys,time
@@ -12,11 +12,11 @@ def main():
  parser=argparse.ArgumentParser();parser.add_argument('--source',type=Path,required=True);parser.add_argument('--out',type=Path,required=True)
  args=parser.parse_args();source=args.source.resolve();out=args.out.resolve()
  if out.exists() and any(out.iterdir()):raise SystemExit('Capture output must be fresh and empty')
- if not (source/'game.c').is_file() or not (source/'scene.frag').is_file():raise SystemExit('Expected local game.c and scene.frag')
+ if not (source/'game.rs').is_file() or not (source/'scene.frag').is_file():raise SystemExit('Expected local game.rs and scene.frag')
  out.mkdir(parents=True,exist_ok=True)
  start=time.perf_counter()
  # Snapshot inputs before any compiler work. Capture does not modify source.
- snapshots={f:(source/f).read_bytes() for f in ('game.c','scene.frag')}
+ snapshots={f:(source/f).read_bytes() for f in ('game.rs','scene.frag')}
  (out/'scene.frag').write_bytes(snapshots['scene.frag'])
  author=module('aot_author',HERE.parent/'custom/author.py')
  binary,validation=author.validate(out/'scene.frag',out/'shader-review')
@@ -65,8 +65,8 @@ def main():
  'push_packet_prefix':[0x70b60013,0x04384000,0,0],'readback':dict(images[0]['readback'],row_pitch=768),
  'fixture_sha256':hashlib.sha256(sparse).hexdigest(),'fixture_bytes':len(sparse),'push_payloads':pushes,
  'spirv_bytes':sizes,'spirv_sha256':hashes,'reproduced_captures':3,
- 'capture_input_kind':'trusted fixed capture_game.c; application C never executed on host',
- 'source_sha256':{f:hashlib.sha256(snapshots[f]).hexdigest() for f in ('game.c','scene.frag')},
+ 'capture_input_kind':'trusted fixed capture_game.c; the game.rs of the application never executed on host',
+ 'source_sha256':{f:hashlib.sha256(snapshots[f]).hexdigest() for f in ('game.rs','scene.frag')},
  'a610_shader_bytes':{line.split()[1]:int(line.split()[2]) for line in (out/'zero/resources.txt').read_text().splitlines() if line.startswith('SHADER ')},
  'build_and_capture_seconds':time.perf_counter()-start,'validation':validation}
  (out/'game.json').write_text(json.dumps(meta,indent=2)+'\n')

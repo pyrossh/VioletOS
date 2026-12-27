@@ -4,8 +4,9 @@ import ctypes as C,subprocess as sp,os,sys,time,json,statistics,struct,zlib,math
 ROOT=Path(__file__).resolve().parents[3];src=ROOT/'tools/vulkan/play';out=ROOT/'build/vulkan-play'
 if str(ROOT/'tools/vulkan') not in sys.path:sys.path.insert(0,str(ROOT/'tools/vulkan'))
 import repo_paths
+import game_rules
 vk_inc=repo_paths.vulkan_include_dir(ROOT);mvk_lib=repo_paths.moltenvk_dylib(ROOT)
-sp.run(['clang','-DPLAY_LIBRARY','-O2','-std=c99','-Wall','-Wextra','-Werror','-shared','-fPIC','-I'+str(vk_inc),'-I'+str(out),src/'main.c',src/'game.c','-o',out/'play.dylib'],check=True)
+sp.run(['clang','-DPLAY_LIBRARY','-O2','-std=c99','-Wall','-Wextra','-Werror','-shared','-fPIC','-I'+str(vk_inc),'-I'+str(out),src/'main.c','-Wl,-all_load',game_rules.library(game_rules.RULES['neon-run'],out),'-o',out/'play.dylib'],check=True)
 os.environ['VIOLET_VULKAN_LIBRARY']=str(mvk_lib)
 os.environ['MVK_CONFIG_LOG_LEVEL']='1'
 lib=C.CDLL(str(out/'play.dylib'))

@@ -5,11 +5,13 @@ import json
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import time
 
 ROOT=Path(__file__).resolve().parents[3]
 OUT=ROOT/'build/vulkan-sunset'
-LAB=ROOT.parent/'VioletOS-vulkan-lab'
+sys.path.insert(0,str(ROOT/'tools/vulkan'))
+import game_rules
 PLAY=ROOT/'tools/vulkan/play'
 NDK=Path.home()/'Library/Android/sdk/ndk/28.2.13676358/shader-tools/darwin-x86_64'
 spec=importlib.util.spec_from_file_location('capture',ROOT/'tools/vulkan/template/capture.py')
@@ -41,7 +43,7 @@ def compile_renderer(name,out):
         header+='static const uint32_t '+label+'_shader[]={'+','.join(hex(v[0]) for v in struct.iter_unpack('<I',b))+'};\n'
     (out/'shaders.h').write_text(header)
     exe=out/'play-record'
-    subprocess.run(['clang','-O2','-std=c99','-Wall','-Wextra','-Werror','-DVIOLET_OFFLINE_RECORD','-I'+str(ROOT/'build/turnip-modern/mesa-26.3.3/include'),'-I'+str(out),PLAY/'main.c',LAB/'examples/prism-bounce/game.c','-o',exe],check=True)
+    subprocess.run(['clang','-O2','-std=c99','-Wall','-Wextra','-Werror','-DVIOLET_OFFLINE_RECORD','-I'+str(ROOT/'build/turnip-modern/mesa-26.3.3/include'),'-I'+str(out),PLAY/'main.c',game_rules.library(game_rules.RULES['prism-bounce'],out),'-o',exe],check=True)
     return exe,sizes,shader_hashes
 
 def main():
@@ -59,7 +61,7 @@ def main():
         memory=capture.blocks(out/'zero',images[0])
         sparse=b''.join(struct.pack('<II',pa+n*4,w) for pa,data in memory.items() for n,(w,) in enumerate(struct.iter_unpack('<I',data)) if w)
         (out/'game.fixed').write_bytes(sparse)
-        meta={'game':name,'width':192,'height':384,'format':'RGBA8','row_pitch':768,'hardware_replay':False,'buffers':images[0]['buffers'],'commands':images[0]['commands'],'pushes':patches,'push_packet_prefix':[0x70b60013,0x04384000,0,0],'readback':dict(images[0]['readback'],row_pitch=768),'fixture_sha256':hashlib.sha256(sparse).hexdigest(),'fixture_bytes':len(sparse),'push_payloads':pushes,'spirv_bytes':sizes,'spirv_sha256':hashes,'build_and_capture_seconds':round(time.monotonic()-start,3),'renderer_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'source_sha256':{str(p.relative_to(ROOT.parent)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [PLAY/'main.c',PLAY/'scene.vert',ROOT/'tools/vulkan/sunset/scene.frag',LAB/'examples/prism-bounce/game.c']}}
+        meta={'game':name,'width':192,'height':384,'format':'RGBA8','row_pitch':768,'hardware_replay':False,'buffers':images[0]['buffers'],'commands':images[0]['commands'],'pushes':patches,'push_packet_prefix':[0x70b60013,0x04384000,0,0],'readback':dict(images[0]['readback'],row_pitch=768),'fixture_sha256':hashlib.sha256(sparse).hexdigest(),'fixture_bytes':len(sparse),'push_payloads':pushes,'spirv_bytes':sizes,'spirv_sha256':hashes,'build_and_capture_seconds':round(time.monotonic()-start,3),'renderer_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'source_sha256':{str(p.relative_to(ROOT.parent)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [PLAY/'main.c',PLAY/'scene.vert',ROOT/'tools/vulkan/sunset/scene.frag',ROOT/'tools/vulkan/games/shadergames/src/games.rs']}}
         for mode in modes:
             reproduced={pa:bytearray(data) for pa,data in memory.items()}
             for patch in patches:reproduced[patch['buffer']][patch['byte_offset']:patch['byte_offset']+64]=bytes.fromhex(pushes[mode])

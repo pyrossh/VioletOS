@@ -148,52 +148,39 @@ class BuilderPortabilityTests(unittest.TestCase):
 
     def _stage_isolated_checkout(self, checkout: Path, record_path: Path) -> Path:
         """Create an isolated repo layout with no private sibling directories."""
-        # Shipped tools under checkout/tools and checkout/tools/vulkan.
-        (checkout / "tools/vulkan/app-client").mkdir(parents=True)
-        (checkout / "tools/vulkan/app-shader").mkdir(parents=True)
-        (checkout / "tools/vulkan/app-trust").mkdir(parents=True)
-        (checkout / "tools/vulkan/play").mkdir(parents=True)
-        (checkout / "tools/vulkan/play-phone").mkdir(parents=True)
-        (checkout / "tools/vulkan/cross").mkdir(parents=True)
-        (checkout / "apps/lib/violet/include").mkdir(parents=True)
-        (checkout / "build/turnip-modern/mesa-26.3.3/include/vulkan").mkdir(parents=True)
-        (checkout / "build/vulkan-cross/runtime/mbuild/lib").mkdir(parents=True)
-
-        shutil.copy2(ROOT / "tools/vbundle.py", checkout / "tools/vbundle.py")
-        shutil.copy2(ROOT / "tools/elf_check.py", checkout / "tools/elf_check.py")
-        shutil.copy2(ROOT / "tools/vulkan/repo_paths.py", checkout / "tools/vulkan/repo_paths.py")
-        shutil.copy2(ROOT / "tools/vulkan/app-client/build.py", checkout / "tools/vulkan/app-client/build.py")
-
-        # Minimal inputs expected by app-client/build.py's link invocation.
-        (checkout / "build/turnip-modern/mesa-26.3.3/include/vulkan/vulkan.h").write_text("// stub\n")
-        for rel in ("tools/vulkan/play/main.c", "tools/vulkan/play-phone/main.c", "tools/vulkan/cross/entry.c"):
-            (checkout / rel).write_text("int stub(void) { return 0; }\n")
-        for lib in ("libc++.a", "libc++abi.a", "libunwind.a"):
-            (checkout / "build/vulkan-cross/runtime/mbuild/lib" / lib).write_bytes(b"!<arch>\n")
+        for folder in ("tools/vulkan/app-client", "tools/vulkan/app-shader", "tools/vulkan/app-trust", "apps", "build"):
+            (checkout / folder).mkdir(parents=True)
+        for shipped in ("tools/vbundle.py", "tools/elf_check.py", "tools/vulkan/repo_paths.py", "tools/vulkan/app-client/build.py"):
+            shutil.copy2(ROOT / shipped, checkout / shipped)
+        (checkout / "apps/Cargo.lock").write_text("# the phone's versions\n")
 
         # Fake AArch64 static PIE ELF written by our stub compiler and checked by real elf_check.py.
         elf_fixture = checkout / "build/stub-aarch64.elf"
         elf_fixture.write_bytes(_minimal_aarch64_static_pie())
         self.assertEqual(elf_check.problems(elf_check.inspect(elf_fixture.read_bytes())), [])
 
-        fake_clang = checkout / "build/fake-clang.py"
+        # Cargo writes down what it was given, and answers the fake program.
         _write_executable(
-            fake_clang,
+            checkout / "build/fake-cargo.py",
             f"""#!{sys.executable}
-import json, shutil, sys
+import json, os, re, shutil, sys
 from pathlib import Path
-args = sys.argv[1:]
-out = Path(args[args.index('-o') + 1])
-Path({str(record_path)!r}).write_text(json.dumps(args))
-shutil.copy2({str(elf_fixture)!r}, out)
+manifest = Path("Cargo.toml").read_text()
+name = re.search(r'^name = "(.*)"', manifest, re.M).group(1)
+Path({str(record_path)!r}).write_text(json.dumps(dict(
+    args=sys.argv[1:], manifest=manifest, lock=Path("Cargo.lock").read_text(),
+    sources={{str(p.relative_to("src")): p.read_bytes().hex() for p in Path("src").rglob("*") if p.is_file()}})))
+out = Path(os.environ["CARGO_TARGET_DIR"]) / "phone/release"
+out.mkdir(parents=True, exist_ok=True)
+shutil.copy2({str(elf_fixture)!r}, out / name)
 """,
         )
-
-        (checkout / "tools/vulkan/c_toolchain.py").write_text(
-            f"""from pathlib import Path
-MARKER = "repo-tools"
-def c_toolchain():
-    return Path({str(fake_clang)!r}), ["--target=aarch64-linux-musl"], ["-static-pie"], ["-lc"]
+        (checkout / "tools/build_initfs.py").write_text(
+            f"""import os
+NATIVE_TARGET = "phone"
+NATIVE_FLAGS = ["--target", NATIVE_TARGET]
+def native_env():
+    return {str(checkout / 'build/fake-cargo.py')!r}, dict(os.environ, CARGO_TARGET_DIR={str(checkout / 'build/cargo')!r})
 """
         )
 
@@ -208,7 +195,6 @@ a = p.parse_args()
 a.out.mkdir(parents=True, exist_ok=True)
 (a.out / 'game.json').write_text(json.dumps({'ok': True}) + '\\n')
 (a.out / 'scene.frag.spv').write_bytes(b'SPV0')
-(a.out / 'shaders.h').write_text('/* stub */\\n')
 """
         )
         (checkout / "tools/vulkan/app-trust/sign.py").write_text(
@@ -217,115 +203,100 @@ from pathlib import Path
 Path(sys.argv[2]).write_bytes(b'VKS1A610' + bytes(range(64)))
 """
         )
-        (checkout / "tools/vulkan/app-client/build_driver.py").write_text(
-            """import argparse
-from pathlib import Path
-p = argparse.ArgumentParser()
-p.add_argument('--capture', type=Path, required=True)
-p.add_argument('--out', type=Path, required=True)
-a = p.parse_args()
-a.out.mkdir(parents=True, exist_ok=True)
-(a.out / 'libturnip-game.a').write_bytes(b'!<arch>\\n')
-"""
-        )
         return checkout / "tools/vulkan/app-client/build.py"
 
     def test_app_client_build_in_isolation_without_private_siblings(self):
         with tempfile.TemporaryDirectory() as tmp:
-            parent = Path(tmp)
+            parent = Path(tmp).resolve()
             checkout = parent / "isolated-checkout"
-            record_path = parent / "clang-args.json"
+            record_path = parent / "cargo.json"
             build_py = self._stage_isolated_checkout(checkout, record_path)
 
             app_src = parent / "sample-app"
             app_src.mkdir()
-            (app_src / "game.c").write_text("void game_step(void) {}\n")
+            game = "pub fn game() -> impl shader_games::games::Game { shader_games::games::Runner::new() }\n"
+            (app_src / "game.rs").write_text(game)
             (app_src / "scene.frag").write_text("void main() {}\n")
-
-            # Confirm parent has NO private sibling directories.
-            self.assertFalse((parent / ("VioletOS-" + "vulkan-builder")).exists())
-            self.assertFalse((parent / "VioletOS-vulkan-lab").exists())
-            self.assertFalse((parent / "VioletOS").exists())
 
             clean_env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
-            out_dir = parent / "out-clean"
-            res = subprocess.run(
-                [sys.executable, str(build_py), str(app_src), "--output", str(out_dir)],
-                env=clean_env,
-                capture_output=True,
-                text=True,
-            )
+
+            def build(out, *extra):
+                return subprocess.run([sys.executable, str(build_py), str(app_src), "--output", str(parent / out), *extra],
+                                      env=clean_env, capture_output=True, text=True)
+
+            res = build("out-clean")
             self.assertEqual(res.returncode, 0, res.stderr)
             record = json.loads(res.stdout)
             self.assertTrue(record["ok"])
+            self.assertEqual(record["title"], "Sample App")
             self.assertFalse(record["tampered_signature"])
             self.assertFalse(record["user_game_executed_on_host"])
             self.assertFalse(record["deployed"])
 
-            bundle = Path(record["path"])
-            self.assertTrue(bundle.is_file())
             inspect = subprocess.run(
-                [sys.executable, str(checkout / "tools/vbundle.py"), "--inspect", str(bundle)],
-                env=clean_env,
-                capture_output=True,
-                text=True,
+                [sys.executable, str(checkout / "tools/vbundle.py"), "--inspect", record["path"]],
+                env=clean_env, capture_output=True, text=True,
             )
             self.assertEqual(inspect.returncode, 0, inspect.stderr)
             self.assertIn("0 bad", inspect.stdout)
 
-            clang_args = json.loads(record_path.read_text())
-            expected_inc = "-I" + str((checkout / "build/turnip-modern/mesa-26.3.3/include").resolve())
-            self.assertIn(expected_inc, clang_args)
-            self.assertFalse(any("VioletOS-vulkan-lab" in arg for arg in clang_args))
+            # The program is built for the phone, from the game as it is, on this checkout's crates.
+            given = json.loads(record_path.read_text())
+            program = b"VKS1A610" + bytes(range(64))
+            self.assertEqual(given["args"][:4], ["build", "--release", "--target", "phone"])
+            self.assertEqual(given["lock"], "# the phone's versions\n")
+            self.assertIn(f'shadergames = {{ path = "{checkout}/tools/vulkan/games/shadergames" }}', given["manifest"])
+            self.assertEqual(bytes.fromhex(given["sources"]["game.rs"]).decode(), game)
+            self.assertEqual(bytes.fromhex(given["sources"]["app.vks"]), program)
+            self.assertIn('name: "Sample App"', bytes.fromhex(given["sources"]["main.rs"]).decode())
 
-            # Tamper mode still works in isolation.
-            out_tamper = parent / "out-tamper"
-            res_tamper = subprocess.run(
-                [sys.executable, str(build_py), str(app_src), "--output", str(out_tamper), "--tamper-signature"],
-                env=clean_env,
-                capture_output=True,
-                text=True,
-            )
+            # Tamper mode still works in isolation: another app, and a program the phone refuses.
+            res_tamper = build("out-tamper", "--tamper-signature")
             self.assertEqual(res_tamper.returncode, 0, res_tamper.stderr)
             tamper_rec = json.loads(res_tamper.stdout)
             self.assertTrue(tamper_rec["tampered_signature"])
             self.assertTrue(tamper_rec["app_id"].startswith("vkbad"))
             self.assertNotEqual(tamper_rec["program_sha256"], tamper_rec["signed_program_sha256"])
+            self.assertEqual(bytes.fromhex(json.loads(record_path.read_text())["sources"]["app.vks"]),
+                             program[:-1] + bytes([program[-1] ^ 1]))
 
-            # Explicit VIOLET_VULKAN_INCLUDE and VIOLET_TOOLS_DIR overrides are preserved.
-            override_inc = parent / "override-vk-include"
-            override_inc.mkdir()
-            override_tools = parent / "override-tools"
-            override_tools.mkdir()
-            shutil.copy2(ROOT / "tools/vbundle.py", override_tools / "vbundle.py")
-            shutil.copy2(ROOT / "tools/elf_check.py", override_tools / "elf_check.py")
-            override_flag = parent / "override-tools-used.txt"
-            (override_tools / "c_toolchain.py").write_text(
-                f"""from pathlib import Path
-def c_toolchain():
-    Path({str(override_flag)!r}).write_text("yes")
-    return Path({str(checkout / 'build/fake-clang.py')!r}), ["--target=aarch64-linux-musl"], ["-static-pie"], ["-lc"]
-"""
-            )
-            out_override = parent / "out-override"
-            override_env = {
-                **clean_env,
-                "VIOLET_VULKAN_INCLUDE": str(override_inc),
-                "VIOLET_TOOLS_DIR": str(override_tools),
-            }
-            res_override = subprocess.run(
-                [sys.executable, str(build_py), str(app_src), "--output", str(out_override)],
-                env=override_env,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res_override.returncode, 0, res_override.stderr)
-            self.assertEqual(override_flag.read_text(), "yes")
-            override_args = json.loads(record_path.read_text())
-            self.assertIn("-I" + str(override_inc), override_args)
+            # What it does not take: a folder without the game, its own main.rs, an output that exists.
+            self.assertIn("already exists", build("out-clean").stderr)
+            (app_src / "main.rs").write_text("fn main() {}\n")
+            self.assertIn("main.rs", build("out-main").stderr)
+            (app_src / "main.rs").unlink()
+            (app_src / "game.rs").unlink()
+            self.assertIn("needs game.rs and scene.frag", build("out-nothing").stderr)
+            self.assertFalse((parent / "out-nothing").exists())
+
+    def test_the_rust_rules_answer_the_c_tools(self):
+        """game_rules.py: every example's rules through the functions the C renderer calls."""
+        import ctypes
+        import game_rules
+        examples = sorted(p.parent.name for p in game_rules.EXAMPLES.glob("*/scene.frag"))
+        self.assertEqual(examples, sorted(p.parent.name for p in game_rules.EXAMPLES.glob("*/game.rs")))
+        for name, rules in game_rules.RULES.items():
+            with self.subTest(game=name), tempfile.TemporaryDirectory() as tmp:
+                lib = ctypes.CDLL(str(game_rules.library(rules, tmp, "cdylib")))
+                lib.game_update.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_int]
+                lib.game_uniforms.argtypes = [ctypes.POINTER(ctypes.c_float)]
+                numbers = (ctypes.c_float * 12)()
+
+                def state():
+                    lib.game_uniforms(numbers)
+                    return list(numbers)
+                lib.game_reset()
+                start = state()
+                for _ in range(2000):
+                    lib.game_update(0.05, 0.1, 0.5, 1)
+                self.assertNotEqual(state(), start)
+                self.assertEqual(lib.game_over(), 1)
+                self.assertGreaterEqual(lib.game_score(), 0)
+                lib.game_reset()
+                self.assertEqual((state(), lib.game_over(), lib.game_score()), (start, 0, 0))
 
     def test_repo_paths_extended_helpers_and_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
