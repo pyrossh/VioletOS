@@ -263,15 +263,6 @@ WRONG = [
     ("Calls", calls("failures"), "Closes_onlyTheCaller", "calls"),
     ("Window", window("lies"), "Take", "window"),
 ]
-# What conform/supervisor.c takes out of the supervisor, as it is.
-SUPERVISOR = {
-    "TYPES": ["enum {\n  BASE =", "enum {\n  LAUNCHER =", "struct package {", "struct archive {", "enum { FIRST_WORKER =", "enum { SENTINEL =",
-              "enum { PROCMGR =", "enum { NET =", "enum { BT =", "enum { FILES =", "enum { FINGERPRINT =", "enum { GPU =", "enum { OPEN_WINDOW =",
-              "enum { SIGNATURE =", "enum { CATALOG_LIMIT = 0x1f0000", "#define ABI_ARCH"],
-    "CODE": ["unsigned crc32(", "static unsigned package_version(", "static unsigned code_bytes(", "static unsigned code_padding(",
-             "static unsigned blank_pages(", "static unsigned image_bytes(", "static bool own_stack(", "static unsigned package_window(",
-             "static bool valid_package(", "static bool parse(", "static bool valid_inbox(", "static bool update_catalog("],
-}
 # What conform/calls.rs takes out of the Open Runtime, as it is: items, methods and, of two more, some lines.
 RUNTIME, SYSCALL, KERNEL = "runtime/open/mod.rs", "runtime/open/syscall.rs", "runtime/open/sys.rs"
 CALLS = [
@@ -410,22 +401,10 @@ def harness():
     turn.write_text("use core::sync::atomic::Ordering::*;\n" + rest)
     if not atomics or re.search(r"^(?!//!)", header.rstrip("\n"), re.M) or "sync" in rest:
         raise AssertionError("turn.rs begins in a way that conform/window.rs does not know")
-    source = (ROOT / "system/supervisor/supervisor.c").read_text()
-    parts = {name: "".join(item(source, start) for start in items) for name, items in SUPERVISOR.items()}
-    glue = HERE / "conform/supervisor.c"
-    # (no stack protector, as in the supervisor: Ubuntu's compiler has it on, and Rust links without what it needs)
-    flags = ["-std=gnu11", "-O2", "-Wall", "-Werror", "-Wno-unused-function", "-fno-stack-protector", "-DVIOLET_QEMU"]
-    stem = kept("supervisor", *flags, glue.read_text(), *parts.values())
-    if not stem.with_suffix(".o").exists():
-        for name, text in parts.items():
-            Path(f"{stem}-{name}.h").write_text(text)
-        defines = [f'-D{name}="{stem}-{name}.h"' for name in parts]
-        subprocess.run(["cc", *flags, *defines, "-c", glue, "-o", f"{stem}.tmp.o"], check=True)
-        Path(f"{stem}.tmp.o").replace(stem.with_suffix(".o"))
     rustc = run_unit_tests.resolve_rustc(os.environ.get("HOST_RUSTC"))
     out = OUT / "conform"
     subprocess.run([sys.executable, ROOT / "tools/run_unit_tests.py", "--cas-rustc", out, "--", "--edition=2021", "-O", "--crate-name", "conform",
-                    "-C", f"link-arg={stem.with_suffix('.o')}", HERE / "conform/main.rs"], check=True, cwd=ROOT,
+                    HERE / "conform/main.rs"], check=True, cwd=ROOT,
                    env={**os.environ, "HOST_RUSTC": str(rustc), "VIOLET_PACKAGE_KEYS_RS": str(HERE / "conform/keys.rs"), "VIOLET_CALLS_RS": str(runtime), "VIOLET_TURN_RS": str(turn)})
     return out
 

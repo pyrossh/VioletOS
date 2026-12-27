@@ -406,7 +406,7 @@ fn the_open_runtime_holds_no_storage_capability() {
         "      if (files_run())\n        map_shared(frame, &procs[FILES].task, FILES_STORAGE_WINDOW + i * PAGE, seL4_AllRights);\n      else\n        map_shared(frame, t, 0x09130000 + i * PAGE, seL4_AllRights);"
     ));
     assert!(supervisor.contains("grant(&procs[FILES].task, FILES_SLOT_RUNTIME, procs[RUNTIME].ep, FILES_RUNTIME_BADGE, false);"));
-    assert!(supervisor.contains("if (found[OPEN_RT] && !found[FILES])"));
+    // No catalog has an Open Runtime without it: catalog.rs, a_catalog_has_every_component_that_others_need.
     // What the bridge asks lies in a page that Runtime, which calls Storage for
     // it, does not have, and Storage looks nowhere else (turn.rs; as `rung` in
     // tests/integration/storage does).

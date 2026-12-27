@@ -1,5 +1,5 @@
-//! Packages.tla against the supervisor's own C (parse and update_catalog, supervisor.c here),
-//! the package verifier (verify.rs) and the banks on the disk (catalog_volume.rs).
+//! Packages.tla against the supervisor's rules for packages and catalogs (catalog.rs), the
+//! package verifier (verify.rs) and the banks on the disk (catalog_volume.rs).
 use crate::boot::{p256, sha, sign};
 use crate::journal::crc32;
 use crate::value::{s, t, Value};
@@ -11,8 +11,8 @@ use std::collections::HashMap;
 mod catalog_volume;
 #[path = "../../../system/package-manager/verify.rs"]
 mod verify;
-use catalog_volume::BANK;
-use verify::{Cache, Floors, Trial, KEYS, TARGET};
+use catalog_volume::{BANK, LIMIT};
+use verify::{catalog, Cache, Floors, Trial, KEYS, TARGET};
 
 type Sector = [u8; 512];
 /// The sectors of a bank that are used here: the descriptor and the data. The model's first
@@ -140,75 +140,49 @@ impl Disk {
     }
 }
 
-// ---- What the supervisor's C calls ----
+// ---- What the supervisor does (supervisor.c calls the same functions) ----
 
+const BOARD: catalog::Board = catalog::Board { moto: false, wlan_loader: false, bluetooth: true, touch_assets: None };
+fn signed(p: &[u8]) -> bool {
+    CACHE.with_borrow_mut(|cache| verify::check(p, TARGET, KEYS, sha, p256, cache).is_ok())
+}
 extern "C" {
-    static mut builtin_catalog: [u8; 1 << 14];
-    static mut supervisor_catalog: [u8; 1 << 14];
-    static mut supervisor_inbox: [u8; 1 << 14];
-    fn supervisor_start() -> u32;
-    fn supervisor_resume(bank: u32) -> bool;
-    fn supervisor_update(id: u32, remove: bool) -> bool;
+    fn volume_load(to: *mut u8) -> u32;
+    fn volume_commit(catalog: *const u8, length: u32, active: u32) -> bool;
     fn volume_reject(bank: u32) -> bool;
 }
-fn put(to: *mut [u8; 1 << 14], bytes: &[u8]) {
-    // SAFETY: the C side's own buffers, on the one thread that uses them.
-    unsafe { (&mut *to)[..bytes.len()].copy_from_slice(bytes) }
+fn reads<'a>(c: &'a [u8], is_factory: bool, d: &mut Decisions) -> Option<catalog::Catalog<'a>> {
+    catalog::parse(c, is_factory, &BOARD, &mut d.floors, &mut signed)
 }
-/// verify.rs exports these for the one phone it runs on; here every phone has its own.
+/// A generation begins (build_group and wire, in short): the boot image's catalog, then the
+/// installed one over it if there is one that may start. Answers that catalog and its bank.
+fn begin(d: &mut Decisions) -> (Vec<u8>, u32) {
+    let own = factory();
+    let own_catalog = reads(&own, true, d).expect("the boot image's catalog is refused");
+    let mut installed = vec![0; LIMIT];
+    // SAFETY: LIMIT is the most a bank holds.
+    let bank = unsafe { volume_load(installed.as_mut_ptr()) };
+    if let Some(c) = (bank != 0).then(|| reads(&installed, false, d)).flatten() {
+        c.begin(&mut d.floors);
+        installed.truncate(16 + u32::from_le_bytes(installed[4..8].try_into().unwrap()) as usize);
+        return (installed, bank);
+    }
+    own_catalog.begin(&mut d.floors);
+    (own, 0)
+}
+/// An install or a removal while the catalog `run`, of this bank, runs.
+fn update(run: &[u8], bank: u32, id: u32, new: Option<&[u8]>, d: &mut Decisions) -> bool {
+    let now = reads(run, bank == 0, d).expect("what runs is refused").packages;
+    let mut out = vec![0; LIMIT];
+    // SAFETY: the catalog is `c`, whole.
+    catalog::update(&now, id, new, &BOARD, &d.floors, &mut d.trial, &mut signed, &mut out, &mut |c| unsafe { volume_commit(c.as_ptr(), c.len() as u32, bank) })
+}
+/// verify.rs's own exports are not called, but they are linked.
 mod calls {
     use super::*;
-    unsafe fn bytes<'a>(p: *const u8, len: u32) -> &'a [u8] {
-        std::slice::from_raw_parts(p, len as usize)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn phone_verify(p: *const u8, limit: u32) -> u32 {
-        CACHE.with_borrow_mut(|cache| verify::check(bytes(p, limit.min(4096)), TARGET, KEYS, sha, p256, cache).unwrap_or(0))
-    }
-    #[no_mangle]
-    extern "C" fn phone_floor_factory(id: u32, version: u32) {
-        says(|d| d.floors.factory(id, version))
-    }
-    #[no_mangle]
-    extern "C" fn phone_floor_begin() {
-        says(|d| d.floors.begin())
-    }
-    #[no_mangle]
-    extern "C" fn phone_floor_ran(id: u32, version: u32) {
-        says(|d| d.floors.ran(id, version))
-    }
-    #[no_mangle]
-    extern "C" fn phone_floor_boots(id: u32, version: u32) -> bool {
-        says(|d| d.floors.boots(id, version))
-    }
-    #[no_mangle]
-    extern "C" fn phone_floor_installs(id: u32, version: u32) -> bool {
-        says(|d| d.floors.installs(id, version))
-    }
-    #[no_mangle]
-    unsafe extern "C" fn phone_floor_record_floor(record: *const u8, len: u32, id: u32) -> u32 {
-        verify::record_floor(bytes(record, len), id).unwrap_or(u32::MAX)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn phone_floor_load(record: *const u8, len: u32) {
-        says(|d| d.floors.load(bytes(record, len)))
-    }
-    #[no_mangle]
-    unsafe extern "C" fn phone_floor_record(out: *mut u8, room: u32, id: u32, version: u32) -> u32 {
-        says(|d| d.floors.record(std::slice::from_raw_parts_mut(out, room as usize), id, version) as u32)
-    }
-    #[no_mangle]
-    extern "C" fn phone_trial_installed() {
-        says(|d| d.trial.installed())
-    }
-    #[no_mangle]
-    extern "C" fn phone_trial_on() -> bool {
-        says(|d| d.trial.on())
-    }
-    // verify.rs's own exports are not called, but they are linked.
     #[no_mangle]
     unsafe extern "C" fn package_sha256(data: *const u8, len: usize, out: *mut u8) {
-        out.copy_from(sha(bytes(data, len as u32)).as_ptr(), 32)
+        out.copy_from(sha(std::slice::from_raw_parts(data, len)).as_ptr(), 32)
     }
     #[no_mangle]
     unsafe extern "C" fn package_p256_verify(key: *const u8, hash: *const u8, signature: *const u8) -> i32 {
@@ -244,11 +218,8 @@ impl Phone {
     }
     /// supervisor.c's restart: everything starts again from what is on the disk.
     fn start(&mut self) {
-        // SAFETY: the C side works on its own buffers and calls back into `calls` and `Disk`.
-        self.from = unsafe { supervisor_start() };
-        assert!(self.from <= 2, "the boot image's catalog is refused");
+        (self.run, self.from) = says(begin);
         self.on = true;
-        self.run = if self.from == 0 { factory() } else { running() };
     }
     fn power_on(&mut self) {
         (self.says, self.crashes) = (Decisions { floors: Floors::new(), trial: Trial::new() }, 0);
@@ -263,11 +234,8 @@ impl Phone {
     fn ask(&mut self, ask: &Value) -> &'static str {
         self.banks.log.clear();
         self.with(|p| {
-            put(&raw mut supervisor_catalog, &p.run);
-            // SAFETY: as in `start`.
-            assert!(unsafe { supervisor_resume(p.from) }, "what runs is refused");
-            let mut change = |id, remove| {
-                if unsafe { supervisor_update(id, remove) } {
+            let mut change = |id, new: Option<&[u8]>| {
+                if says(|d| update(&p.run, p.from, id, new, d)) {
                     p.start();
                     "ok"
                 } else {
@@ -277,10 +245,9 @@ impl Phone {
             match ask.at(0).str() {
                 "Install" => {
                     let (id, version) = named(ask.at(1).str());
-                    put(&raw mut supervisor_inbox, &package(id, version));
-                    change(id, false)
+                    change(id, Some(&package(id, version)))
                 }
-                "Remove" => change(if ask.at(1).str() == "display" { DISPLAY } else { AUDIO }, true),
+                "Remove" => change(if ask.at(1).str() == "display" { DISPLAY } else { AUDIO }, None),
                 // The rest is supervisor.c's main loop, written out: a fault, and a healthy period.
                 "Crash" => {
                     if p.from != 0 && says(|d| d.trial.fault_rejects()) {
@@ -314,13 +281,6 @@ impl Phone {
         t([Value::Bool(self.on), run, Value::Int(self.from.into()), Value::Bool(self.says.trial.on()), Value::Int(self.crashes.into())])
     }
 }
-/// The catalog in the C side's buffer.
-fn running() -> Vec<u8> {
-    // SAFETY: as in `put`.
-    let c = unsafe { &*(&raw const supervisor_catalog) };
-    c[..16 + u32::from_le_bytes(c[4..8].try_into().unwrap()) as usize].to_vec()
-}
-
 /// Every catalog the code has written, by what the model calls it.
 type Known = HashMap<Value, Vec<u8>>;
 
@@ -409,7 +369,6 @@ fn cut(p: &mut Phone, wanted: &[Value], known: &Known, why: &Value) {
 }
 
 pub fn play(rows: &[Row]) -> usize {
-    put(&raw mut builtin_catalog, &factory());
     let mut known = Known::from([(contents(&factory()), factory())]);
     let mut phones: Vec<Phone> = Vec::with_capacity(rows.len());
     let mut requests = 0;

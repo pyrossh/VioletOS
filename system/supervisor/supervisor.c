@@ -362,36 +362,29 @@ static seL4_MessageInfo_t storage_call(unsigned words) {
 static seL4_CPtr life, scratch_slot;
 static volatile unsigned *report;
 static unsigned generation, source;
-unsigned crc32(const unsigned char *b, unsigned n) {
-  unsigned v = ~0u;
-  while (n--) {
-    v ^= *b++;
-    for (unsigned j = 0; j < 8; j++)
-      v = (v >> 1) ^ ((0 - (v & 1)) & 0xedb88320);
-  }
-  return ~v;
-}
 // Every package is a VPK2 record: header, image, then an 80-byte signature
-// trailer (image/packages/sign.py). package_verify (system/package-manager/
-// verify.rs) returns the record's security version, or 0 unless a key pinned
-// in this image signed its header, image and version. Unsigned packages do
-// not run: there is no fallback. The floors refuse older signed packages.
-enum { SIGNATURE = 80, FLOOR_RECORD = 8 + 8 * 32 };
-extern unsigned package_verify(const void *package, unsigned limit);
-extern void package_floor_factory(unsigned id, unsigned version);
-extern void package_floor_begin(void);
-extern void package_floor_ran(unsigned id, unsigned version);
-extern bool package_floor_boots(unsigned id, unsigned version);
-extern bool package_floor_installs(unsigned id, unsigned version);
-// A catalog this supervisor wrote may end with a floor record: the highest
-// version seen of each component, so removal and a reboot do not forget it.
-extern unsigned package_floor_record_floor(const unsigned char *record, unsigned bytes, unsigned id);
-extern void package_floor_load(const unsigned char *record, unsigned bytes);
-extern unsigned package_floor_record(unsigned char *out, unsigned room, unsigned id, unsigned version);
+// trailer (image/packages/sign.py). What a package and a catalog must be like,
+// who may sign one and which versions are too old is decided in Rust
+// (system/package-manager/catalog.rs and verify.rs). There is no other way to
+// a package: nothing here reads one that catalog_package or catalog_parse has
+// not accepted.
+enum { SIGNATURE = 80 };
+struct board_rules {
+  unsigned kind; // 1: the Moto G Pure; 2: a Radio with a WLAN loader; 4: Bluetooth
+  const unsigned char *touch_digest; // the SHA-256 of the touch firmware in this image, or null
+};
+extern bool catalog_package(const struct package *p, unsigned limit, const struct board_rules *board);
+extern bool catalog_parse(const struct archive *a, unsigned limit, bool factory, const struct board_rules *board,
+                          const struct package *found[TOTAL], const unsigned char **floors, unsigned *floor_bytes);
+extern void catalog_begin(const struct package *const running[TOTAL], const unsigned char *floors, unsigned floor_bytes);
+extern bool catalog_update(const struct package *const running[TOTAL], unsigned id, const struct package *new, unsigned limit,
+                           const struct board_rules *board, void *out, unsigned room, bool (*commit)(const void *, unsigned));
+extern bool catalog_installs(const struct package *p);
+extern void catalog_title(const struct package *p, unsigned char title[16]);
+extern unsigned catalog_crc32(const void *data, unsigned n);
+_Static_assert(TOTAL == 32, "catalog.rs TOTAL");
 // A fault rejects an installed catalog only during its trial: from its commit
 // until it has run healthy for the health period (verify.rs, Trial).
-extern void package_trial_installed(void);
-extern bool package_trial_on(void);
 extern void package_trial_healthy(void);
 extern bool package_trial_fault_rejects(void);
 // Full-system updates (system/package-manager/ota.rs, verify.rs): a signed
@@ -412,12 +405,6 @@ extern void ota_mark_hold(void);
 // The floor record of the catalog parse() accepted last.
 static const unsigned char *catalog_floors;
 static unsigned catalog_floor_bytes;
-// Only for a package valid_package has accepted.
-static unsigned package_version(const struct package *p) {
-  unsigned version;
-  memcpy(&version, p->bytes + p->size + 8, 4);
-  return version;
-}
 
 // A header's code word (image/packages/package_format.py split_code): the
 // code's size in whole pages, the zero bytes the package leaves out at the end
@@ -435,161 +422,54 @@ static bool own_stack(unsigned id) {
   return id == TOUCH || id == DISPLAY || id == STORAGE || id == RADIO || id == POWER ||
          id == USB_DIAG || id == AUDIO || id == CAMERA || id == SENTINEL || id == PROCMGR || id == NET || id == BT || id == FILES || id == FINGERPRINT || id == GPU;
 }
-static unsigned package_window(unsigned id) {
-  return id == RUNTIME ? 0x38000 : id == OPEN_RT ? OPEN_WINDOW : own_stack(id) ? SERVICE_WINDOW : 0x3e000;
-}
-// A package's signed ABI word names its architecture in the top byte
-// (image/packages/package_format.py ARCH_ABI): 0x64, AArch64. Only exact words
-// are accepted, so a 32-bit package of an older VioletOS is refused.
+// A package's signed ABI word has 0x64, AArch64, in its top byte (catalog.rs ARCH).
 #define ABI_ARCH 0x64000000u
 #ifdef VIOLET_MOTO
 extern const unsigned char touch_assets[], touch_assets_end[];
 extern void package_sha256(const unsigned char *, size_t, unsigned char *);
 enum { TOUCH_ASSET_VA = 0x180000, TOUCH_ASSET_ABI = 6 | ABI_ARCH };
-
-static bool touch_assets_match(const struct package *p) {
-  static bool hashed;
-  static unsigned char digest[32];
-  size_t bytes = (uintptr_t)touch_assets_end - (uintptr_t)touch_assets;
-  if (!bytes || bytes > IPC_BUFFER - TOUCH_ASSET_VA || p->size - code_bytes(p) < sizeof(digest))
-    return false;
-  if (!hashed) {
-    package_sha256(touch_assets, bytes, digest);
-    hashed = true;
-  }
-  return !memcmp(digest, p->bytes + p->size - sizeof(digest), sizeof(digest));
-}
 #endif
-static bool valid_package(const struct package *p, unsigned limit) {
-  if (limit < sizeof(*p) + SIGNATURE) return false;
-  bool abi_ok=p->abi==((p->id==RUNTIME ? 2u : 1u) | ABI_ARCH);
+static const struct board_rules *board_rules(void) {
+  static struct board_rules rules = {.kind = 0
 #ifdef VIOLET_MOTO
-  if (p->id == TOUCH && p->abi == TOUCH_ASSET_ABI) abi_ok = true;
-  // The handset's Radio: ABI 3 has 128 KiB of private RAM, ABI 4 has 192 KiB.
-  if (p->id==RADIO && (p->abi==(3|ABI_ARCH) || p->abi==(4|ABI_ARCH))) abi_ok=true;
+                                             | 1
 #endif
 #ifdef FOGONA_WLAN_LOADER
-  if (p->id == RADIO && p->abi == (5 | ABI_ARCH)) abi_ok = true;
+                                             | 2
 #endif
-  bool allowed_id = p->id < COUNT || p->id == AUDIO || p->id == OPEN_RT || p->id == CAMERA;
-  allowed_id |= p->id == SENTINEL || p->id == PROCMGR || p->id == NET || p->id == BT || p->id == FILES || p->id == FINGERPRINT || p->id == GPU;
-#ifdef VIOLET_MOTO
-  allowed_id |= p->id == USB_DIAG;
-#endif
-  if (p->magic != 0x324b5056 ||
-      !abi_ok || !p->id || p->id == PACKAGES ||
-      !allowed_id || !code_bytes(p) || code_padding(p) % 8 ||
-      p->size > limit - sizeof(*p) - SIGNATURE ||
-      p->size > package_window(p->id) || image_bytes(p) < code_bytes(p) ||
-      (image_bytes(p) + PAGE - 1) / PAGE + blank_pages(p) > package_window(p->id) / PAGE)
-    return false;
-#ifdef VIOLET_MOTO
-  if (p->id == TOUCH && p->abi == TOUCH_ASSET_ABI && (blank_pages(p) || code_padding(p) || !touch_assets_match(p)))
-    return false;
-#endif
-  if (p->id >= 11 && p->id < COUNT) {
-    if (blank_pages(p) || code_padding(p) || p->size > 65512 || p->size < code_bytes(p) + 20 ||
-        memcmp(p->bytes + p->size - 20, "APP1", 4))
-      return false;
-    const unsigned char *name = p->bytes + p->size - 16;
-    bool ended = false;
-    if (!name[0])
-      return false;
-    for (unsigned i = 0; i < 16; i++) {
-      unsigned c = name[i];
-      if (!c)
-        ended = true;
-      else if (ended || !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                          c == ' ' || c == '-'))
-        return false;
-    }
-  }
-  return crc32(p->bytes, p->size) == p->crc &&
-         package_verify(p, sizeof(*p) + p->size + SIGNATURE) != 0;
-}
-static bool parse(const struct archive *a, unsigned limit) {
-  if (a->magic != 0x31544356 || limit < 16 || a->size > limit - 16 ||
-      a->count >= TOTAL || crc32(a->bytes, a->size) != a->crc)
-    return false;
-  const struct package *found[TOTAL] = {0};
-  unsigned pos = 0;
-  for (unsigned i = 0; i < a->count; i++) {
-    if (a->size - pos < sizeof(struct package))
-      return false;
-    const struct package *p = (const void *)(a->bytes + pos);
-    if (!valid_package(p, a->size - pos) || found[p->id])
-      return false;
-    // The boot image's own catalog sets each version floor; any other catalog must meet it.
-    if ((const void *)a == (const void *)builtin_catalog)
-      package_floor_factory(p->id, package_version(p));
-    else if (!package_floor_boots(p->id, package_version(p)))
-      return false;
-    pos += (sizeof(*p) + p->size + SIGNATURE + 3) & ~3u;
-    if (pos > a->size)
-      return false;
-    found[p->id] = p;
-  }
-#ifdef VIOLET_MOTO
-  if (!found[STORAGE] || !found[RADIO] || !found[POWER]) return false;
-#endif
-  // Only a well-formed floor record may follow the packages, never in the
-  // boot image's own catalog, and no package may be below its own catalog's floor.
-  const unsigned char *floors = a->bytes + pos;
-  unsigned floor_bytes = a->size - pos;
-  if (floor_bytes) {
-    if ((const void *)a == (const void *)builtin_catalog ||
-        package_floor_record_floor(floors, floor_bytes, 0) == ~0u)
-      return false;
-    for (unsigned i = 1; i < TOTAL; i++)
-      if (found[i] && package_version(found[i]) < package_floor_record_floor(floors, floor_bytes, i))
-        return false;
-  }
-  for (unsigned i = 1; i < COUNT; i++)
-    if ((i == LAUNCHER || i == RUNTIME || i == TOUCH || i == DISPLAY) &&
-        !found[i])
-      return false;
-  // This Open Runtime asks the Sentinel for every decision (system/sentinel).
-  // A catalog with an Open Runtime and no Sentinel (one from before it) is
-  // refused whole, so the boot falls back to the next catalog (in the end
-  // the factory's) instead of starting with no open apps.
-  if (found[OPEN_RT] && !found[SENTINEL])
-    return false;
-  // Nor without the process manager, which holds its apps' memory (system/procmgr).
-  if (found[OPEN_RT] && !found[PROCMGR])
-    return false;
-  // Nor without the network bridge, which holds its sockets (services/net).
-  if (found[OPEN_RT] && !found[NET])
-    return false;
-  // Nor without the Bluetooth service, which holds its HCI and the host (services/bluetooth).
-  // A VIOLET_NO_BLUETOOTH=1 image has none by design (targets/moto-g-pure/build64.py):
-  // nobody maps the HCI pages, and its Open Runtime answers for the service
-  // itself (runtime/open/btremote.rs, cfg no_bluetooth).
+  // A VIOLET_NO_BLUETOOTH=1 image has no Bluetooth service (targets/moto-g-pure/build64.py):
+  // nobody maps the HCI pages.
 #ifndef VIOLET_NO_BLUETOOTH
-  if (found[OPEN_RT] && !found[BT])
-    return false;
+                                             | 4
 #endif
-  // Nor without the file bridge, which holds its /data (services/files).
-  if (found[OPEN_RT] && !found[FILES])
-    return false;
-  catalog_floors = floor_bytes ? floors : 0;
-  catalog_floor_bytes = floor_bytes;
-  for (unsigned i = 1; i < COUNT; i++)
-    procs[i].package = found[i];
+  };
 #ifdef VIOLET_MOTO
-  // Older installed catalogs inherit Diagnostics from the factory catalog.
-  if (found[USB_DIAG]) procs[USB_DIAG].package = found[USB_DIAG];
+  static unsigned char digest[32];
+  size_t bytes = (uintptr_t)touch_assets_end - (uintptr_t)touch_assets;
+  if (!rules.touch_digest && bytes && bytes <= IPC_BUFFER - TOUCH_ASSET_VA) {
+    package_sha256(touch_assets, bytes, digest);
+    rules.touch_digest = digest;
+  }
 #endif
-  procs[AUDIO].package = found[AUDIO];
-  procs[OPEN_RT].package = found[OPEN_RT];
-  procs[CAMERA].package = found[CAMERA];
-  procs[SENTINEL].package = found[SENTINEL];
-  procs[PROCMGR].package = found[PROCMGR];
-  procs[NET].package = found[NET];
-  procs[BT].package = found[BT];
-  procs[FILES].package = found[FILES];
-  procs[FINGERPRINT].package = found[FINGERPRINT];
-  procs[GPU].package = found[GPU];
+  return &rules;
+}
+static bool valid_package(const struct package *p, unsigned limit) { return catalog_package(p, limit, board_rules()); }
+// The components of a catalog: not the workers', which run Runtime's package.
+static bool in_catalog(unsigned id) { return (id && id < COUNT) || (id >= USB_DIAG && id < TOTAL); }
+// The boot image's own catalog sets the versions that any other must meet.
+static bool parse(const struct archive *a, unsigned limit) {
+  const struct package *found[TOTAL];
+  if (!catalog_parse(a, limit, (const void *)a == (const void *)builtin_catalog, board_rules(), found, &catalog_floors,
+                     &catalog_floor_bytes))
+    return false;
+  // Older installed catalogs inherit Diagnostics from the factory catalog.
+  for (unsigned i = 1; i < TOTAL; i++)
+    if (in_catalog(i) && (i != USB_DIAG || found[i])) procs[i].package = found[i];
   return true;
+}
+// The packages that run, by component.
+static void running_packages(const struct package *running[TOTAL]) {
+  for (unsigned i = 0; i < TOTAL; i++) running[i] = in_catalog(i) ? procs[i].package : 0;
 }
 static void grant(struct task *t, unsigned slot, seL4_CPtr ep, unsigned badge,
                   bool server) {
@@ -1276,114 +1156,51 @@ static bool signed_update(unsigned size) {
 #endif
 }
 #endif
-static bool valid_inbox(void) {
+// How much of the inbox is a package: on the handset, all of a finished upload.
+static unsigned inbox_bytes(void) {
 #ifdef VIOLET_MOTO
-  return upload_size && uploaded == upload_size && valid_package(inbox, upload_size);
+  return uploaded == upload_size ? upload_size : 0;
 #else
-  return valid_package(inbox, 1 << 20);
+  return 1 << 20;
 #endif
 }
-static const char *title(const struct package *p) {
-  static const char names[][16] = {"",      "LAUNCHER", "STOPWATCH",  "RUNTIME",
-                                   "TOUCH", "DISPLAY",  "STORAGE",    "RADIO",
-                                   "POWER", "",         "WI-FI SETUP"};
-  static const char diag_name[16] = "USB DIAGNOSTICS", audio_name[16] = "AUDIO",
-                    open_name[16] = "OPEN RUNTIME", camera_name[16] = "CAMERA";
-  if (p->id == USB_DIAG) return diag_name;
-  if (p->id == CAMERA) return camera_name;
-  if (p->id == SENTINEL) return "SENTINEL\0\0\0\0\0\0\0";
-  if (p->id == PROCMGR) return "PROCESS MANAGER";
-  if (p->id == NET) return "NETWORK BRIDGE\0";
-  if (p->id == BT) return "BLUETOOTH\0\0\0\0\0\0";
-  if (p->id == FILES) return "FILE BRIDGE\0\0\0\0";
-  if (p->id == FINGERPRINT) return "FINGERPRINT\0\0\0\0";
-  if (p->id == GPU) return "GPU\0\0\0\0\0\0\0\0\0\0\0\0";
-  if (p->id == AUDIO) return audio_name;
-  if (p->id == OPEN_RT) return open_name;
-  return p->id >= 11 ? (const char *)p->bytes + p->size - 16 : names[p->id];
-}
+static bool valid_inbox(void) { return valid_package(inbox, inbox_bytes()); }
 static void reply_title(const struct package *p) {
-  const char *name = title(p);
-  for (unsigned i = 0; i < 4; i++) {
-    unsigned word;
-    memcpy(&word, name + i * 4, 4);
-    seL4_SetMR(4 + i, word);
-  }
+  unsigned words[4];
+  catalog_title(p, (unsigned char *)words);
+  for (unsigned i = 0; i < 4; i++) seL4_SetMR(4 + i, words[i]);
 }
-static bool update_catalog(unsigned id, bool remove) {
-  // Not during a trial: the other bank then holds the last catalog known to
-  // run, and a second faulty one over it would leave none (tests/tla/Packages.tla).
-  if (package_trial_on()) return false;
+// Store new_catalog, of this many bytes, in the bank that does not run.
+static bool store_catalog(const void *catalog, unsigned bytes) {
 #ifdef VIOLET_MOTO
-  // Each physical device is wired to a process on this board.
-  if (remove && id >= STORAGE && id <= POWER) return false;
-#endif
-  bool known = (id > 0 && id < COUNT && id != PACKAGES) || id == AUDIO || id == OPEN_RT || id == CAMERA;
-  known |= id == SENTINEL || id == PROCMGR || id == NET || id == BT || id == FILES || id == FINGERPRINT || id == GPU;
-  // The Open Runtime does not run without the Sentinel, the process manager
-  // and (AArch64) the network bridge, the Bluetooth service and the file bridge (parse): they stay.
-  if (remove && (id == SENTINEL || id == PROCMGR || id == NET || id == BT || id == FILES) && procs[OPEN_RT].package) return false;
-#ifdef VIOLET_MOTO
-  if (usb_trial_bytes && id != USB_DIAG) return false;
-  if (id == USB_DIAG) known = !remove && usb_trial_bytes && usb_trial_generation == generation;
-#endif
-  if (!known)
-    return false;
-  if (remove && (!procs[id].package || id == LAUNCHER || id == RUNTIME ||
-                 id == TOUCH || id == DISPLAY))
-    return false;
-  if (!remove && (!valid_inbox() || inbox->id != id))
-    return false;
-  // No rollback: nothing older than the version running, one that ran healthy
-  // since power-on, or one this catalog's floor record remembers.
-  if (!remove && !package_floor_installs(id, package_version(inbox)))
-    return false;
-  unsigned count = 0, length = 0;
-  for (unsigned i = 1; i < TOTAL; i++) {
-    if (i >= COUNT && i != USB_DIAG && i != AUDIO && i != OPEN_RT && i != CAMERA && i != SENTINEL && i != PROCMGR && i != NET && i != BT && i != FILES && i != FINGERPRINT && i != GPU) continue;
-    const struct package *p = i == id ? (remove ? 0 : inbox) : procs[i].package;
-    if (!p || i == PACKAGES)
-      continue;
-    unsigned bytes = sizeof(*p) + p->size + SIGNATURE, aligned = (bytes + 3) & ~3u;
-    if (length + aligned + 16 > CATALOG_LIMIT)
-      return false;
-    memcpy(new_catalog->bytes + length, p, bytes);
-    memset(new_catalog->bytes + length + bytes, 0, aligned - bytes);
-    length += aligned;
-    count++;
-  }
-  // The floor record keeps the versions seen, including the one being
-  // removed or replaced here, in the catalog itself.
-  unsigned char floors[FLOOR_RECORD];
-  unsigned floor_bytes = package_floor_record(floors, sizeof(floors), id, remove ? 0 : package_version(inbox));
-  if (floor_bytes > sizeof(floors) || length + floor_bytes + 16 > CATALOG_LIMIT)
-    return false;
-  memcpy(new_catalog->bytes + length, floors, floor_bytes);
-  length += floor_bytes;
-  new_catalog->magic = 0x31544356;
-  new_catalog->size = length;
-  new_catalog->count = count;
-  new_catalog->crc = crc32(new_catalog->bytes, length);
-#ifdef VIOLET_MOTO
-  if (!procs[STORAGE].ep || (remove && id == STORAGE)) return false;
+  if (!procs[STORAGE].ep) return false;
   seL4_SetMR(0,0x56434d54);
   seL4_SetMR(1,0);
-  seL4_SetMR(2,length+16);
+  seL4_SetMR(2,bytes);
   seL4_SetMR(3,volume_bank);
   seL4_MessageInfo_t response=storage_call(14);
   if (seL4_MessageInfo_get_length(response)!=14 || seL4_GetMR(0)!=0) return false;
   volume_bank = seL4_GetMR(2);
-  if (volume_bank < 1 || volume_bank > 2) return false;
-  memcpy(local_catalog,new_catalog,length+16);
-  source = 3;
-  package_trial_installed();
-  return true;
+  return volume_bank == 1 || volume_bank == 2;
 #else
-  if (!volume_commit(new_catalog, length + 16, volume_bank))
-    return false;
-  package_trial_installed();
-  return true;
+  return volume_commit(catalog, bytes, volume_bank);
 #endif
+}
+static bool update_catalog(unsigned id, bool remove) {
+#ifdef VIOLET_MOTO
+  // USB Diagnostics is replaced by a trial over USB alone, and nothing else during one.
+  if (usb_trial_bytes ? id != USB_DIAG || usb_trial_generation != generation : id == USB_DIAG) return false;
+#endif
+  const struct package *running[TOTAL];
+  running_packages(running);
+  if (!catalog_update(running, id, remove ? 0 : inbox, inbox_bytes(), board_rules(), new_catalog, CATALOG_LIMIT, store_catalog))
+    return false;
+#ifdef VIOLET_MOTO
+  // The next generation starts from memory. Only now: `running` pointed into it.
+  memcpy(local_catalog,new_catalog,sizeof(*new_catalog)+new_catalog->size);
+  source = 3;
+#endif
+  return true;
 }
 static void map_shared(seL4_CPtr frame, struct task *t, unsigned va, seL4_CapRights_t rights) {
   unsigned copy = next_slot++;
@@ -2249,13 +2066,9 @@ static void wire(void) {
   // The install floors of the catalog that starts now: its packages and, for
   // an installed catalog, its floor record. They replace the last catalog's,
   // and become permanent (until power-off) once this one has run healthy.
-  package_floor_begin();
-  for (unsigned id = 1; id < TOTAL; id++)
-    if ((id < COUNT || id == USB_DIAG || id == AUDIO || id == OPEN_RT || id == CAMERA || id == SENTINEL || id == PROCMGR || id == NET || id == BT || id == FILES || id == GPU) &&
-        id != PACKAGES && procs[id].package)
-      package_floor_ran(id, package_version(procs[id].package));
-  if (source && catalog_floors)
-    package_floor_load(catalog_floors, catalog_floor_bytes);
+  const struct package *running[TOTAL];
+  running_packages(running);
+  catalog_begin(running, catalog_floors, source ? catalog_floor_bytes : 0);
   report[3] = source;
   __sync_synchronize();
   report[2] = ++generation;
@@ -3972,7 +3785,7 @@ void root_main(seL4_BootInfo *bi) {
         } else if (key == 0x68) {
           if (package_authorized) {
             package_authorized = false;
-            if (!package_floor_installs(inbox->id, package_version(inbox))) {
+            if (!catalog_installs(inbox)) {
               // Older than a version that has already run.
             } else if (inbox->id == USB_DIAG) {
               usb_trial_bytes = uploaded;
@@ -4030,7 +3843,7 @@ void root_main(seL4_BootInfo *bi) {
           for(unsigned i=0;i<10;i++) words[i]=seL4_GetMR(4+i);
           memcpy((unsigned char *)inbox+uploaded,words,n);
           uploaded+=n;ok=1;
-          if(uploaded==upload_size && (crc32((const unsigned char*)inbox,uploaded)!=upload_crc ||
+          if(uploaded==upload_size && (catalog_crc32(inbox,uploaded)!=upload_crc ||
               !valid_package(inbox,uploaded) || sizeof(*inbox)+inbox->size+SIGNATURE!=uploaded)) {
             upload_size=uploaded=0;ok=0;
           }

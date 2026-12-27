@@ -14,7 +14,7 @@ The third is what ties a model to the phone: code that starts to do something el
 |:--|:--|:--|
 | [Boot](Boot.tla) | Which system starts, whoever sends one and whenever the power goes? | [slotwrite.rs](../../services/storage/slotwrite.rs), [ota.rs](../../system/package-manager/ota.rs), both phones' slot records |
 | [Vault](Vault.tla) | Who gets the key of the data, and how often can somebody guess the passcode? | [crypt/keys.rs](../../services/storage/crypt/keys.rs) |
-| [Packages](Packages.tla) | Which services run after an install, a crash or a power cut? | [catalog_volume.rs](../../system/package-manager/catalog_volume.rs), [verify.rs](../../system/package-manager/verify.rs), the supervisor's `update_catalog` |
+| [Packages](Packages.tla) | Which services run after an install, a crash or a power cut? | [catalog_volume.rs](../../system/package-manager/catalog_volume.rs), [verify.rs](../../system/package-manager/verify.rs), [catalog.rs](../../system/package-manager/catalog.rs) |
 | [Consent](Consent.tla) | Does an app get the microphone only if the person said so? | [Display](../../system/compositor/server.rs), [sysui.rs](../../runtime/open/sysui.rs) |
 | [Memory](Memory.tla) | Can an app see another's memory, or what was there before it? | [the process manager](../../system/procmgr), [pool.rs](../../runtime/open/pool.rs) |
 | [Calls](Calls.tla) | Whose system call is it, and does each get its answer, also when the Open Runtime fails? | [mod.rs](../../runtime/open/mod.rs), [contain.rs](../../runtime/open/contain.rs), [the process manager](../../system/procmgr) |

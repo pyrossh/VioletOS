@@ -52,8 +52,9 @@ TRAILER = 80
 
 # Services whose stack is outside their image (supervisor.c own_stack) may
 # fill 0x80000 bytes, the Open Runtime (24) 0xC0000 (supervisor.c
-# OPEN_WINDOW); Runtime (3) 0x38000; the rest 0x3E000.
-# supervisor.c TOTAL - 1: the most records a catalog may hold (parse).
+# OPEN_WINDOW); Runtime (3) 0x38000; the rest 0x3E000. The supervisor's own
+# rule is catalog.rs `window`, which test_package_format.py compares.
+# catalog.rs TOTAL - 1: the most records a catalog may hold (parse).
 MAX_RECORDS = 31
 OWN_STACK = (4, 5, 6, 7, 8, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)
 
@@ -195,7 +196,7 @@ def pack(packages, floors=None, limit=LIMIT):
         if identity in records:
             raise ValueError("duplicate package identity")
         records[identity] = blob
-    # supervisor.c parse() takes at most TOTAL - 1 records (identities 1-31);
+    # catalog.rs parse() takes at most TOTAL - 1 records (identities 1-31);
     # the handset's catalog has 16, more than the 15 services.
     if len(records) > MAX_RECORDS:
         raise ValueError("more packages than the supervisor takes")

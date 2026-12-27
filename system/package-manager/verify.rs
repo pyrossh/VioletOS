@@ -1,7 +1,7 @@
 //! Publisher signatures and version floors for VPK2 packages.
 //!
-//! The root task links this as an object and calls it from `valid_package`
-//! (system/supervisor/supervisor.c), so the factory catalog, an installed
+//! The root task (system/supervisor/supervisor.c) links this as an object, and
+//! catalog.rs asks it about every package, so the factory catalog, an installed
 //! catalog bank and the install inbox all pass through it. A record is
 //!
 //!   header[24] | image[size] | "VSG1" | key_id | version | target | r[32] | s[32]
@@ -18,6 +18,10 @@ include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 /// Full-system update manifests, signed by the same keys (ota.rs).
 #[path = "ota.rs"]
 pub mod ota;
+
+/// The rules for packages and catalogs, which call `check` here.
+#[path = "catalog.rs"]
+pub mod catalog;
 
 /// Key ID 3 is a full-system update that carries its own key and needs the
 /// person's approval (ota.rs): it is never pinned and never signs a package.
@@ -353,63 +357,93 @@ mod root {
         core::slice::from_raw_parts(data, len as usize)
     }
 
-    /// The record's security version (never 0), or 0 when it must not run.
-    /// `limit` is how many bytes are readable at `package`.
-    #[no_mangle]
-    unsafe extern "C" fn package_verify(package: *const u8, limit: u32) -> u32 {
-        if package.is_null() || limit as usize > 1 << 20 {
-            return 0;
+    /// What differs from board to board (supervisor.c `board_rules`).
+    #[repr(C)]
+    struct Rules {
+        /// 1: the Moto G Pure; 2: a Radio with a WLAN loader; 4: Bluetooth.
+        kind: u32,
+        /// The touch firmware's SHA-256, or null.
+        touch_digest: *const [u8; 32],
+    }
+    unsafe fn board<'a>(rules: *const Rules) -> catalog::Board<'a> {
+        let rules = &*rules;
+        catalog::Board {
+            moto: rules.kind & 1 != 0,
+            wlan_loader: rules.kind & 2 != 0,
+            bluetooth: rules.kind & 4 != 0,
+            touch_assets: rules.touch_digest.as_ref(),
         }
-        check(bytes(package, limit), TARGET, KEYS, sha256, p256, &mut *core::ptr::addr_of_mut!(CACHE)).unwrap_or(0)
     }
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_factory(id: u32, version: u32) {
-        floors().factory(id, version)
+    fn signed(package: &[u8]) -> bool {
+        // SAFETY: the root task calls this from one thread, and the cache is used here only.
+        check(package, TARGET, KEYS, sha256, p256, unsafe { &mut *core::ptr::addr_of_mut!(CACHE) }).is_ok()
     }
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_begin() {
-        floors().begin()
-    }
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_ran(id: u32, version: u32) {
-        floors().ran(id, version)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_boots(id: u32, version: u32) -> bool {
-        floors().boots(id, version)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_installs(id: u32, version: u32) -> bool {
-        floors().installs(id, version)
-    }
-    /// The floor a catalog's record sets for `id`, or 0xffffffff (which no
-    /// package meets) unless the `len` bytes at `record` are one valid record.
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_record_floor(record: *const u8, len: u32, id: u32) -> u32 {
-        record_floor(bytes(record, len), id).unwrap_or(u32::MAX)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_load(record: *const u8, len: u32) {
-        floors().load(bytes(record, len))
-    }
-    /// Writes the floor record of a catalog in which `id` becomes `version`
-    /// (0: removed) into `room` bytes at `out`; returns its length.
-    #[no_mangle]
-    unsafe extern "C" fn package_floor_record(out: *mut u8, room: u32, id: u32, version: u32) -> u32 {
-        if out.is_null() || room as usize > 1 << 20 {
-            return 0;
+    type Records = [*const u8; catalog::TOTAL];
+    /// The packages of the running catalog, by component. All were checked by `catalog_parse`.
+    unsafe fn known<'a>(records: *const Records) -> [Option<catalog::Package<'a>>; catalog::TOTAL] {
+        let mut out = [None; catalog::TOTAL];
+        for (id, (out, &p)) in out.iter_mut().zip(&*records).enumerate() {
+            if !p.is_null() && id as u32 != catalog::id::PACKAGES {
+                *out = Some(catalog::Package::known(p));
+            }
         }
-        floors().record(core::slice::from_raw_parts_mut(out, room as usize), id, version) as u32
+        out
+    }
+
+    /// May this package run on this board? `limit` is how many bytes are readable at `p`.
+    #[no_mangle]
+    unsafe extern "C" fn catalog_package(p: *const u8, limit: u32, rules: *const Rules) -> bool {
+        catalog::check(core::slice::from_raw_parts(p, limit as usize), &board(rules), &mut signed).is_some()
+    }
+    /// Read a catalog of at most `limit` bytes: its packages, by component, and its floor record.
+    /// Nothing is written if the phone cannot start from it.
+    #[no_mangle]
+    unsafe extern "C" fn catalog_parse(
+        archive: *const u8, limit: u32, factory: bool, rules: *const Rules, packages: *mut Records, record: *mut *const u8, record_bytes: *mut u32,
+    ) -> bool {
+        let bytes = core::slice::from_raw_parts(archive, limit as usize);
+        let Some(c) = catalog::parse(bytes, factory, &board(rules), floors(), &mut signed) else { return false };
+        for (out, p) in (*packages).iter_mut().zip(c.packages) {
+            *out = p.map_or(core::ptr::null(), |p| p.bytes().as_ptr());
+        }
+        *record = c.floors.as_ptr();
+        *record_bytes = c.floors.len() as u32;
+        true
+    }
+    /// The catalog of these packages and this floor record starts now.
+    #[no_mangle]
+    unsafe extern "C" fn catalog_begin(packages: *const Records, record: *const u8, record_bytes: u32) {
+        let record = if record_bytes == 0 { &[] } else { core::slice::from_raw_parts(record, record_bytes as usize) };
+        catalog::Catalog { packages: known(packages), floors: record }.begin(floors())
+    }
+    /// Install the package at `new` (`limit` bytes are readable there) as component `id`, or
+    /// remove that component (null). The next catalog is made in `room` bytes at `out`, and
+    /// `commit` stores it.
+    #[no_mangle]
+    unsafe extern "C" fn catalog_update(
+        packages: *const Records, id: u32, new: *const u8, limit: u32, rules: *const Rules, out: *mut u8, room: u32,
+        commit: unsafe extern "C" fn(*const u8, u32) -> bool,
+    ) -> bool {
+        let new = (!new.is_null()).then(|| core::slice::from_raw_parts(new, limit as usize));
+        let out = core::slice::from_raw_parts_mut(out, room as usize);
+        let trial = &mut *core::ptr::addr_of_mut!(TRIAL);
+        catalog::update(&known(packages), id, new, &board(rules), floors(), trial, &mut signed, out, &mut |c| commit(c.as_ptr(), c.len() as u32))
+    }
+    /// The name of a package that `catalog_package` or `catalog_parse` accepted.
+    #[no_mangle]
+    unsafe extern "C" fn catalog_title(p: *const u8, out: *mut [u8; 16]) {
+        *out = catalog::Package::known(p).title();
     }
     #[no_mangle]
-    unsafe extern "C" fn package_trial_installed() {
-        (*core::ptr::addr_of_mut!(TRIAL)).installed()
+    unsafe extern "C" fn catalog_crc32(data: *const u8, len: u32) -> u32 {
+        catalog::crc32(core::slice::from_raw_parts(data, len as usize))
     }
+    /// May this package, which was accepted, replace what is installed?
     #[no_mangle]
-    unsafe extern "C" fn package_trial_on() -> bool {
-        (*core::ptr::addr_of!(TRIAL)).on()
+    unsafe extern "C" fn catalog_installs(p: *const u8) -> bool {
+        let p = catalog::Package::known(p);
+        floors().installs(p.id(), p.version())
     }
-    /// The running catalog stayed healthy: its trial ends and its floors stay.
     #[no_mangle]
     unsafe extern "C" fn package_trial_healthy() {
         (*core::ptr::addr_of_mut!(TRIAL)).healthy();

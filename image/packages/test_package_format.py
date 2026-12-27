@@ -70,6 +70,8 @@ def fixtures(directory):
     body = unsigned(7, size=12288)
     files = {
         "good.vpk": keys.dev.sign(body, 3),
+        # What the packager lets each component fill, for catalog.rs to compare with its own.
+        "windows.bin": struct.pack("<32I", *map(package_format.package_window, range(32))),
         "release.vpk": keys.root.sign(body, 7),
         "unsigned.vpk": body,
         "version0.vpk": raw_record(keys.dev, body, 2, 0, b"QEMU"),
@@ -244,10 +246,11 @@ class Format(unittest.TestCase):
             inspect(for_qemu[:-TRAILER] + for_handset[-TRAILER:-68] + b"QEMU" + for_handset[-64:], self.keys.points, "qemu")
 
     def test_only_64_bit_packages_are_taken(self):
-        # 0x64 in the ABI word's top byte, as supervisor.c ABI_ARCH.
+        # 0x64 in the ABI word's top byte, as supervisor.c ABI_ARCH and catalog.rs ARCH.
         self.assertEqual([package_format.package_abi(i) for i in (1, 3, 7)], [0x64000001, 0x64000002, 0x64000001])
         self.assertEqual([package_format.radio_abi(r) for r in (3, 4, 5)], [0x64000003, 0x64000004, 0x64000005])
         self.assertIn("#define ABI_ARCH 0x64000000u", (REPO / "system/supervisor/supervisor.c").read_text())
+        self.assertIn("const ARCH: u32 = 0x6400_0000;", (REPO / "system/package-manager/catalog.rs").read_text())
         with self.assertRaises(ValueError):
             package_format.radio_abi(6)
         # A package of the retired 32-bit system (nothing in that byte) is refused by

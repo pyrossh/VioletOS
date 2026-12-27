@@ -200,7 +200,7 @@ fn the_open_runtime_maps_no_socket_page() {
     let supervisor = include_str!("../../../system/supervisor/supervisor.c");
     assert!(supervisor.contains("map_shared(frame, net_task(t), 0x09400000 + off, seL4_AllRights);"));
     assert!(supervisor.contains("if (d.id == OPEN_RT && net_page(d.va)) t = net_task(t);"));
-    assert!(supervisor.contains("if (found[OPEN_RT] && !found[NET])"));
+    // No catalog has an Open Runtime without it: catalog.rs, a_catalog_has_every_component_that_others_need.
 }
 
 /// A number in C or Rust source: `NAME = 0x...` or `NAME: usize = 0x...`.

@@ -85,7 +85,7 @@ fn the_open_runtime_maps_no_hci_page_and_runs_no_host() {
     assert!(sup.contains("return procs[BT].task.pd ? &procs[BT].task : 0;"));
     assert!(sup.contains("if (i < 2 && hci) map_shared(frame, hci, BT_HCI + i * PAGE, seL4_AllRights);"));
     assert!(sup.contains("if (d.id == OPEN_RT && bt_page(d.va)) t = bt_task();"));
-    assert!(sup.contains("if (found[OPEN_RT] && !found[BT])"));
+    // No catalog has an Open Runtime without it: catalog.rs, a_catalog_has_every_component_that_others_need.
     // The service's Display capability is its own badge's.
     assert!(sup.contains("grant(&procs[BT].task, BT_SLOT_DISPLAY, procs[DISPLAY].ep, BT, false);"));
     assert_eq!(proto::CAP_PAIR, CAP_PAIR, "proto.rs names Display's pairing prompt");
