@@ -63,7 +63,7 @@ def raw_signature(pem, message):
 
 
 def crypto():
-    """BearSSL and verify_crypto.c for this Mac, as system/package-manager/test_verify.sh builds them."""
+    """What the verifier uses of BearSSL, for this Mac, as system/package-manager/test_verify.sh builds them."""
     out = ROOT / "build/tests/signing"
     if not (out / "libpackagecrypto.a").is_file():
         subprocess.run(["bash", ROOT / "system/package-manager/test_verify.sh"], check=True, stdout=subprocess.DEVNULL)

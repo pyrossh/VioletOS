@@ -31,16 +31,9 @@ use super::policy::AppId;
 pub use super::shield::{record_line, AppInfo};
 use super::shield::{RuleMatcher, ShieldRule, ShieldVerdict, TelemetryEvent, FIRST_COMPANION_ID};
 
-extern "C" {
-    fn sentinel_sha256(data: *const u8, len: usize, out: *mut u8);
-    fn sentinel_p256_verify(key: *const u8, hash: *const u8, sig: *const u8, sig_len: usize) -> i32;
-}
-
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    unsafe { sentinel_sha256(data.as_ptr(), data.len(), out.as_mut_ptr()) };
-    out
-}
+#[path = "../radio/bearssl.rs"]
+pub mod bearssl;
+pub use bearssl::sha256;
 
 pub fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -270,8 +263,7 @@ impl Verifier {
         let signed_len = HEADER_LEN + h.payload_len as usize;
         let digest = sha256(&envelope[..signed_len]);
         let sig = &envelope[signed_len..];
-        let ok = unsafe { sentinel_p256_verify(self.companion_key.as_ptr(), digest.as_ptr(), sig.as_ptr(), sig.len()) };
-        if ok != 1 {
+        if !bearssl::p256_der(&self.companion_key, &digest, sig) {
             return Err(SentinelErr::BadSignature);
         }
         match h.tier {

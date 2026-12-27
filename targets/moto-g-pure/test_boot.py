@@ -95,7 +95,7 @@ def confirming_code(out):
         "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
         "-fno-pic", "-c", repo / "services/usb-diagnostics/tests/confirmation.c", "-o", "confirm.o", cwd=out)
     run(cc.with_name("ld.lld"), "--gc-sections", "-z", "max-page-size=4096", "-T", packages / "component.ld",
-        packages / "transport.o", "confirm.o", moto / "component-strings.c.o", "-o", "confirm.elf", cwd=out)
+        packages / "transport.o", "confirm.o", packages / "strings.o", "-o", "confirm.elf", cwd=out)
     run(cc.with_name("llvm-objcopy"), "-O", "binary", "-j", ".text", "confirm.elf", "confirm.bin", cwd=out)
     return (out / "confirm.bin").read_bytes()
 

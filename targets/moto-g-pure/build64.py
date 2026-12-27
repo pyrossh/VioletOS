@@ -164,12 +164,12 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
             headers += ["-isystem", musl_sys / "include"]
     objects = []
     for source in [REPO / "boot/loader/loader64.S", REPO / "boot/loader/loader.c",
-                   REPO / "platform/sel4/loader/strings.c", work / "payload.S"] + \
+                   work / "payload.S"] + \
             [fdt / (n + ".c") for n in ("fdt", "fdt_ro", "fdt_check", "fdt_addresses")]:
         obj = "loader-" + source.name + ".o"
         run(common + loader_defines + headers + ["-c", source, "-o", obj])
         objects.append(obj)
-    objects.append(out / "loader-history.a")
+    objects += [out / "loader-history.a", out / "packages/strings.o"]
     objects.extend(Path(o) for o in verified or [])
     run([ld, "--gc-sections", "-z", "max-page-size=4096", f"--defsym=ROOT_PA={ROOT_PA:#x}", "-T",
          REPO / "boot/loader/loader64.ld", *objects, "-o", "loader.elf"])
@@ -213,7 +213,6 @@ def build(out, stock_path, probe_stage=None):
     common = [cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding", "-fno-builtin",
               "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
               "-ffunction-sections", "-fdata-sections"]
-    platform_include = REPO / "platform/sel4/include"
     loader_dir = REPO / "platform/sel4/loader"
     # The cores the kernel is built for (kernel/sel4/aarch64 cores()): the loader starts every one.
     defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + kernel_build.cores("moto")]
@@ -256,14 +255,8 @@ def build(out, stock_path, probe_stage=None):
     prepare(out, "moto", Path(stock_path).parent)
     os.environ["VIOLET_FIRMWARE_RS"] = str(out / "firmware.rs")
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
-    board_spi = HERE / "spi_mmio.c"
-    shims = []
-    for source in [board_spi, loader_dir / "strings.c"]:
-        obj = out / ("component-" + source.name + ".o")
-        run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
-        shims.append(obj)
     only = os.environ.get("VIOLET_COMPONENT_ONLY")
-    packages.components(REPO, out, cc, common, incs, rustc, shims, only, selected, HERE / "emmc.rs", "moto")
+    packages.components(REPO, out, cc, common, incs, rustc, only, selected, HERE / "emmc.rs", "moto")
     if only:
         return out
 
@@ -277,9 +270,6 @@ def build(out, stock_path, probe_stage=None):
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
     sys.path.insert(0, str(REPO / "services/radio"))
     from build_tls import build as build_crypto
-    bearssl = REPO / "build/sel4/bearssl-0.6"
-    run(common + ["-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding", "-c",
-                  REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o"])
     rust = stack.rust_flags(rustc, boards.load("xt2163dl"))
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     # The display engine's IOMMU table (engine.rs).
@@ -294,15 +284,13 @@ def build(out, stock_path, probe_stage=None):
                         ("root-history.a", ["--cfg", "package_catalog"])]:
         run(rust + ["--crate-type=staticlib", "--cfg", "boot_trace", *flags, HERE / "boot_trace.rs", "-o", name])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
-    run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", loader_dir / "strings.c", "-o", "strings.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(
         run, rust, cc, incs, out, "xt2163dl", options, {"VIOLET_DEVELOPER_KEY_RS": str(out / "developer_key.rs")})
-    run(common + incs + defines + ["-I", platform_include, "-c", board_spi, "-o", "board-map.o"])
     (out / "root.ld").write_text("ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
                                  ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
                                  "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
-    run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "strings.o",
-         "board-map.o", "catalog.o", "root-history.a", "package-verify.o", "m4u.o", "verify-crypto.o", build_crypto(REPO, out, common)[1],
+    run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
+         "catalog.o", "root-history.a", "package-verify.o", "m4u.o", build_crypto(REPO, out, common)[1],
          "-o", "root.elf"])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])
     root = (out / "root.bin").read_bytes()
@@ -312,7 +300,7 @@ def build(out, stock_path, probe_stage=None):
     print(sign_summary(signer))
     # The loader's verified-boot check (link_loader): verified_entry.rs, in
     # loader-history.a, over the same BearSSL objects as the supervisor's.
-    verified = [str(out / "verify-crypto.o"), str(build_crypto(REPO, out, common)[1])]
+    verified = [str(build_crypto(REPO, out, common)[1])]
     (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc), "verified": verified}) + "\n")
 
     # The open apps (the handset's set), gzip in the ramdisk.

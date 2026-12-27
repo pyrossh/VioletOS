@@ -172,7 +172,7 @@ Code that differs between QEMU and the handset lives under `targets/` behind a c
 | What goes into `/apps` | [build_initfs.py](tools/build_initfs.py) | Build host |
 | A process's calls to the kernel | [sel4.rs](platform/sel4/sel4.rs), under [transport.rs](runtime/transport.rs) (every process), [runtime/open/sel4.rs](runtime/open/sel4.rs) and [system/procmgr/sel4.rs](system/procmgr/sel4.rs); compared with libsel4's by [test_sel4.py](platform/sel4/tests/test_sel4.py) | All |
 | Which process gets which device, memory or endpoint | [system/supervisor](system/supervisor/README.md): [wiring.rs](system/supervisor/wiring.rs) and [layout.rs](system/supervisor/layout.rs) for every board, and each board's own `supervisor.rs` in [targets](targets). | Moto and QEMU |
-| How a touch becomes a tap | [touch.rs](services/touch/touch.rs) and [spi.rs](services/touch/spi.rs); [spi_mmio.c](targets/moto-g-pure/spi_mmio.c) accesses real registers, [fixture.c](targets/qemu/fixture.c) models them, and [events.rs](services/touch/events.rs) carries events to Runtime. | Shared driver, one backend per target |
+| How a touch becomes a tap | [touch.rs](services/touch/touch.rs) and [spi.rs](services/touch/spi.rs); [spi_mmio.rs](targets/moto-g-pure/spi_mmio.rs) accesses real registers, [fixture.rs](targets/qemu/fixture.rs) models them, and [events.rs](services/touch/events.rs) carries events to Runtime. | Shared driver, one backend per target |
 | Durable app data | [storage.rs](services/storage/storage.rs), [files.rs](services/storage/files.rs), [journal.rs](services/storage/journal.rs); [block.rs](services/storage/block.rs) (virtio) or [emmc.rs](targets/moto-g-pure/emmc.rs). | Moto and QEMU |
 | Wi-Fi, TCP and TLS on the handset | [radio.rs](targets/moto-g-pure/radio.rs) (Radio's event loop), [wlan_axi.rs](targets/moto-g-pure/wlan_axi.rs) (the chip), [wpa.rs](targets/moto-g-pure/wpa.rs), [join.rs](targets/moto-g-pure/join.rs) (WPA3 and 802.1X), and lwIP glue in [ip/](targets/moto-g-pure/ip/) ([sockets.c](targets/moto-g-pure/ip/sockets.c) serves open apps). | Moto |
 | Bluetooth on the handset | [bt.rs](targets/moto-g-pure/bt.rs) (the controller and the HCI pages) and [wmt.rs](targets/moto-g-pure/wmt.rs) (STP and WMT); [hci.rs](runtime/open/hci.rs) is `/dev/violet/hci`, run by the Bluetooth service. | Moto |
@@ -187,7 +187,7 @@ Code that differs between QEMU and the handset lives under `targets/` behind a c
 | How the Mac window talks to the guest | [run.py](tools/run.py) starts QEMU and the Mac-side helpers; [viewer.c](tools/emulator/viewer.c) shows the 720 × 1600 framebuffer, plays and records sound, and turns mouse events into touch reports. | Mac |
 | The native simulator | [screen.c](src/screen.c) and [simulator.c](targets/mac-simulator/simulator.c). | Native host process |
 
-For example, change a label in `apps/open/settings/src/pages.rs` to update both seL4 targets. Change `spi_mmio.c` and only the handset build changes.
+For example, change a label in `apps/open/settings/src/pages.rs` to update both seL4 targets. Change `spi_mmio.rs` and only the handset build changes.
 
 ## Try it in QEMU
 

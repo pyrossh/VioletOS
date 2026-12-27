@@ -11,14 +11,14 @@ out=build/tests/frontier/pairing
 [[ -d "$src/src" ]] || { echo "BearSSL sources are missing: run make qemu-image (or make setup) first" >&2; exit 1; }
 python3 tools/shield-trainer/pairing.py selftest
 mkdir -p "$out/obj"
-if [[ ! -f "$out/libpairingcrypto.a" || services/sentinel/crypto.c -nt "$out/libpairingcrypto.a" ]]; then
+if [[ ! -f "$out/libpairingcrypto.a" ]]; then
   root=$PWD
-  # SHA-256, P-256 and the ASN.1 ECDSA verifier: what services/sentinel/crypto.c pulls in.
+  # SHA-256, P-256 and the ASN.1 ECDSA verifier: what bearssl.rs calls for them.
   (cd "$out/obj" && cc -O2 -I "$root/$src/inc" -I "$root/$src/src" -c \
     "$root/$src"/src/int/i31_*.c "$root/$src"/src/int/i32_div32.c "$root/$src"/src/codec/*.c \
     "$root/$src"/src/hash/sha2small.c "$root/$src"/src/ec/ecdsa_i31_vrfy_asn1.c "$root/$src"/src/ec/ecdsa_i31_vrfy_raw.c \
     "$root/$src"/src/ec/ecdsa_i31_bits.c "$root/$src"/src/ec/ecdsa_atr.c "$root/$src"/src/ec/ec_prime_i31.c \
-    "$root/$src"/src/ec/ec_secp*.c "$root/services/sentinel/crypto.c")
+    "$root/$src"/src/ec/ec_secp*.c)
   rm -f "$out/libpairingcrypto.a"
   ar rcs "$out/libpairingcrypto.a" "$out"/obj/*.o
 fi

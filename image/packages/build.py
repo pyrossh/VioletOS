@@ -276,7 +276,7 @@ def package_image(data, skip_bss_at=None):
     return code[5], image
 
 
-def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, radio_objects=(), audio_backend=None, camera_backend=None, fingerprint_backend=None, fingerprint_objects=(), gpu_backend=None):
+def components(repo, out, cc, common, incs, rustc, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, radio_objects=(), audio_backend=None, camera_backend=None, fingerprint_backend=None, gpu_backend=None):
     coherent_shot = os.environ.get("VIOLET_USB_COHERENT_SHOT") == "1"
     if coherent_shot and (os.environ.get("VIOLET_RELEASE") != "0" or target != "fogona"):
         raise SystemExit("Coherent USB screenshots require a private Fogona development image")
@@ -286,7 +286,6 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     import violet_arch
     violet_arch.check()
 
-    platform_include = repo / "platform/sel4/include"
     dest = out / "packages"
     dest.mkdir(exist_ok=True)
 
@@ -397,6 +396,9 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             if closure is not None:
                 cas.apfs_clone_file(transport, t_obj_cas)
                 t_meta_p.write_text(json.dumps({"sha256": cas.sha256_file(t_obj_cas), "deps": closure}))
+    # The C library's functions; the image's root task and loader link the same object.
+    strings = dest / "strings.o"
+    run(glue(repo / "platform/sel4/loader/strings.rs", strings, dest / "strings.d"), env={**os.environ, **glue_env})
     manifest = json.loads((repo / "image/catalog/components.json").read_text())
     from sign import config as signing_config, _private_scalar, _pem_sha
 
@@ -495,7 +497,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     for env_file_var in ("VIOLET_GLYPHS_RS", "VIOLET_FIRMWARE_RS", "VIOLET_CATALOG_VOLUME_RS"):
         p = env_snapshot.get(env_file_var)
         env_kv[env_file_var + ":sha"] = cas.sha256_file(p) if p and Path(p).is_file() else ""
-    obj_hashes = [cas.sha256_file(o) for o in objects]
+    obj_hashes = [cas.sha256_file(strings)]
     transport_hash = cas.sha256_file(transport)
     from package_format import package_abi, package_window, radio_abi, TOUCH_ASSETS_ABI, code_word, trim_zeros
 
@@ -542,6 +544,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                 modules.update(
                     touch=repo / "services/touch/touch.rs",
                     spi=repo / "services/touch/spi.rs",
+                    controller=board / ("spi_mmio.rs" if target == "moto" else "fixture.rs"),
                 )
             modules.update(events=repo / "services/touch/events.rs", watchdog=repo / "services/touch/watchdog.rs")
             body = "events::touch_task()"
@@ -668,7 +671,6 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
         if target == "moto" and name == "touch":
             extra_hashes.append(cas.sha256_file(out / "touch-assets.bin"))
         extra_hashes.extend(cas.sha256_file(o) for o in (radio_objects if name == "radio" else ()) )
-        extra_hashes.extend(cas.sha256_file(o) for o in (fingerprint_objects if name == "fingerprint" else ()))
         extra_hashes.extend(cas.sha256_file(v) for v in modules.values())
         if name == "open" or (play and name == "gpu"):
             bear_tar = repo / "build/sel4/downloads/bearssl-0.6.tar.gz"
@@ -679,11 +681,9 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             if bear_tar.is_file():
                 extra_hashes.append(cas.sha256_file(bear_tar))
         if play and name == "gpu":
-            # These linked inputs are not Rust module dependencies. Pin them
-            # before a component CAS hit, alongside the generated public key.
-            extra_hashes.extend(cas.sha256_file(repo / p) for p in (
-                "system/package-manager/verify_crypto.c", "services/radio/build_tls.py",
-            ))
+            # A linked input that is no Rust module: pinned before a component CAS hit,
+            # alongside the generated public key.
+            extra_hashes.append(cas.sha256_file(repo / "services/radio/build_tls.py"))
         link_script_text = (
             COMPONENT_SCRIPT.replace(".bss (NOLOAD)", ". = 0x02800000; .bss (NOLOAD)")
             + f'\nASSERT(SIZEOF(.bss) <= {(0x100000 if fogona_radio else 0x30000):#x}, "Radio private RAM exceeded")\n'
@@ -747,40 +747,10 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                 run(glue(repo / "runtime/open/sel4.rs", shim, shim_d), env={**env_snapshot, **glue_env})
                 dep_paths.extend(cas.parse_dep_info(shim_d))
                 tls_objects.append(shim)
+            if name in ("open", "bluetooth") or (play and name == "gpu"):  # services/radio/bearssl.rs
                 sys.path.insert(0, str(repo / "services/radio"))
                 from build_tls import build as build_crypto
-                bearssl = build_crypto(repo, out, common_mapped)[1]
-                crypto = dest / "sentinel-crypto.o"
-                crypto_d = dest / "sentinel-crypto.d"
-                run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",
-                     "-MMD", "-MF", crypto_d, "-c", repo / "services/sentinel/crypto.c", "-o", crypto], env=env_snapshot)
-                dep_paths.extend(cas.parse_dep_info(crypto_d))
-                bt_crypto = dest / "bluetooth-crypto.o"
-                bt_d = dest / "bluetooth-crypto.d"
-                run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",
-                     "-MMD", "-MF", bt_d, "-c", repo / "services/bluetooth/crypto.c", "-o", bt_crypto], env=env_snapshot)
-                dep_paths.extend(cas.parse_dep_info(bt_d))
-                tls_objects += [crypto, bt_crypto, bearssl]
-            if play and name == "gpu":
-                sys.path.insert(0, str(repo / "services/radio"))
-                from build_tls import build as build_crypto
-                bearssl = build_crypto(repo, out, common_mapped)[1]
-                crypto = dest / "shader-verify-crypto.o"
-                crypto_d = dest / "shader-verify-crypto.d"
-                run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",
-                     "-MMD", "-MF", crypto_d, "-c", repo / "system/package-manager/verify_crypto.c", "-o", crypto], env=env_snapshot)
-                dep_paths.extend(cas.parse_dep_info(crypto_d))
-                tls_objects += [crypto, bearssl]
-            if name == "bluetooth":
-                sys.path.insert(0, str(repo / "services/radio"))
-                from build_tls import build as build_crypto
-                bearssl = build_crypto(repo, out, common_mapped)[1]
-                bt_crypto = dest / "bluetooth-service-crypto.o"
-                bt_d = dest / "bluetooth-service-crypto.d"
-                run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",
-                     "-MMD", "-MF", bt_d, "-c", repo / "services/bluetooth/crypto.c", "-o", bt_crypto], env=env_snapshot)
-                dep_paths.extend(cas.parse_dep_info(bt_d))
-                tls_objects += [bt_crypto, bearssl]
+                tls_objects.append(build_crypto(repo, out, common_mapped)[1])
             if name == "procmgr":
                 shim = dest / "procmgr-sel4.o"
                 shim_d = dest / "procmgr-sel4.d"
@@ -791,12 +761,6 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                 sys.path.insert(0, str(repo / "services/radio"))
                 from build_tls import build
                 tls_objects = build(repo, out, common_mapped)
-                platform_tls = dest / "tls-platform.o"
-                pt_d = dest / "tls-platform.d"
-                run([*common_mapped, "-I", repo / "services/radio/freestanding", "-MMD", "-MF", pt_d, "-c",
-                     board / "tls_platform.c", "-o", platform_tls], env=env_snapshot)
-                dep_paths.extend(cas.parse_dep_info(pt_d))
-                tls_objects.append(platform_tls)
             if name == "radio" and target == "moto":
                 sys.path.insert(0, str(board))
                 from build_supplicant import objects as supplicant_objects
@@ -812,8 +776,6 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                 tls_objects.append(eap_tls)
             if name == "radio":
                 tls_objects.extend(radio_objects)
-            if name == "fingerprint":
-                tls_objects.extend(fingerprint_objects)
             link_script = script
             if moto_radio:
                 link_script = dest / "radio.ld"
@@ -827,7 +789,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                 link_script,
                 "--start-group",
                 transport,
-                *objects,
+                strings,
                 *tls_objects,
                 lib,
                 "--end-group",

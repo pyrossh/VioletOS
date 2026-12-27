@@ -1,20 +1,12 @@
-//! The target backend owns these mappings for the lifetime of the touch task.
-//! The QEMU backend implements the same register interface in a fixture.
+//! A transfer to the NT36525B, through MT6765's SPI registers: the handset's own
+//! (targets/moto-g-pure/spi_mmio.rs), or the ones QEMU's fixture plays (targets/qemu/fixture.rs).
+use crate::controller::{clock_start, read, write};
 extern "C" {
-    fn spi_read(offset: u32) -> u32;
-    fn spi_write(offset: u32, value: u32);
-    fn spi_clock_start() -> bool;
     fn ticks() -> u32;
     static ticks_per_ms: u32;
     fn delay_ms(ms: u32);
 }
 
-fn read(offset: u32) -> u32 {
-    unsafe { spi_read(offset) }
-}
-fn write(offset: u32, value: u32) {
-    unsafe { spi_write(offset, value) }
-}
 pub fn wait(ms: u32) {
     unsafe { delay_ms(ms) }
 }
@@ -37,7 +29,7 @@ pub struct Bus {
 }
 impl Bus {
     pub fn start(&self) -> bool {
-        if !unsafe { spi_clock_start() } {
+        if !clock_start() {
             return false;
         }
         configure();

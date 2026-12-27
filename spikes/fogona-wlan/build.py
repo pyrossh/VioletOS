@@ -21,7 +21,9 @@ def build(repo, firmware, out, station=False, wpa2=False):
     out.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(repo / "targets/moto-g-play-2024"))
     import modem_firmware
-    from build import pack_boot_v4
+    from build import find_rustc, pack_boot_v4
+    sys.path.insert(0, str(repo / "platform/sel4"))
+    import sel4_numbers
 
     ndk = Path(os.environ.get("ANDROID_NDK_HOME", Path.home() / "Library/Android/sdk/ndk/28.2.13676358"))
     cc = next(ndk.glob("toolchains/llvm/prebuilt/*/bin/clang"), None)
@@ -80,11 +82,11 @@ def build(repo, firmware, out, station=False, wpa2=False):
     flags.extend(["-I", wlan, "-I", HERE])
     sources = [HERE / "head.S", HERE / "probe_usb.c",
                *(wlan / name for name in ("modem_smem.c", "modem_boot.c", "firmware_services.c"))]
-    strings = repo / "platform/sel4/loader/strings.c"
-    for source in [*sources, strings, assembly]:
+    for source in [*sources, assembly]:
         obj = out / f"{source.stem}.o"
         subprocess.run([cc, *flags, "-Wall", "-Wextra", "-Werror", "-c", source, "-o", obj], check=True)
         objects.append(obj)
+    objects.append(sel4_numbers.strings(find_rustc("aarch64-unknown-none"), out / "strings.o"))
     elf, image = out / "probe.elf", out / "Image"
     script=HERE / "link.ld"
     if wpa2:

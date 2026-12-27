@@ -11,13 +11,12 @@ src=build/sel4/bearssl-0.6
 out=build/tests/bootchain
 [[ -d "$src/src" ]] || { echo "BearSSL sources are missing: run make qemu-image (or make setup) first" >&2; exit 1; }
 mkdir -p "$out/bearssl"
-if [[ ! -f "$out/libpackagecrypto.a" || system/package-manager/verify_crypto.c -nt "$out/libpackagecrypto.a" ]]; then
+if [[ ! -f "$out/libpackagecrypto.a" ]]; then
   root=$PWD
   (cd "$out/bearssl" && cc -O2 -I "$root/$src/inc" -I "$root/$src/src" -c \
     "$root/$src"/src/int/i31_*.c "$root/$src"/src/int/i32_div32.c "$root/$src"/src/codec/*.c \
     "$root/$src"/src/hash/sha2small.c "$root/$src"/src/ec/ecdsa_i31_vrfy_raw.c \
-    "$root/$src"/src/ec/ecdsa_i31_bits.c "$root/$src"/src/ec/ec_p256_m31.c "$root/$src"/src/ec/ec_secp*.c \
-    "$root/system/package-manager/verify_crypto.c")
+    "$root/$src"/src/ec/ecdsa_i31_bits.c "$root/$src"/src/ec/ec_p256_m31.c "$root/$src"/src/ec/ec_secp*.c)
   rm -f "$out/libpackagecrypto.a"
   ar rcs "$out/libpackagecrypto.a" "$out"/bearssl/*.o
 fi

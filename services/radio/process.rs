@@ -1,4 +1,6 @@
 use crate::protocol::*;
+#[path = "entropy.rs"]
+mod entropy;
 #[path = "gateway.rs"]
 mod gateway;
 /// A virtual network's WPA2 key: after the eight 20-byte records, eight

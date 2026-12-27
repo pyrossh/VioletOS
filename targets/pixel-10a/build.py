@@ -60,7 +60,6 @@ def build(out, skip_apps=False):
     import violet_arch
     violet_arch.check()
     from build_tls import build as build_crypto
-    from firmware import prepare
     from sign import config as signing_config, summary, write_keys
     parent = module("violet_kernel_build", REPO / "kernel/sel4/build.py")
     qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
@@ -81,24 +80,14 @@ def build(out, skip_apps=False):
         cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic", "-ffunction-sections", "-fdata-sections",
     ]
-    includes = ["-I", out, "-I", REPO / "platform/sel4/include", "-I", HERE, "-std=gnu11"]
-    defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", f"-DVIOLET_CORES={CORES}"]
-    strings = REPO / "platform/sel4/loader/strings.c"
-    bearssl = REPO / "build/sel4/bearssl-0.6/inc"
 
     def run(args, **kwargs):
         subprocess.run([str(a) for a in args], cwd=out, check=True, **kwargs)
 
     # The services, with this phone's drivers.
-    prepare(out, "qemu", None)  # what touch.c's fixture needs; this controller carries its own firmware
-    os.environ["VIOLET_FIRMWARE_RS"] = str(out / "firmware.rs")
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
-    shims = []
-    for source in (HERE / "poweroff.c", strings):
-        shims.append(out / f"component-{source.name}.o")
-        run([*common, *incs, *defines, *includes, "-c", source, "-o", shims[-1]])
     packages.components(
-        REPO, out, cc, common, incs, rustc, shims, target="pixel",
+        REPO, out, cc, common, incs, rustc, target="pixel",
         storage_backend=HERE / "ramdisk.rs", touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
         radio_backend=HERE / "radio.rs", audio_backend=HERE / "audio.rs",
     )
@@ -111,20 +100,17 @@ def build(out, skip_apps=False):
     run([*common, "-c", "catalog.S", "-o", "catalog.o"])
     signer = signing_config(REPO, "pixel")
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
-    run([*common, "-I", bearssl, "-I", REPO / "services/radio/freestanding",
-         "-c", REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o"])
     rust = stack.rust_flags(rustc, {"cpu": "cortex-a53"})
     run([*rust, "--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     run([*rust, "--crate-type=staticlib", HERE / "volume.rs", "-o", "volume.a"])
     run([*common, f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", REPO / "platform/sel4/loader/root64.S", "-o", "supervisor-entry.o"])
-    run([*common, *incs, *defines, *includes, "-c", strings, "-o", "strings.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(run, rust, cc, incs, out, "pixel")
     (out / "root.ld").write_text(
         "ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
         ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
         "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }\n")
-    run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "strings.o",
-         "catalog.o", "volume.a", "package-verify.o", "verify-crypto.o", build_crypto(REPO, out, common)[1], "-o", "root.elf"])
+    run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
+         "catalog.o", "volume.a", "package-verify.o", build_crypto(REPO, out, common)[1], "-o", "root.elf"])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])
     size = (out / "root.bin").stat().st_size
     if size > ROOT_BYTES - 8192:

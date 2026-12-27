@@ -22,7 +22,8 @@ const STORAGE_WIN: *mut u8 = 0x0931_0000 as *mut u8;
 const FP_RPMB_OP: u32 = 0x5250_4d42; // "RPMB" — Storage W-LUN 0xC4 courier (KEY_PROG blocked)
 
 extern "C" {
-    fn fogona_fp_smc(cap_slot: u32, regs: *mut u64) -> i32;
+    /// runtime/transport.rs, by the capabilities that `smc_cap_for` names.
+    fn firmware_call(capability: u32, registers: *mut [u64; 8]) -> i32;
 }
 
 // Virtual addresses mapped by devices.rs into FINGERPRINT.
@@ -279,7 +280,7 @@ fn qsee_smc_raw(x0: u64, x1: u64, x2: u64, x3: u64, x4: u64, x5: u64) -> (i32, Q
                     return (-2, out);
                 };
                 r = [a0, cur[1], cur[2], cur[3], cur[4], cur[5], x6, 0];
-                let serr = unsafe { fogona_fp_smc(cap, r.as_mut_ptr()) };
+                let serr = unsafe { firmware_call(cap, &mut r) };
                 if serr != 0 {
                     out.smc_ret = serr as u64;
                     return (-3, out);

@@ -971,13 +971,7 @@ mod runtime_impl {
     use super::super::{sentinel, sys, trusted_ui, update, MAX_APPS};
     use crate::log;
 
-    extern "C" {
-        fn sentinel_p256_verify(key: *const u8, hash: *const u8, sig: *const u8, sig_len: usize) -> i32;
-    }
-
-    fn verify_p256(key: &[u8; 65], hash: &[u8; 32], der_sig: &[u8]) -> bool {
-        unsafe { sentinel_p256_verify(key.as_ptr(), hash.as_ptr(), der_sig.as_ptr(), der_sig.len()) == 1 }
-    }
+    use sentinel::bearssl::p256_der as verify_p256;
 
     impl super::super::Runtime {
         /// Persist `/data/.overlays/state` (creating `/data/.overlays` if needed).

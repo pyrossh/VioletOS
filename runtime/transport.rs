@@ -147,6 +147,18 @@ unsafe extern "C" fn clock_init() {
     ticks_per_ms = (sel4::counter_frequency() / 1000) as u32;
 }
 
+/// A call to the firmware (the secure monitor) with the eight registers, and its answer in them.
+/// The supervisor gives a capability for each function a process may call, and the kernel refuses
+/// any other. 0, or the kernel's error.
+#[no_mangle]
+unsafe extern "C" fn firmware_call(capability: u32, registers: *mut [u64; 8]) -> i32 {
+    core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    let (error, answer) = sel4::smc(capability as Cap, *registers);
+    core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+    *registers = answer;
+    error as i32
+}
+
 // ---- The timekeeper, for this process (system/supervisor/deadlines.rs) ----
 
 /// The page it shares with the timekeeper (`struct tk_page`).

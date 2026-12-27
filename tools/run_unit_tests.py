@@ -845,7 +845,7 @@ def ensure_bearssl() -> Path:
 
 
 def bearssl_pkg_items(src: Path) -> list[tuple[Path, list[str]]]:
-    """Source/flag list matching system/package-manager/verify_crypto.c."""
+    """What services/radio/bearssl.rs calls for SHA-256 and `p256`: files and flags."""
     flags = ["-O2", "-I", str(src / "inc"), "-I", str(src / "src")]
     files: list[Path] = []
     files.extend(sorted((src / "src/int").glob("i31_*.c")))
@@ -858,12 +858,11 @@ def bearssl_pkg_items(src: Path) -> list[tuple[Path, list[str]]]:
         src / "src/ec/ec_p256_m31.c",
     ])
     files.extend(sorted((src / "src/ec").glob("ec_secp*.c")))
-    files.append(REPO / "system/package-manager/verify_crypto.c")
     return [(f, flags) for f in files]
 
 
 def bearssl_pairing_items(src: Path) -> list[tuple[Path, list[str]]]:
-    """Source/flag list matching tools/shield-trainer/test_pairing.sh."""
+    """What tools/shield-trainer/test_pairing.sh builds: SHA-256, `p256` and `p256_der`."""
     flags = ["-O2", "-I", str(src / "inc"), "-I", str(src / "src")]
     files: list[Path] = []
     files.extend(sorted((src / "src/int").glob("i31_*.c")))
@@ -878,7 +877,6 @@ def bearssl_pairing_items(src: Path) -> list[tuple[Path, list[str]]]:
         src / "src/ec/ec_prime_i31.c",
     ])
     files.extend(sorted((src / "src/ec").glob("ec_secp*.c")))
-    files.append(REPO / "services/sentinel/crypto.c")
     return [(f, flags) for f in files]
 
 
@@ -951,7 +949,6 @@ def integration_prep(out: Path, cas: CompileCAS, cc_bin: str, jobs: int) -> None
     tasks = {
         "libpackagecrypto.a": bearssl_pkg_items(src),
         "libwifitls.a": bearssl_wifitls_items(src),
-        "libbtcrypto.a": [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(src / "inc")])],
     }
 
     def run_archive(name: str, items: list[tuple[Path, list[str]]]) -> None:
@@ -1274,11 +1271,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         lambda: cas.archive_c(cc_bin, bearssl_wifitls_items(ensure_bearssl()), int_out / "libwifitls.a", max_workers=max(4, jobs // 2))[:2],
         deps=["prep:bearssl"], priority=1,
     )
-    dag.add(
-        "prep:libbtcrypto",
-        lambda: cas.archive_c(cc_bin, [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(ensure_bearssl() / "inc")])], int_out / "libbtcrypto.a")[:2],
-        deps=["prep:bearssl"], priority=3,
-    )
     def gen_wifi_pki(pki: Path) -> tuple[bool, str]:
         ensure_wifi_pki(pki)
         return True, ""
@@ -1326,7 +1318,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                     rustc_bin,
                     ["--edition=2021", "--test", "-O", *ep, "tests/integration/main.rs",
                      "-L", str(int_out),
-                     "-l", "static=packagecrypto", "-l", "static=btcrypto", "-l", "static=wifitls",
+                     "-l", "static=packagecrypto", "-l", "static=wifitls",
                      "--extern", f"violet_verify={int_out / 'libviolet_verify.rlib'}"],
                     outp, cwd=REPO, extra_env=env, cc_bin=cc_bin, mode=0o755,
                 )
@@ -1336,7 +1328,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         dag.add(
             cname,
             make_comp(extra, bin_path),
-            deps=["compile:libviolet_verify", "prep:libwifitls", "prep:libbtcrypto"],
+            deps=["compile:libviolet_verify", "prep:libwifitls"],
             priority=1,
         )
         dag.add(

@@ -7,18 +7,9 @@ include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 #[path = "verified.rs"]
 mod verified;
 
-extern "C" {
-    fn package_sha256(data: *const u8, len: usize, out: *mut u8);
-    fn package_p256_verify(key: *const u8, hash: *const u8, signature: *const u8) -> i32;
-}
-fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
-    unsafe { package_sha256(data.as_ptr(), data.len(), out.as_mut_ptr()) };
-    out
-}
-fn p256(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
-    unsafe { package_p256_verify(key.as_ptr(), hash.as_ptr(), signature.as_ptr()) == 1 }
-}
+#[path = "../../services/radio/bearssl.rs"]
+mod bearssl;
+use bearssl::{p256, sha256};
 
 /// What the loader passes: each image where it lies in memory.
 #[repr(C)]

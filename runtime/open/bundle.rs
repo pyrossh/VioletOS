@@ -706,34 +706,7 @@ pub fn encode_with(entrypoint: &str, manifest: &str, inputs: &[(&str, u32, &[u8]
 /// On target (`target_os = "none"`), delegates to BearSSL's `br_sha256_*`
 /// already linked into the Open Runtime; on host tests, uses pure Rust.
 #[cfg(target_os = "none")]
-#[derive(Clone)]
-pub struct Sha256 {
-    ctx: [u64; 16], // >= sizeof(br_sha256_context) (108 bytes on AArch64)
-}
-
-#[cfg(target_os = "none")]
-extern "C" {
-    fn sentinel_sha256_init(ctx: *mut u64);
-    fn sentinel_sha256_update(ctx: *mut u64, data: *const u8, len: usize);
-    fn sentinel_sha256_out(ctx: *const u64, out: *mut u8);
-}
-
-#[cfg(target_os = "none")]
-impl Sha256 {
-    pub fn new() -> Self {
-        let mut s = Self { ctx: [0; 16] };
-        unsafe { sentinel_sha256_init(s.ctx.as_mut_ptr()) };
-        s
-    }
-    pub fn update(&mut self, data: &[u8]) {
-        unsafe { sentinel_sha256_update(self.ctx.as_mut_ptr(), data.as_ptr(), data.len()) };
-    }
-    pub fn finish(self) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        unsafe { sentinel_sha256_out(self.ctx.as_ptr(), out.as_mut_ptr()) };
-        out
-    }
-}
+pub use super::sentinel::bearssl::Sha256;
 
 #[cfg(not(target_os = "none"))]
 #[derive(Clone)]

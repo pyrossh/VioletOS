@@ -20,8 +20,8 @@ fn firmware() -> (&'static [u8], &'static [Part]) {
 }
 
 #[cfg(not(moto_touch_assets))]
-fn firmware() -> (&'static [u8], &'static [Part]) {
-    (&touch_firmware, PARTS)
+pub fn firmware() -> (&'static [u8], &'static [Part]) {
+    (FIRMWARE, PARTS)
 }
 
 struct Status<'a> {

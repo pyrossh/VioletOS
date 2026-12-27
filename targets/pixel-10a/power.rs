@@ -30,9 +30,8 @@ const EVERY_US: u64 = 5_000_000;
 static PERCENT: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" {
-    // poweroff.c: the two firmware calls Power has.
-    fn pixel_off();
-    fn pixel_restart();
+    // runtime/transport.rs
+    fn firmware_call(capability: u32, registers: *mut [u64; 8]) -> i32;
 }
 
 pub fn read() -> Message {
@@ -49,13 +48,9 @@ pub fn command(value: u32) -> Message {
         // Asleep the screen is off and the processors wait; the Open Runtime does both.
         0 | 1 => Message::result(value),
         2 | 3 => {
-            unsafe {
-                if value == 2 {
-                    pixel_off()
-                } else {
-                    pixel_restart()
-                }
-            }
+            // PSCI's SYSTEM_OFF and SYSTEM_RESET, the two calls Power has (supervisor.rs).
+            let (capability, function) = if value == 2 { (14, 0x8400_0008) } else { (16, 0x8400_0009) };
+            unsafe { firmware_call(capability, &mut [function, 0, 0, 0, 0, 0, 0, 0]) };
             // Neither comes back, if it worked within a second.
             Mapped(&PAGES).us(1_000_000);
             Message::error(OFFLINE)

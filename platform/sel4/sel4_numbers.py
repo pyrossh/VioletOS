@@ -110,6 +110,13 @@ def glue(rustc, source, obj, dep, extra=()):
             "-Copt-level=z", "-Ccodegen-units=1", *map(str, extra), f"--emit=dep-info={dep},obj={obj}", str(source)]
 
 
+def strings(rustc, obj):
+    """Compile the C library's functions (loader/strings.rs) to `obj`."""
+    source = Path(__file__).resolve().parent / "loader/strings.rs"
+    subprocess.run(glue(rustc, source, obj, Path(obj).with_suffix(".d")), check=True)
+    return obj
+
+
 def write(cc, incs, path):
     """Write them to `path`, if they are not there already, and answer it."""
     path, text = Path(path), rust(cc, incs)

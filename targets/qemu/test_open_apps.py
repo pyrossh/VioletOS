@@ -25,7 +25,7 @@ SCRIPT = r'''#!/usr/bin/env python3
 import json, mmap, os, struct, sys, time
 ram = open(sys.argv[1], "r+b")
 log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
-# The touch fixture's and the watchdog's counters (targets/qemu/fixture.c).
+# The touch fixture's and the watchdog's counters (targets/qemu/fixture.rs).
 fixture = mmap.mmap(ram.fileno(), 0x1000, offset=0x49000000 - 0x40000000)
 STAGE = os.environ["OPEN_STAGE"]
 

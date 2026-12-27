@@ -177,18 +177,11 @@ fn update(run: &[u8], bank: u32, id: u32, new: Option<&[u8]>, d: &mut Decisions)
     // SAFETY: the catalog is `c`, whole.
     catalog::update(&now, id, new, &BOARD, &d.floors, &mut d.trial, &mut signed, &mut out, &mut |c| unsafe { volume_commit(c.as_ptr(), c.len() as u32, bank) })
 }
-/// verify.rs's own exports are not called, but they are linked.
-mod calls {
-    use super::*;
-    #[no_mangle]
-    unsafe extern "C" fn package_sha256(data: *const u8, len: usize, out: *mut u8) {
-        out.copy_from(sha(std::slice::from_raw_parts(data, len)).as_ptr(), 32)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn package_p256_verify(key: *const u8, hash: *const u8, signature: *const u8) -> i32 {
-        p256(&*key.cast(), &*hash.cast(), &*signature.cast()) as i32
-    }
+/// What verify.rs's own exports call of BearSSL: they are linked here, and never called.
+macro_rules! absent {
+    ($($name:ident)*) => { $(#[no_mangle] extern "C" fn $name() { unreachable!() })* };
 }
+absent! { br_sha256_init br_sha224_update br_sha256_out br_ecdsa_i31_vrfy_raw br_ec_p256_m31 }
 
 // ---- A phone ----
 

@@ -135,7 +135,7 @@ installs, and a disk that keeps what is on it.
 -const AUDIO_KEYS: u64 = 0x0900_1000;
  /// The start of each frame the panel takes (dpu.rs START_IRQ).
  const FRAME_IRQ: u32 = 275;
- /// Power's calls of the firmware (poweroff.c).
+ /// Power's calls of the firmware (power.rs).
 @@ -44,18 +43,25 @@
  
  /// The registers: each page with the one service that drives it. README.md says where the

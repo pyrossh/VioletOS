@@ -15,20 +15,11 @@ mod program;
 mod shader_key {
     include!(env!("SHADER_KEY_RS"));
 }
-extern "C" {
-    fn package_sha256(data: *const u8, len: usize, digest: *mut u8);
-    fn package_p256_verify(key: *const u8, digest: *const u8, signature: *const u8) -> i32;
-}
+#[path = "../../services/radio/bearssl.rs"]
+mod bearssl;
+use bearssl::{p256, sha256};
 fn dram_w32_raw(_: u32, _: u32) { unreachable!("nothing is installed here") }
 fn dsb_sy() {}
-fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0; 32];
-    unsafe { package_sha256(data.as_ptr(), data.len(), out.as_mut_ptr()) };
-    out
-}
-fn p256(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
-    unsafe { package_p256_verify(key.as_ptr(), hash.as_ptr(), signature.as_ptr()) == 1 }
-}
 const MESH: [&[u8]; 5] = [b"VKM2A610", b"VKM3A610", b"VKM4A610", b"VKM5A610", b"VKM6A610"];
 fn gpu(data: &[u8]) -> &'static str {
     let key = &shader_key::PUBLIC;

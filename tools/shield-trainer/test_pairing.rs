@@ -1,6 +1,5 @@
 //! Host tests for VSP1 companion pairing (services/sentinel/pairing.rs) with
-//! the Sentinel's real SHA-256 and P-256 verifier (services/sentinel/crypto.c
-//! on BearSSL) against messages made by the reference companion
+//! the Sentinel's real SHA-256 and P-256 verifier (services/radio/bearssl.rs) against messages made by the reference companion
 //! (tools/shield-trainer/pairing.py, its own ECDSA). Run by
 //! tools/shield-trainer/test_pairing.sh, part of `make test-unit`.
 #[path = "../../services/sentinel/pairing.rs"]
@@ -8,20 +7,16 @@ mod pairing;
 
 use pairing::{Crypto, Enrolled, Pairing, Refused};
 
-extern "C" {
-    fn sentinel_sha256(data: *const u8, len: usize, out: *mut u8);
-    fn sentinel_p256_verify(key: *const u8, hash: *const u8, sig: *const u8, sig_len: usize) -> i32;
-}
+#[path = "../../services/radio/bearssl.rs"]
+mod bearssl;
 
 struct Bear;
 impl Crypto for Bear {
     fn sha256(&self, data: &[u8]) -> [u8; 32] {
-        let mut out = [0u8; 32];
-        unsafe { sentinel_sha256(data.as_ptr(), data.len(), out.as_mut_ptr()) };
-        out
+        bearssl::sha256(data)
     }
     fn p256_verify(&self, key: &[u8; 65], digest: &[u8; 32], sig: &[u8]) -> bool {
-        unsafe { sentinel_p256_verify(key.as_ptr(), digest.as_ptr(), sig.as_ptr(), sig.len()) == 1 }
+        bearssl::p256_der(key, digest, sig)
     }
 }
 

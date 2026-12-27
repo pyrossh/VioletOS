@@ -516,13 +516,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
         "-fno-pic", "-ffunction-sections", "-fdata-sections",
     ]
-    platform_include = REPO / "platform/sel4/include"
     loader_dir = REPO / "platform/sel4/loader"
-    defines = [
-        "-DNDEBUG",
-        f"-DROOT_BYTES={ROOT_BYTES:#x}",
-        f"-DVIOLET_CORES={cores}",
-    ]
     # What the supervisor is built with, by the names its source has.
     daily_audio = wlan_firmware is not None
     supervisor_options = usb_test + [name for name, has in {
@@ -536,10 +530,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         subprocess.run([str(c) for c in cmd], cwd=out, check=True, **kwargs)
 
     # 1. Build all AArch64 VioletOS components (with Fogona's Rust Touch backend).
-    sys.path.insert(0, str(REPO / "services/touch"))
-    from firmware import prepare
-    prepare(out, "qemu", None)
-    os.environ["VIOLET_FIRMWARE_RS"] = str(out / "firmware.rs")
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
 
     wlan = HERE / "wlan"
@@ -550,14 +540,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     if audio_bench and not daily_audio:
         raise ValueError("--audio-bench requires the daily audio image")
     radio_objects = []
-    fp_objects = []
-    if fp_service:
-        fp_smc_obj = out / "component-fp_smc.c.o"
-        run(common + incs + defines + [
-            "-I", out, "-I", platform_include, "-I", HERE,
-            "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-c", HERE / "fp_smc.c", "-o", fp_smc_obj,
-        ])
-        fp_objects.append(fp_smc_obj)
     meter_enabled = bool(os.environ.get("VIOLET_METER_DIR"))
     if wlan_firmware is not None:
         sys.path.insert(0, str(REPO / "targets/moto-g-pure"))
@@ -578,27 +560,14 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         from build_tls import build as radio_tls
         radio_objects.extend(radio_tls(REPO, out, common))
 
-    shims = []
-    for source in [
-        HERE / "poweroff.c",
-        loader_dir / "strings.c",
-    ]:
-        obj = out / ("component-" + source.name + ".o")
-        run(common + incs + defines + [
-            "-I", out, "-I", platform_include, "-I", HERE,
-            "-std=gnu11", "-c", source, "-o", obj,
-        ])
-        shims.append(obj)
-
     packages.components(
-        REPO, out, cc, common, incs, rustc, shims,
+        REPO, out, cc, common, incs, rustc,
         storage_backend=HERE / "storage.rs", target="fogona",
         touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
         radio_backend=HERE / "radio.rs", radio_objects=radio_objects,
         audio_backend=HERE / "audio.rs" if daily_audio else None,
         camera_backend=HERE / "camera.rs",
         fingerprint_backend=HERE / "fingerprint.rs" if fp_service else None,
-        fingerprint_objects=fp_objects,
         gpu_backend=HERE / "gpu.rs" if gpu_firmware is not None else None,
     )
 
@@ -617,17 +586,12 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out, games))
     sys.path.insert(0, str(REPO / "services/radio"))
     from build_tls import build as build_crypto
-    run(common + [
-        "-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding",
-        "-c", REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o",
-    ])
     rust = stack.rust_flags(rustc, {"cpu": "cortex-a53"})
     if usb_host:
         run(rust + ["--crate-type=lib", "--emit=obj", HERE / "usb_host.rs", "-o", "usb_host.o"])
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     run(rust + ["--crate-type=staticlib", "--cfg", "package_volume", REPO / "system/package-manager/volume.rs", "-o", "volume.a"])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
-    run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", loader_dir / "strings.c", "-o", "strings.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(run, rust, cc, incs, out, "fogona", supervisor_options, supervisor_env)
     (out / "root.ld").write_text(
         "ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
@@ -638,8 +602,8 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld",
         # What the USB host's worker calls in the supervisor.
         *([f"-u{name}" for name in ("serial_ms", "serial_wait", "serial_permitted")] if usb_host else []),
-        "supervisor-entry.o", "supervisor.o", "strings.o", *(["usb_host.o"] if usb_host else []), "volume.a",
-        "catalog.o", "package-verify.o", "verify-crypto.o", build_crypto(REPO, out, common)[1],
+        "supervisor-entry.o", "supervisor.o", "packages/strings.o", *(["usb_host.o"] if usb_host else []), "volume.a",
+        "catalog.o", "package-verify.o", build_crypto(REPO, out, common)[1],
         "-o", "root.elf",
     ])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])
@@ -928,7 +892,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             raise ValueError("only the private diagnostic profile supports clock observation")
         loader_flags += ["-DFG_PRIVATE_CLOCK_OBSERVER"]
     run(loader_flags + ["-c", HERE / "loader/loader.c", "-o", "loader-main.o"])
-    run(loader_flags + ["-c", loader_dir / "strings.c", "-o", "loader-strings.o"])
     bearssl_flags = loader_flags + [
         "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", "-DBR_USE_GETENTROPY=0",
         "-I", bearssl / "src",
@@ -940,7 +903,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     ):
         run(bearssl_flags + ["-c", src, "-o", obj_name])
     loader_objects = [
-        "loader-strings.o", "loader-sha2small.o", "loader-dec32be.o", "loader-enc32be.o",
+        "packages/strings.o", "loader-sha2small.o", "loader-dec32be.o", "loader-enc32be.o",
     ]
     if use_ufs_fw:
         run(loader_flags + ["-Wall", "-Wextra", "-Werror", "-c", HERE / "loader/ufs_fw.c", "-o", "loader-ufs-fw.o"])

@@ -40,8 +40,6 @@ def prepare(out, variant, stock_dir):
             images.append(data)
         primary, alternate = images
         parts = partition(primary)
-    rows=',\n'.join('{'+','.join(map(hex,p))+'}' for p in parts)
-    (out/'firmware.h').write_text('static const struct { unsigned addr,offset,size,crc; } parts[]={\n'+rows+'\n};\n')
     import json
     table=lambda p: "&[" + ",".join(map(str,p)) + "]"
     if alt:
@@ -55,10 +53,8 @@ def prepare(out, variant, stock_dir):
             f"const PARTS: &[Part] = {table(parts)};\n"
             f"const ALT_PARTS: &[Part] = {table(partition(alternate))};\n")
     else:
-        # QEMU's SPI fixture also reads this exported symbol.
         (out / "firmware.rs").write_text(
-            f"#[no_mangle] static touch_firmware: [u8;{fw.stat().st_size}] = "
-            f"*include_bytes!({json.dumps(str(fw))});\n"
+            f"static FIRMWARE: &[u8] = include_bytes!({json.dumps(str(fw))});\n"
             f"const PARTS: &[Part] = {table(parts)};\n")
 
 

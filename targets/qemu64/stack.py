@@ -114,10 +114,7 @@ def build(out):
                   "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
                   "-ffunction-sections", "-fdata-sections", *c_remap]
         supervisor = module("violet_supervisor_build", REPO / "system/supervisor/build.py")
-        platform_include = REPO / "platform/sel4/include"
         loader = REPO / "platform/sel4/loader"
-        # Match kernel/sel4/aarch64/build.py `cores("qemu")` = board["cores"] (4) unless VIOLET_CORES overrides.
-        defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + str(image.cores(board))]
 
         def run(command, **kwargs):
             subprocess.run([str(c) for c in command], cwd=out, check=True, **kwargs)
@@ -129,15 +126,7 @@ def build(out):
         os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
 
         from concurrent.futures import ThreadPoolExecutor
-        shims = []
-        shim_sources = [REPO / "targets/qemu/fixture.c", loader / "strings.c"]
-        with ThreadPoolExecutor(len(shim_sources)) as pool:
-            def _compile_shim(source):
-                obj = out / ("component-" + source.name + ".o")
-                run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
-                return obj
-            shims = list(pool.map(_compile_shim, shim_sources))
-        packages.components(REPO, out, cc, common, incs, rustc, shims, only, None, None, "qemu")
+        packages.components(REPO, out, cc, common, incs, rustc, only, None, None, "qemu")
         if package_alone:
             return out
 
@@ -182,20 +171,17 @@ def build(out):
                     meta_p.write_text(json.dumps({"sha256": cas.sha256_file(cfile), "deps": closure}))
 
         with ThreadPoolExecutor(4) as pool:
-            f_verify_c = pool.submit(run, common + ["-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding", "-c",
-                                                   REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o"])
             f_pkg_v = pool.submit(_cas_rust_step, "pkg-verify", ["--crate-type=lib", "--emit=obj"],
                                   REPO / "system/package-manager/verify.rs", "package-verify.o",
                                   ("VIOLET_PACKAGE_KEYS_RS", "VIOLET_SYSTEM_VERSION"))
             f_vol = pool.submit(_cas_rust_step, "volume", ["--crate-type=staticlib", "--cfg", "package_volume", "--cfg", "large_catalog"],
                                 REPO / "system/package-manager/volume.rs", "volume.a", ("VIOLET_CATALOG_VOLUME_RS",))
             f_entry = pool.submit(run, common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader / "root64.S", "-o", "supervisor-entry.o"])
-            f_strings = pool.submit(run, common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", loader / "strings.c", "-o", "strings.o"])
             f_sup = pool.submit(_cas_rust_step, "supervisor", supervisor.command("qemu64", ["test_isolation"] if isolation else []),
                                 REPO / supervisor.SOURCE, "supervisor.o", ("VIOLET_SEL4_RS",))
             f_loader_v = pool.submit(_cas_rust_step, "loader-verified", ["--crate-type=staticlib"],
                                      REPO / "boot/loader/verified_lib.rs", "loader-verified.a")
-            for fut in (f_verify_c, f_pkg_v, f_vol, f_entry, f_strings, f_sup, f_loader_v):
+            for fut in (f_pkg_v, f_vol, f_entry, f_sup, f_loader_v):
                 fut.result()
 
         root_va = boards.number(board["memory"]["regions"]["root"]["va"], "root va")
@@ -204,8 +190,8 @@ def build(out):
         (out / "root.ld").write_text(f"ENTRY(_start)\nSECTIONS {{ . = {root_va:#x}; .image : {{ KEEP(*(.entry)) *(.text*) *(.rodata*) "
                                      ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
                                      "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
-        run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "strings.o",
-             "volume.a", "catalog.o", "package-verify.o", "verify-crypto.o", bearssl_objs[1], "-o", "root.elf"])
+        run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
+             "volume.a", "catalog.o", "package-verify.o", bearssl_objs[1], "-o", "root.elf"])
         run([objcopy, "-O", "binary", "root.elf", "root.bin"])
         root = (out / "root.bin").read_bytes()
         print(f"root.bin: {len(root)} bytes, {ROOT_BYTES - len(root)} left for the root stack (at least 8192 required)")
@@ -233,7 +219,7 @@ def build(out):
     def verify(kernel_image, root_window):
         signed = boot_manifest(signer, boot_version, kernel_image, root_window, apps)
         check_boot_manifest(signed, signer.keys, "qemu", kernel_image, root_window, apps, require_apps=signer.release)
-        return signed, ["loader-verified.a", "verify-crypto.o", bearssl_objs[1], "strings.o"]
+        return signed, ["loader-verified.a", bearssl_objs[1], "packages/strings.o"]
 
     entry = image.symbols(image._llvm_sibling(cc, "llvm-nm"), out / "root.elf")["_start"]
     kernel_bytes = image.boot_image(out, board, kernel, root.ljust(ROOT_BYTES, b"\0"), entry, image.c_flags(cc, board), run, verify)

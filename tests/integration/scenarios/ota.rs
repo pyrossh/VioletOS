@@ -16,12 +16,9 @@ use std::collections::BTreeMap;
 
 include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 
-extern "C" {
-    fn package_p256_verify(key: *const u8, hash: *const u8, signature: *const u8) -> i32;
-}
-pub fn p256(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
-    unsafe { package_p256_verify(key.as_ptr(), hash.as_ptr(), signature.as_ptr()) == 1 }
-}
+#[path = "../../../services/radio/bearssl.rs"]
+mod bearssl;
+pub use bearssl::p256;
 pub fn fixture(name: &str) -> Vec<u8> {
     let dir = std::env::var("OTA_FIXTURES").expect("OTA_FIXTURES: run through tests/integration/run.sh");
     std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|e| panic!("{dir}/{name}: {e}"))

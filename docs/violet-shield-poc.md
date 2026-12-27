@@ -193,7 +193,7 @@ Still not tested on hardware: the Secure Enclave signing key (the iPhone signs w
 | --- | --- |
 | [runtime/open/shield.rs](../runtime/open/shield.rs) | Rules (path prefix, also writes-only and other-apps-only; host suffix and port; W+X; binary hash), verdicts (log, deny, freeze, kill), TTL expiry, the telemetry ring with its noise filter |
 | [runtime/open/guard.rs](../runtime/open/guard.rs) | The choke point (`gate`), freeze and thaw, bytes-sent reporting, the Sentinel's 100 ms turn, applying verified commands |
-| [services/sentinel/mod.rs](../services/sentinel/mod.rs), [crypto.c](../services/sentinel/crypto.c) | `VSH1` parsing and verification, signing tiers, anti-replay, rule payloads, measurement chain, link framing, `violet-log-v1` records |
+| [services/sentinel/mod.rs](../services/sentinel/mod.rs), [bearssl.rs](../services/radio/bearssl.rs) | `VSH1` parsing and verification, signing tiers, anti-replay, rule payloads, measurement chain, link framing, `violet-log-v1` records |
 | [image/packages/build.py](../image/packages/build.py) | Pins the companion's public key into the image (`companion_key`), links BearSSL into the Open Runtime |
 | [tools/net_relay.py](../tools/net_relay.py) | Optional SOCKS5 upstream, the emulator's Phone Internet mode; `.violet` names never reach the Mac's resolver |
 | [Socks5Server.swift](../companion/ios/App/Socks5Server.swift) | The relay hooks of the companion side |

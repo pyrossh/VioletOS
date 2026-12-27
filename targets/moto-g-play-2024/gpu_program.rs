@@ -2,10 +2,8 @@
 //! specific replay layout, not an app identity. A valid program is portable
 //! between clients; the client slot always determines the physical addresses.
 use super::map;
-extern "C" {
-    fn package_sha256(data: *const u8, len: usize, digest: *mut u8);
-    fn package_p256_verify(key: *const u8, digest: *const u8, signature: *const u8) -> i32;
-}
+#[path = "../../services/radio/bearssl.rs"]
+mod bearssl;
 fn word(p: &[u8]) -> u32 {
     u32::from_le_bytes([p[0], p[1], p[2], p[3]])
 }
@@ -30,12 +28,8 @@ impl<'a> Program<'a> {
             return None;
         }
         let (payload, signature) = blob.split_at(blob.len() - 64);
-        let mut digest = [0u8; 32];
-        unsafe {
-            package_sha256(payload.as_ptr(), payload.len(), digest.as_mut_ptr());
-            if package_p256_verify(key.as_ptr(), digest.as_ptr(), signature.as_ptr()) != 1 {
-                return None;
-            }
+        if !bearssl::p256(key, &bearssl::sha256(payload), signature.try_into().ok()?) {
+            return None;
         }
         Self::layout(
             &payload[64..],

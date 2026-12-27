@@ -326,33 +326,42 @@ pub fn key() -> Message {
     }
 }
 
+/// Wait without giving up the processor, for a time as ticks of the clock's frequency.
+fn spin(ticks: impl Fn(u64) -> u64) {
+    let (frequency, start): (u64, u64);
+    unsafe {
+        core::arch::asm!("mrs {}, cntfrq_el0", "mrs {}, cntvct_el0", out(reg) frequency, out(reg) start);
+    }
+    loop {
+        let now: u64;
+        unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) now) };
+        if now.wrapping_sub(start) >= ticks(frequency) { break; }
+    }
+}
+/// One of the two firmware calls Power has a capability for (supervisor.rs).
+fn firmware(capability: u32, function: u64, argument: u64) {
+    extern "C" {
+        fn firmware_call(capability: u32, registers: *mut [u64; 8]) -> i32; // runtime/transport.rs
+    }
+    unsafe { firmware_call(capability, &mut [function, argument, 0, 0, 0, 0, 0, 0]) };
+}
+
 pub fn command(value: u32) -> Message {
     match value {
         0 | 1 => Message::result(value), // The Open Runtime handles scanout and the lock screen.
         2 => {
-            extern "C" {
-                fn fogona_power_off();
-            }
-            restart::shutdown(pon_read, pon_write, || {
-                let frequency: u64;
-                let start: u64;
-                unsafe {
-                    core::arch::asm!("mrs {}, cntfrq_el0", out(reg) frequency);
-                    core::arch::asm!("mrs {}, cntvct_el0", out(reg) start);
-                }
-                loop {
-                    let now: u64;
-                    unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) now) };
-                    if now.wrapping_sub(start) >= frequency.div_ceil(10_000) { break; }
-                }
-            }, || unsafe { fogona_power_off() });
+            restart::shutdown(pon_read, pon_write, || spin(|hz| hz.div_ceil(10_000)), || {
+                // Khaje do_msm_poweroff: SiP PWR/DEASSERT_PS_HOLD, then PS_HOLD's register.
+                firmware(14, 0xc200_0902, 1);
+                unsafe { (0x0901_6000 as *mut u32).write_volatile(0) };
+                unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+                spin(|hz| 10 * hz);
+            });
             Message::error(OFFLINE) // A successful power-off never returns.
         }
         3 => {
-            extern "C" {
-                fn fogona_reboot();
-            }
-            unsafe { fogona_reboot() };
+            firmware(16, 0x8400_0009, 0); // PSCI SYSTEM_RESET
+            spin(|hz| 10 * hz);
             Message::error(OFFLINE) // A successful warm reboot never returns.
         }
         _ => Message::error(INVALID),

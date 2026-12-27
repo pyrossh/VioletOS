@@ -423,7 +423,7 @@ impl Hooks for Board {
         unsafe { usb_device::usb() }.finger_commands = 0;
     }
     fn devices(s: &mut Supervisor) {
-        // Power's calls to the secure monitor: off (poweroff.c), and PSCI's SYSTEM_RESET to restart
+        // Power's calls to the secure monitor: off (power.rs), and PSCI's SYSTEM_RESET to restart
         // into another slot. The kernel compares the call's number with the badge.
         for (slot, call) in [(14, 0xc200_0902), (16, 0x8400_0009)] {
             s.processes[POWER].give_badged(slot, first::SMC, ALL_RIGHTS, call);

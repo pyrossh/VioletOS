@@ -8,13 +8,9 @@ What it proves, in seconds and without a kernel build or an emulator:
    handler build.py writes) compiles with one rustc for aarch64-unknown-none,
    with full code generation (staticlib), for both the QEMU and the handset
    component sets; and Touch with each other board's driver.
-2. C. Every C file linked into a package (the touch drivers, BearSSL and its glue, the Sentinel's and
-   the package verifier's crypto) compiles with clang for aarch64-none-elf
-   against the kernel's generated libsel4, with the warnings that mark
-   a word-size bug made errors: a 32-bit object handed to a seL4_Word pointer
-   (an 8-byte store into 4 bytes) and a 32-bit asm operand for a 64-bit
-   register. Skipped, with a note, when the kernel's build directory
-   (build/sel4/qemu64, made by `make kernel`) is absent.
+2. C. What is still C in QEMU's packages (BearSSL and Radio's TLS client) compiles
+   with clang for aarch64-none-elf. This and what follows are skipped, with a note,
+   when the kernel's build directory (build/sel4/qemu64, made by `make kernel`) is absent.
 3. Link. Each package (but the Moto's Radio, whose firmware tools are not here) links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
    the supervisor gives that identity (package_format.package_window).
 4. Supervisors. system/supervisor/supervisor.rs compiles for every board, with the
@@ -70,16 +66,15 @@ PLAY = ["fogona_wlan", "daily_audio", "fp_service", "fogona_gpu", "fogona_vulkan
 PLAY_TESTS = [*PLAY, "usb_test_prompts", "fogona_audio_bench", "fogona_gpu_rate_diag", "fogona_gpu_vote_release", "fogona_usb_host"]
 VOLUME = ("system/package-manager/volume.rs", "--cfg", "package_volume")
 # Each board's supervisor (its name in targets/board), the options its image build passes and the
-# other Rust and C in its root task, as targets/qemu64/stack.py, targets/moto-g-pure/build64.py
+# other Rust in its root task, as targets/qemu64/stack.py, targets/moto-g-pure/build64.py
 # and the others' build.py link it.
 SUPERVISORS = {
-    "qemu": ("qemu64", [], [(*VOLUME, "--cfg", "large_catalog")], []),
+    "qemu": ("qemu64", [], [(*VOLUME, "--cfg", "large_catalog")]),
     "moto-g-pure": ("xt2163dl", ["display_overlay", "developer_key"],
-                    [("targets/moto-g-pure/boot_trace.rs", "--cfg", "boot_trace", "--cfg", "package_catalog"), ("system/supervisor/m4u.rs",)],
-                    ["targets/moto-g-pure/spi_mmio.c"]),
-    "moto-g-play-2024": ("fogona", PLAY, [VOLUME], []),
-    "moto-g-play-2024 tests": ("fogona", PLAY_TESTS, [VOLUME, ("targets/moto-g-play-2024/usb_host.rs",)], []),
-    "pixel-10a": ("pixel", [], [("targets/pixel-10a/volume.rs",)], []),
+                    [("targets/moto-g-pure/boot_trace.rs", "--cfg", "boot_trace", "--cfg", "package_catalog"), ("system/supervisor/m4u.rs",)]),
+    "moto-g-play-2024": ("fogona", PLAY, [VOLUME]),
+    "moto-g-play-2024 tests": ("fogona", PLAY_TESTS, [VOLUME, ("targets/moto-g-play-2024/usb_host.rs",)]),
+    "pixel-10a": ("pixel", [], [("targets/pixel-10a/volume.rs",)]),
 }
 
 # Package identities (image/catalog/components.json, plus the two build.py adds).
@@ -212,7 +207,8 @@ def crates(target, out, with_open):
             modules["router"] = REPO / "runtime/router.rs"
             body = "if identity>=15 {lanes::work(identity-15+4)} else {process::run()}"
         if name == "touch":
-            modules.update(touch=REPO / "services/touch/touch.rs", spi=REPO / "services/touch/spi.rs")
+            modules.update(touch=REPO / "services/touch/touch.rs", spi=REPO / "services/touch/spi.rs",
+                           controller=board / ("spi_mmio.rs" if target == "moto" else "fixture.rs"))
             modules.update(events=REPO / "services/touch/events.rs", watchdog=REPO / "services/touch/watchdog.rs")
             body = "events::touch_task()"
         if name == "storage":
@@ -248,7 +244,7 @@ def crates(target, out, with_open):
         result.append((name, item["id"], text, flags))
         if name == "touch" and target == "qemu":
             # The boards whose images need files that are not here have drivers of their own.
-            del modules["spi"]
+            del modules["spi"], modules["controller"]
             for other, cfg in OTHER_TOUCH.items():
                 modules["touch"] = REPO / "targets" / other / "touch.rs"
                 result.append((f"touch-{other}", item["id"], crate(modules), [*flags, "--cfg", cfg]))
@@ -314,7 +310,7 @@ def compile_glue(tool, cc, incs, out, with_open):
     import sel4_numbers
     env = dict(os.environ, VIOLET_SEL4_RS=str(sel4_numbers.write(cc, incs, out / "sel4_numbers.rs")))
     sources = {"transport": ("runtime/transport.rs", []), "transport-watch": ("runtime/transport.rs", ["--cfg", "watch_words"]),
-               "procmgr": ("system/procmgr/sel4.rs", [])}
+               "procmgr": ("system/procmgr/sel4.rs", []), "strings": ("platform/sel4/loader/strings.rs", [])}
     if with_open:
         sources["open"] = ("runtime/open/sel4.rs", [])
 
@@ -331,54 +327,12 @@ def compile_glue(tool, cc, incs, out, with_open):
     return {name: obj for name, obj, _ in done}, [failure for _, _, failure in done if failure]
 
 
-def compile_c(cas, common, incs, out, glue, target):
-    """Compile every C file the packages link; return (component objects, per-package extras, failures)."""
-    include = REPO / "platform/sel4/include"
-    defines = ["-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=1"]
-    # What drives the board's touch controller (targets/qemu64/stack.py, targets/moto-g-pure/build64.py).
-    driver = REPO / ("targets/qemu/fixture.c" if target == "qemu" else "targets/moto-g-pure/spi_mmio.c")
-    sys.path.insert(0, str(REPO / "services/touch"))
-    from firmware import prepare
-    prepare(out, "qemu", None)  # firmware.h, for the fixture
-    c_flags_rest = [str(f) for f in common[1:]]
-    cc_bin = str(common[0])
-
-    def cc_job(spec):
-        source, extra, name = spec
-        obj = out / ((name or source.name) + ".o")
-        log = out / ((name or source.name) + ".log")
-        ok, err, _ = cas.compile_cc(cc_bin, [*c_flags_rest, *extra, "-c", str(source)], obj, cwd=REPO, mode=0o644, log_path=log)
-        if not ok:
-            first = err.strip().splitlines()[0] if err and err.strip() else "failed"
-            return obj, f"{source.relative_to(REPO)}: {first}"
-        return obj, None
-
-    base_specs = []
-    for s in (driver, REPO / "platform/sel4/loader/strings.c"):
-        base_specs.append((s, [*incs, *defines, "-I", out, "-I", include, "-std=gnu11"], "component-" + s.name))
-
-    bearssl = REPO / "build/sel4/bearssl-0.6"
-    free = ["-I", REPO / "services/radio/freestanding"]
-    has_bearssl = (bearssl / "src").exists()
-    if has_bearssl:
-        base_specs.extend([
-            (REPO / "targets/qemu/tls_platform.c", free, None),
-            (REPO / "services/sentinel/crypto.c", ["-I", bearssl / "inc", *free], None),
-            (REPO / "system/package-manager/verify_crypto.c", ["-I", bearssl / "inc", *free], None),
-            (REPO / "services/bluetooth/crypto.c", ["-I", bearssl / "inc", *free], "bluetooth-crypto.c"),
-        ])
-
-    failures = []
-    with ThreadPoolExecutor(min(len(base_specs), os.cpu_count() or 4)) as pool:
-        c_results = list(pool.map(cc_job, base_specs))
-    objs = []
-    for obj, fail in c_results:
-        objs.append(obj)
-        if fail:
-            failures.append(fail)
-
-    extras = {}
-    if has_bearssl:
+def link_with(common, glue, target):
+    """What each package is linked with (every one's objects, some packages' own), BearSSL's
+    library for the supervisor's verifier, and what failed."""
+    own = {"procmgr": [glue["procmgr"]]}
+    tls, failures = [], []
+    if (REPO / "build/sel4/bearssl-0.6/src").exists():
         sys.path.insert(0, str(REPO / "services/radio"))
         from build_tls import build as build_tls
         try:
@@ -388,23 +342,17 @@ def compile_c(cas, common, incs, out, glue, target):
                 tls = build_tls(REPO, OUT, list(common))
         except subprocess.CalledProcessError as error:
             failures.append(f"BearSSL / services/radio/tls.c: {error}")
-            tls = []
-        platform_obj, crypto_obj, _, bt_obj = objs[2:]
-        extras = {
-            "radio": [*tls, platform_obj],
-            "procmgr": [glue["procmgr"]],
-            "bluetooth": [bt_obj, *tls[1:]],
-        }
+        own.update(radio=tls, bluetooth=tls[1:])
         if "open" in glue:
-            extras["open"] = [glue["open"], crypto_obj, *tls[1:]]
+            own["open"] = [glue["open"], *tls[1:]]
     else:
-        print("C: BearSSL sources absent (build/sel4/bearssl-0.6): radio, the Sentinel's crypto and the verifier not compiled")
-    return [glue["transport" if target == "qemu" else "transport-watch"], *objs[:2]], extras, failures
+        print("C: BearSSL sources absent (build/sel4/bearssl-0.6): what signs, checks or encrypts is not linked")
+    return [glue["transport" if target == "qemu" else "transport-watch"], glue["strings"]], own, tls[1:], failures
 
 
-def compile_supervisors(cas, tool, common, incs, out, env, crypto):
-    """Compile the supervisor for every board and link its root task (without `crypto`, the
-    verifier's objects, only compile); return what failed."""
+def compile_supervisors(cas, tool, common, incs, out, env, strings, crypto):
+    """Compile the supervisor for every board and link its root task (without `crypto`, what the
+    verifier calls, only compile); return what failed."""
     sys.path.insert(0, str(REPO / "system/supervisor"))
     import build as supervisor
     key = out / "developer_key.rs"
@@ -412,14 +360,12 @@ def compile_supervisors(cas, tool, common, incs, out, env, crypto):
     env = {name: env[name] for name in ("VIOLET_CATALOG_VOLUME_RS", "VIOLET_PACKAGE_KEYS_RS")} | {
         "VIOLET_SEL4_RS": str(supervisor.sel4_numbers.write(common[0], incs, out / "sel4_numbers.rs")),
         "VIOLET_DEVELOPER_KEY_RS": str(key), "VIOLET_FOGONA_TIMEOUT_SEC": "0", "FOGONA_GPU_TRIP_REHEARSAL": "0"}
-    loader = REPO / "platform/sel4/loader"
-    c = [*common[1:], *incs, "-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=8",
-         "-I", REPO / "platform/sel4/include", "-I", out, "-std=gnu11"]
+    entry = REPO / "platform/sel4/loader/root64.S"
     script = out / "root.ld"
     write_if_changed(script, LINK_SCRIPT.replace("image_end", "writable_start = .; image_end", 1).encode())
 
     def job(item):
-        name, (board, options, rust, more_c) = item
+        name, (board, options, rust) = item
         folder = out / ("supervisor-" + name.replace(" ", "-"))
         folder.mkdir(exist_ok=True)
         objects = []
@@ -437,12 +383,11 @@ def compile_supervisors(cas, tool, common, incs, out, env, crypto):
                 objects[-1], cwd=REPO, extra_env=env, log_path=folder / (Path(source).stem + ".log"), mode=0o644)
             if not ok:
                 return failed(source, stderr)
-        for source in (loader / "root64.S", loader / "strings.c", *(REPO / s for s in more_c)):
-            objects.append(folder / (source.name + ".o"))
-            ok, stderr, _ = cas.compile_cc(str(common[0]), [*map(str, c), "-c", str(source)], objects[-1], cwd=REPO, mode=0o644,
-                                           log_path=folder / (source.name + ".log"))
-            if not ok:
-                return failed(source.name, stderr)
+        objects += [folder / "entry.o", strings]
+        ok, stderr, _ = cas.compile_cc(str(common[0]), [*map(str, common[1:]), "-DROOT_BYTES=0x300000", "-c", str(entry)], objects[-2],
+                                       cwd=REPO, mode=0o644, log_path=folder / "entry.log")
+        if not ok:
+            return failed(entry.name, stderr)
         if not crypto:
             return None
         # The catalog and the touch controller's firmware are the image's.
@@ -457,8 +402,6 @@ def compile_supervisors(cas, tool, common, incs, out, env, crypto):
 
 
 def link(cc, out, name, identity, objects, extras):
-    if name.removeprefix("touch-") in OTHER_TOUCH:
-        objects = [o for o in objects if o.name != "component-fixture.c.o"]  # the emulator's touch controller
     lib = out / (name + ".a")
     elf = out / (name + ".elf")
     run = subprocess.run([cc.with_name("ld.lld"), "--gc-sections", "-z", "max-page-size=4096", "-T", out / "component.ld",
@@ -540,19 +483,16 @@ def main():
             failed += glue_failures
             sets, failures = {}, []
             for target in target_data:
-                objects, extras, wrong = compile_c(cas, c_flags(cc), incs, target_data[target][0], glue, target)
-                sets[target] = (objects, extras)
-                if target == "qemu":
-                    verifier = [target_data[target][0] / "verify_crypto.c.o", *extras["bluetooth"][1:]] if "bluetooth" in extras else []
+                *sets[target], crypto, wrong = link_with(c_flags(cc), glue, target)
                 failures += [f"{target} {failure}" for failure in wrong]
-            supervisors = compile_supervisors(cas, tool, c_flags(cc), incs, out, generated(out), verifier)
+            supervisors = compile_supervisors(cas, tool, c_flags(cc), incs, out, generated(out), glue["strings"], crypto)
             for failure in failures:
                 print("C FAILED:", failure)
             for failure in supervisors:
                 print("SUPERVISOR FAILED:", failure)
             failed += failures + supervisors
             print(f"supervisor: {f'{len(supervisors)} failed' if supervisors else 'ok'} ({', '.join(SUPERVISORS)})")
-            print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (touch drivers, BearSSL and its glue, Sentinel and verifier crypto)")
+            print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (BearSSL and Radio's TLS client)")
             if not options.no_link and not failures and not glue_failures:
                 link_items = []
                 for target, (folder, crate_table) in target_data.items():

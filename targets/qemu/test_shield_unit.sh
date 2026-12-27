@@ -16,8 +16,6 @@ if [[ ! -f "$out/libbearssl.a" ]]; then
   done; wait
   ar rcs "$out/libbearssl.a" "$out"/bearssl/*.o
 fi
-cc -O2 -I "$src/inc" -c services/sentinel/crypto.c -o "$out/crypto.o"
-ar rcs "$out/libsentinelcrypto.a" "$out/crypto.o"
 key="$out/test-key.pem"
 [[ -f "$key" ]] || openssl ecparam -name prime256v1 -genkey -noout -out "$key"
 "$PY" tools/shield-trainer/vsh1.py fixtures "$key" "$out/fixtures.txt"
@@ -33,5 +31,5 @@ extern crate std;
 #[path = "../../../services/sentinel/mod.rs"] mod sentinel;
 RS
 "$RUSTC" --edition=2021 --test -O -A dead_code "$out/shield_test.rs" -o "$out/shield_test" \
-  -L "$out" -l static=sentinelcrypto -l static=bearssl
+  -L "$out" -l static=bearssl
 VSH1_FIXTURES="$out/fixtures.txt" "$out/shield_test"

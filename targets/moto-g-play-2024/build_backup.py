@@ -5,7 +5,10 @@ import os
 import subprocess
 import re
 import shlex
+import sys
 from build import REPO, find_rustc, pack_boot_v4
+sys.path.insert(0, str(REPO / "platform/sel4"))
+import sel4_numbers
 
 def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage=False, diagnose_id=None):
     if diagnose_id is not None and (not re.fullmatch(r"[a-f0-9]{16}", diagnose_id)
@@ -49,8 +52,8 @@ def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage
                     "-C", "relocation-model=pic", "-C", "panic=abort", "--crate-type=staticlib",
                     *rustflags, source, "-o", archive], check=True,
                     env=dict(os.environ, VIOLET_RESET_SIZE=str((out / "size.rs").resolve())))
-    objects = []
-    for src in [usb / "head.S", usb / "probe_usb.c", REPO / "platform/sel4/loader/strings.c"]:
+    objects = [sel4_numbers.strings(find_rustc(arch), out / "strings.o")]
+    for src in [usb / "head.S", usb / "probe_usb.c"]:
         obj = out / (src.stem + ".o")
         subprocess.run([cc, "--target=aarch64-none-elf", "-mcpu=cortex-a53", "-mgeneral-regs-only",
                         "-mstrict-align", "-ffunction-sections", "-fdata-sections", "-ffreestanding",

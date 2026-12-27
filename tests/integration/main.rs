@@ -10,6 +10,8 @@ extern crate alloc;
 mod usb_shot_frame;
 #[path = "../../runtime/open/launch_cover.rs"]
 mod launch_cover;
+#[path = "../../targets/qemu/touch_report.rs"]
+mod touch_report;
 
 /// The Open Runtime's `log!` (runtime/open/mod.rs writes its log page): the
 /// same lines, kept per machine for the tests to read.

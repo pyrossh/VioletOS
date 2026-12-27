@@ -329,23 +329,14 @@ pub fn der_signature(der: &[u8]) -> Option<[u8; 64]> {
     (at == der.len()).then_some(out)
 }
 
+#[path = "../../services/radio/bearssl.rs"]
+mod bearssl;
 #[cfg(not(test))]
 pub use root::system_rules;
 #[cfg(not(test))]
 mod root {
     use super::*;
-    extern "C" {
-        fn package_sha256(data: *const u8, len: usize, out: *mut u8);
-        fn package_p256_verify(key: *const u8, hash: *const u8, signature: *const u8) -> i32;
-    }
-    fn sha256(data: &[u8]) -> [u8; 32] {
-        let mut out = [0; 32];
-        unsafe { package_sha256(data.as_ptr(), data.len(), out.as_mut_ptr()) };
-        out
-    }
-    fn p256(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
-        unsafe { package_p256_verify(key.as_ptr(), hash.as_ptr(), signature.as_ptr()) == 1 }
-    }
+    use bearssl::{p256, sha256};
     static mut CACHE: Cache = Cache::new();
     static mut FLOORS: Floors = Floors::new();
     static mut TRIAL: Trial = Trial::new();
@@ -392,6 +383,11 @@ mod root {
         out
     }
 
+    /// The Moto G Pure's supervisor measures the touch firmware with it.
+    #[no_mangle]
+    unsafe extern "C" fn package_sha256(data: *const u8, bytes: usize, digest: *mut [u8; 32]) {
+        *digest = sha256(core::slice::from_raw_parts(data, bytes));
+    }
     /// May this package run on this board? `limit` is how many bytes are readable at `p`.
     #[no_mangle]
     unsafe extern "C" fn catalog_package(p: *const u8, limit: u32, rules: *const Rules) -> bool {
@@ -541,19 +537,11 @@ mod root {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    extern "C" {
-        fn package_sha256(data: *const u8, len: usize, out: *mut u8);
-        fn package_p256_verify(key: *const u8, hash: *const u8, signature: *const u8) -> i32;
-    }
+    use bearssl::sha256;
     static CURVE_CHECKS: AtomicUsize = AtomicUsize::new(0);
-    fn sha256(data: &[u8]) -> [u8; 32] {
-        let mut out = [0; 32];
-        unsafe { package_sha256(data.as_ptr(), data.len(), out.as_mut_ptr()) };
-        out
-    }
     fn p256(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
         CURVE_CHECKS.fetch_add(1, Ordering::SeqCst);
-        unsafe { package_p256_verify(key.as_ptr(), hash.as_ptr(), signature.as_ptr()) == 1 }
+        bearssl::p256(key, hash, signature)
     }
     fn fixture(name: &str) -> Vec<u8> {
         let dir = std::env::var("VPK_FIXTURES").expect("VPK_FIXTURES");
@@ -721,7 +709,7 @@ mod tests {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         fn counted(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
             CALLS.fetch_add(1, Ordering::SeqCst);
-            unsafe { package_p256_verify(key.as_ptr(), hash.as_ptr(), signature.as_ptr()) == 1 }
+            bearssl::p256(key, hash, signature)
         }
         let good = fixture("good.vpk");
         let mut cache = Cache::new();

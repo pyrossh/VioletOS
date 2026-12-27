@@ -87,7 +87,7 @@ All of it needs a phone to try on. Beyond that:
 | --- | --- |
 | `panel.rs`, `dpu.rs`, `flips.rs`, `scale.rs` | Display: the picture enlarged into one of two buffers, shown at the panel's own pace |
 | `touch.rs`, `ft3683.rs`, `spi.rs` | Touch |
-| `power.rs`, `battery.rs`, `i2c.rs`, `keys.rs`, `poweroff.c` | Power |
+| `power.rs`, `battery.rs`, `i2c.rs`, `keys.rs` | Power |
 | `audio.rs` | Audio: only the volume keys |
 | `ramdisk.rs`, `volume.rs` | Storage: half a gigabyte of memory |
 | `radio.rs` | Radio: always offline |

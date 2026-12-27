@@ -6,7 +6,7 @@ VioletOS's Bluetooth LE host: HCI, L2CAP, the Security Manager (LE Secure Connec
 | --- | --- |
 | [host.rs](host.rs) | The host: links, the commands it gives the controller, L2CAP reassembly and fragmentation, the LE signalling channel, the app interface's lines, pairing, bonds, HID devices, the store's format. |
 | [smp.rs](smp.rs) | The Security Manager on one link, both roles. |
-| [crypto.rs](crypto.rs), [crypto.c](crypto.c) | AES-CMAC, f4, f5, f6, g2, h6, ah; P-256 key pairs and Diffie-Hellman from BearSSL (constant-time `aes_ct` and `ec_prime_i31`, already in the Open Runtime for Violet Shield's signatures). |
+| [crypto.rs](crypto.rs), [bearssl.rs](../radio/bearssl.rs) | AES-CMAC, f4, f5, f6, g2, h6, ah; P-256 key pairs and Diffie-Hellman from BearSSL (constant-time `aes_ct` and `ec_prime_i31`, already in the Open Runtime for Violet Shield's signatures). |
 | [gatt.rs](gatt.rs) | The phone's attribute server (GAP, GATT and the apps' services) and the client procedures. |
 | [hid.rs](hid.rs) | Report maps, reports, keyboards' keys and text (US layout), mice. |
 | [text.rs](text.rs) | Hex, decimal and addresses for the lines. |

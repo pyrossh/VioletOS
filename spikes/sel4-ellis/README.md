@@ -247,7 +247,7 @@ Its simulated SPI transport replaces the MT6765 register driver in spi.c.
 ## QEMU SPI register tests after flash 7
 
 Both stopwatch variants link the same compiled `spi.c` transfer code. The
-handset uses `spi_mmio.c` for hardware register access and board setup. The
+handset uses `spi_mmio.rs` for hardware register access and board setup. The
 fixture implements the packet-length, command, configuration, transmit FIFO,
 receive FIFO, and completion/status registers used by that code. It checks the
 declared packet length against words queued, the command and timing settings,

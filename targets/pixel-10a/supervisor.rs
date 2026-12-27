@@ -34,7 +34,7 @@ const STORAGE_DISK: u64 = 0x4000_0000;
 const AUDIO_KEYS: u64 = 0x0900_1000;
 /// The start of each frame the panel takes (dpu.rs START_IRQ).
 const FRAME_IRQ: u32 = 275;
-/// Power's calls of the firmware (poweroff.c).
+/// Power's calls of the firmware (power.rs).
 const SLOT_OFF: u64 = 14;
 const SLOT_RESTART: u64 = 16;
 const PSCI_OFF: u64 = 0x8400_0008;
