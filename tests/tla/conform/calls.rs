@@ -21,6 +21,9 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 mod contain;
 #[path = "../../../runtime/open/memory.rs"]
 mod memory;
+#[allow(dead_code)]
+#[path = "../../../runtime/arch/native_ops.rs"]
+pub mod native_ops;
 #[path = "../../../runtime/open/sender.rs"]
 mod sender;
 use memory::Space;
@@ -160,6 +163,9 @@ mod arch {
             word
         }
     }
+    pub mod native {
+        pub use super::super::native_ops as ops;
+    }
 }
 mod bundle {
     /// The one bundle here has no table of its parts.
@@ -271,6 +277,9 @@ impl Runtime {
     }
     fn enter64(&mut self, _: usize, r: &sys::Received) -> Option<[u32; 16]> {
         Some(r.mrs)
+    }
+    fn enter_native(&mut self, _: usize) -> Option<[u32; 16]> {
+        unreachable!("the programs here make their calls as faults")
     }
     fn sync_twin_dirty(&mut self) {}
     fn file_wait(&mut self, _: usize, _: usize) {}

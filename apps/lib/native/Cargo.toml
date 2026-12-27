@@ -1,0 +1,9 @@
+[package]
+name = "violet-native"
+version = "0.1.0"
+edition = "2021"
+description = "Start code, threads and system functions of a native VioletOS app, for Rust's own standard library"
+
+# Only a native app's build needs it; elsewhere the crate is empty.
+[target.'cfg(target_os = "hermit")'.dependencies]
+dlmalloc = { version = "0.2.11", default-features = false }

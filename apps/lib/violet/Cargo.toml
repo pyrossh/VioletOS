@@ -12,6 +12,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = { version = "0.26", optional = true }
 miniz_oxide = { version = "0.8", optional = true }
 
+# A native app's start code and system functions (lib/native).
+[target.'cfg(target_os = "hermit")'.dependencies]
+violet-native = { path = "../native" }
+
 [features]
 default = ["net"]
 net = ["dep:rustls", "dep:webpki-roots", "dep:miniz_oxide"]

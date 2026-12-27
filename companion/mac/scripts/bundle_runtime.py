@@ -103,10 +103,13 @@ REQUIRED_TREES = (
     ("tools/agent-workspace", SKIP_DIRS),
     ("tools/agent-example", SOURCE_SKIP_DIRS),
     ("apps/lib/violet", SOURCE_SKIP_DIRS),
+    ("apps/lib/native", SOURCE_SKIP_DIRS),
     ("apps/lib/atlas", SOURCE_SKIP_DIRS),
     ("apps/open", SOURCE_SKIP_DIRS),
     ("apps/shield-demo", SOURCE_SKIP_DIRS),
+    # members of the workspace in apps/Cargo.toml, which Cargo reads whole
     ("targets/qemu/open-test-apps/sounds", SOURCE_SKIP_DIRS),
+    ("targets/qemu/abi-test-apps/nativestd", SOURCE_SKIP_DIRS),
 )
 
 # Guard rails against accidentally bundling build outputs (largest legit source file

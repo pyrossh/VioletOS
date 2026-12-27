@@ -1,0 +1,10 @@
+[package]
+name = "nativestd"
+version = "0.1.0"
+edition = "2021"
+# A test program, built with the phone's apps (apps/Cargo.toml) but carried
+# only by the image of make test-system.
+workspace = "../../../../apps"
+
+[target.'cfg(target_os = "hermit")'.dependencies]
+violet-native = { path = "../../../../apps/lib/native" }

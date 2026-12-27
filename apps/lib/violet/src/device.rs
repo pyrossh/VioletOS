@@ -7,8 +7,6 @@ use std::sync::mpsc;
 use std::fs::OpenOptions;
 #[cfg(not(all(target_os = "macos", violet_mac_host)))]
 use std::io::Write;
-#[cfg(not(all(target_os = "macos", violet_mac_host)))]
-use std::os::fd::AsRawFd;
 
 #[cfg(not(all(target_os = "macos", violet_mac_host)))]
 use crate::canvas::{Canvas, Rect};
@@ -57,24 +55,10 @@ impl Screen {
         let file = OpenOptions::new().read(true).write(true).open("/dev/violet/screen")?;
         let mut info = [0u32; 6];
         // SCREEN_IOC_INFO: width, height, stride, format, buffers, buffer bytes.
-        if unsafe { libc::ioctl(file.as_raw_fd(), 0x5601, info.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let map = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                info[5] as usize,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if map == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error());
-        }
+        unsafe { crate::os::ioctl(&file, 0x5601, info.as_mut_ptr().cast()) }?;
+        let map = crate::os::map_shared(&file, info[5] as usize)?;
         crate::frame::start_mark("screen");
-        Ok(Screen { file, pix: map as *mut u32, pacer: crate::frame::VsyncPacer::new(), vsync_supported: None })
+        Ok(Screen { file, pix: map.cast(), pacer: crate::frame::VsyncPacer::new(), vsync_supported: None })
     }
 
     /// A canvas that draws straight into the screen surface, so `show` has
@@ -127,7 +111,7 @@ impl Screen {
             return None;
         }
         let mut info = [0u32; 4];
-        if unsafe { libc::ioctl(self.file.as_raw_fd(), 0x5605, info.as_mut_ptr()) } != 0 {
+        if unsafe { crate::os::ioctl(&self.file, 0x5605, info.as_mut_ptr().cast()) }.is_err() {
             if self.vsync_supported.is_none() {
                 self.vsync_supported = Some(false);
             }
@@ -166,7 +150,7 @@ impl Screen {
     /// returns the frame's sequence number and period in microseconds.
     pub fn wait_vsync(&mut self) -> Option<(u32, u32)> {
         let mut info = [0u32; 4];
-        if unsafe { libc::ioctl(self.file.as_raw_fd(), 0x5604, info.as_mut_ptr()) } != 0 {
+        if unsafe { crate::os::ioctl(&self.file, 0x5604, info.as_mut_ptr().cast()) }.is_err() {
             return None;
         }
         Some((info[0], info[1]))

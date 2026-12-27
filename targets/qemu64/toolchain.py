@@ -5,7 +5,8 @@
 
 The components (supervisor libraries, services, Open Runtime) need
 aarch64-unknown-none; the open apps, Ladybird among them, need
-aarch64-unknown-linux-musl. Both come with the pinned Rust
+aarch64-unknown-linux-musl; the native apps (apps/lib/native) need the standard
+library's source, which their build compiles. All come with the pinned Rust
 (tools/violet_toolchain.py PINNED_RUST) in build/rust-aarch64/rustup: copied
 from the main checkout when this tree is a worktree of one that has it (an APFS
 clone, so it costs no space), otherwise installed there by rustup from
@@ -26,6 +27,7 @@ from violet_toolchain import PINNED_RUST  # noqa: E402
 
 TOOLCHAIN = f"{PINNED_RUST}-aarch64-apple-darwin"
 TARGETS = ["aarch64-unknown-none", "aarch64-unknown-linux-musl"]
+SOURCE = "rust-src"
 HOME = Path("build/rust-aarch64/rustup")
 
 
@@ -37,7 +39,8 @@ def main_checkout():
 
 
 def missing(toolchain):
-    return [t for t in TARGETS if not (toolchain / "lib/rustlib" / t).is_dir()]
+    lib = toolchain / "lib/rustlib"
+    return [t for t in TARGETS if not (lib / t).is_dir()] + ([] if (lib / "src/rust/library/std").is_dir() else [SOURCE])
 
 
 def rustup(*args):
@@ -62,7 +65,7 @@ def main():
     toolchain = REPO / HOME / "toolchains" / TOOLCHAIN
     if args.check:
         need = missing(toolchain) if (toolchain / "bin/rustc").exists() else ["the toolchain"]
-        print(f"{toolchain}: " + (f"missing {', '.join(need)}" if need else f"has {', '.join(TARGETS)}"))
+        print(f"{toolchain}: " + (f"missing {', '.join(need)}" if need else f"has {', '.join([*TARGETS, SOURCE])}"))
         sys.exit(1 if need else 0)
     if not (toolchain / "bin/rustc").exists():
         main = main_checkout()
@@ -71,11 +74,14 @@ def main():
             copy(source, toolchain)
         else:
             rustup("toolchain", "install", PINNED_RUST, "--profile", "minimal", "--no-self-update")
-    if need := missing(toolchain):
-        rustup("target", "add", "--toolchain", TOOLCHAIN, *need)
+    need = missing(toolchain)
+    if targets := [t for t in need if t != SOURCE]:
+        rustup("target", "add", "--toolchain", TOOLCHAIN, *targets)
+    if SOURCE in need:
+        rustup("component", "add", "--toolchain", TOOLCHAIN, SOURCE)
     if left := missing(toolchain):
         sys.exit(f"{toolchain}: rustup did not install {', '.join(left)}")
-    print(f"{toolchain}: has {', '.join(TARGETS)}")
+    print(f"{toolchain}: has {', '.join([*TARGETS, SOURCE])}")
 
 
 if __name__ == "__main__":

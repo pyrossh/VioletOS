@@ -646,6 +646,68 @@ fn a_sign_extended_address_is_no_app_address() {
 }
 
 #[test]
+fn a_native_call_is_the_dispatchers_own() {
+    use arch::enter64::{After, Entry, EINVAL, ENOSYS, EOVERFLOW};
+    use arch::native::{self, ops, translate};
+    let word = |op: u32, n: i32| u64::from(op) | u64::from(n as u32) << 32;
+    let at = 0x6fff_f000_1000u64; // an app's memory is above 4 GiB
+    let call = |w: [u64; 4]| match translate(&w) {
+        Entry::Call { number, args, wide, .. } => (number, args, wide),
+        other => panic!("{other:?}"),
+    };
+    // read(fd, buf, len): the address whole, and nowhere in the 32-bit words.
+    let (number, args, wide) = call([word(ops::READ, 7), at, 24, 0]);
+    assert_eq!((number, args[0], args[2]), (3, 7, 24));
+    assert_eq!((wide[1], args[1]), (at, arch::enter64::NOWHERE));
+    // A descriptor of -1 and a timeout of -1 stay ints.
+    assert_eq!(call([word(ops::CLOSE, -1), 0, 0, 0]).1[0], u32::MAX);
+    let (number, args, wide) = call([word(ops::POLL, -1), at, 2, 0]);
+    assert_eq!((number, args[1], args[2], wide[0]), (168, 2, u32::MAX, at));
+    // Memory: fresh, or a file's pages; an offset inside a page is refused.
+    let rw = u64::from(ops::PROT_READ | ops::PROT_WRITE);
+    let (number, args, wide) = call([word(ops::MAP, 0), 5 << 32, rw, 0]);
+    assert_eq!((number, args[2], args[3], wide[1]), (192, 3, 0x22, 5 << 32));
+    let shared = rw | u64::from(ops::MAP_SHARED) << 32;
+    assert_eq!(call([word(ops::MAP, 4), 0x1000, shared, 0x3000]).1[2..], [3, 1, 4, 3]);
+    assert_eq!(translate(&[word(ops::MAP, 4), 0x1000, shared, 0x3001]), Entry::Answer(EINVAL));
+    assert_eq!(translate(&[word(ops::MAP, 4), 0x1000, rw | 9 << 32, 0]), Entry::Answer(EINVAL));
+    // 64-bit values the dispatcher takes as pairs, or answers as an int.
+    assert_eq!(call([word(ops::TRUNCATE, 3), 5 << 32 | 6, 0, 0]).1, [3, 0, 6, 5, 0, 0]);
+    assert_eq!(call([word(ops::SEEK, 3), (-8i64) as u64, 2, 0]).1[..3], [3, (-8i32) as u32, 2]);
+    assert_eq!(translate(&[word(ops::SEEK, 3), 1 << 40, 0, 0]), Entry::Answer(EOVERFLOW));
+    let Entry::Call { after, .. } = translate(&[word(ops::FSTAT, 3), 0, at, 0]) else { panic!() };
+    assert_eq!(after, After::Stat(at));
+    assert_eq!(arch::enter64::sizes(after).unwrap().2, ops::STAT_BYTES);
+    // Waiting for ever is a time, not a missing argument.
+    assert_eq!(call([word(ops::FUTEX_WAIT, 1), at, ops::FOREVER, 0]).2[..3], [at, 1, ops::FOREVER]);
+    // Nothing else is served: no signal, fork or exec, and no number of the dispatcher's.
+    for op in [0, 11, 15, 19, 31, 52, 120, 248, native::SPAWN, ops::LABEL, u32::MAX] {
+        assert_eq!(translate(&[u64::from(op), 0, 0, 0]), Entry::Answer(ENOSYS), "{op}");
+    }
+    // A Linux program cannot reach what is only a native app's.
+    for own in [native::SPAWN, native::FUTEX_WAIT, native::SLEEP, native::CORES] {
+        assert!(arch::linux::CALLS.iter().all(|c| arch::internal_call(c.aarch64.into()).is_none_or(|(n, _)| n != own)));
+    }
+}
+
+#[test]
+fn a_native_call_is_answered_in_two_words() {
+    use arch::native::{self, answer};
+    let wide = native::message(&[3, 0x6fff_f000_1000, 0, 0, 0, 0]);
+    let shown = wide.map(|v| v as u32);
+    let past = native::PC as u32 + 4;
+    let words = |x0: i32, pc: u32| [x0 as u32, 0, 0, 0, 0, 0, 0, 0, pc];
+    assert_eq!(answer(&wide, &shown, &words(24, past), None), [24, 0]);
+    // The same number as the argument that was in its place: still the answer.
+    assert_eq!(answer(&wide, &shown, &words(3, past), None), [3, 0]);
+    assert_eq!(answer(&wide, &shown, &words(-9, past), None)[0] as i64, -9);
+    let mapped = 0x6fff_f000_0000u64;
+    assert_eq!(answer(&wide, &shown, &words(mapped as i32, past), Some((mapped as u32, mapped))), [mapped, 0]);
+    // Back onto the call (a freeze, a question to the user): made again.
+    assert_eq!(answer(&wide, &shown, &words(3, native::PC as u32), None), [0, 1]);
+}
+
+#[test]
 fn x0_of_an_answered_call_is_its_result() {
     use arch::enter64::*;
     let svc = 0x40_1000u32;

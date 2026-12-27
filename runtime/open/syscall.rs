@@ -7,7 +7,7 @@
 //! the svc address minus 4 in either instruction set, so the reply sets
 //! FaultIP four bytes on: the instruction after the svc.
 use super::abi::*;
-use super::arch;
+use super::arch::{self, native};
 use super::device::{Kind, OpenFile, BUFFER_BYTES, HEIGHT, STRIDE, WIDTH};
 use super::fs::{self, S_IFCHR, S_IFDIR, S_IFMT};
 use super::policy::{AccessMode, Action};
@@ -682,6 +682,18 @@ impl Runtime {
                 let tcb = self.apps[i].as_ref().unwrap().threads[slot].tcb;
                 Done(if sys::tcb_set_tls(tcb, v[0]).is_ok() { 0 } else { EINVAL })
             }
+            // ---- what only native apps ask (../arch/native.rs) ----
+            native::SPAWN => self.spawn_native(i, v[0], v[1], v[2]),
+            native::FUTEX_WAIT => {
+                let Some(current) = self.rd32(i, v[0]) else { return Done(EFAULT) };
+                if current != a[1] {
+                    return Done(EAGAIN);
+                }
+                let deadline = (v[2] != native::ops::FOREVER).then(|| sys::now_ns().saturating_add(v[2]));
+                Block(Wait::Futex { app: i, addr: v[0] }, deadline)
+            }
+            native::SLEEP => Block(Wait::Sleep, Some(sys::now_ns().saturating_add(v[0]))),
+            native::CORES => Done(sys::cores() as i32),
             // ---- time ----
             263 | 403 => {
                 let time64 = n == 403;
@@ -1389,6 +1401,20 @@ impl Runtime {
         // A new thread starts with its creator's signal mask.
         let app = self.apps[i].as_mut().unwrap();
         app.threads[child].sig.blocked = app.threads[slot].sig.blocked;
+        Done(tid as i32)
+    }
+
+    /// A native app's thread: at `entry` on stack `sp`, which it also gets as
+    /// its argument, with the capability it calls on beside it (its own, by
+    /// its slot: system/procmgr/server.rs `thread`). `clear` is cleared and
+    /// woken when it ends.
+    fn spawn_native(&mut self, i: usize, entry: Va, sp: Va, clear: Va) -> Outcome {
+        let slot = Runtime::next_thread(self.apps[i].as_ref().unwrap());
+        let mut c = arch::start_context(entry, sp, sp, 0);
+        c.words[arch::CONTEXT_ARG0 + 1] = slot as u64 + native::ops::MAIN_ENDPOINT;
+        let tid = self.next_tid();
+        let Ok(child) = self.spawn64(i, tid, c) else { return Done(EAGAIN) };
+        self.apps[i].as_mut().unwrap().threads[child].clear_tid = clear;
         Done(tid as i32)
     }
 

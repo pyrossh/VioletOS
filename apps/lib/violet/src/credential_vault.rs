@@ -1,6 +1,6 @@
 //! OS-backed, app-bound credential wrapping. A legacy runtime, denied caller,
 //! locked screen or unavailable encrypted volume returns an error.
-use std::{fs::OpenOptions, io, os::fd::AsRawFd};
+use std::{fs::OpenOptions, io};
 
 pub const KEY_BYTES: usize = 32;
 pub const SEALED_BYTES: usize = 165;
@@ -8,10 +8,10 @@ const SLOT_MAX: usize = 32;
 const KEY_START: usize = 33;
 const SEALED_START: usize = 65;
 const FRAME_BYTES: usize = SEALED_START + SEALED_BYTES;
-const WRAP: libc::c_ulong = 0x56b0;
-const UNWRAP: libc::c_ulong = 0x56b1;
-const MIGRATE: libc::c_ulong = 0x56b2;
-const ACK_MIGRATION: libc::c_ulong = 0x56b3;
+const WRAP: u32 = 0x56b0;
+const UNWRAP: u32 = 0x56b1;
+const MIGRATE: u32 = 0x56b2;
+const ACK_MIGRATION: u32 = 0x56b3;
 
 fn buffer(slot: &str) -> io::Result<[u8; FRAME_BYTES]> {
     if slot.is_empty() || slot.len() > SLOT_MAX
@@ -25,10 +25,9 @@ fn buffer(slot: &str) -> io::Result<[u8; FRAME_BYTES]> {
 fn wipe(frame: &mut [u8]) {
     for byte in frame { unsafe { core::ptr::write_volatile(byte,0) } }
 }
-fn ioctl(command: libc::c_ulong, frame: &mut [u8; FRAME_BYTES]) -> io::Result<()> {
+fn ioctl(command: u32, frame: &mut [u8; FRAME_BYTES]) -> io::Result<()> {
     let fd = OpenOptions::new().read(true).write(true).open("/dev/violet/sys")?;
-    let result=unsafe { libc::ioctl(fd.as_raw_fd(), command as _, frame.as_mut_ptr()) };
-    if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    unsafe { crate::os::ioctl(&fd, command, frame.as_mut_ptr().cast()) }.map(|_| ())
 }
 
 /// Seal a randomly generated DEK to this exact app and slot. Save only the

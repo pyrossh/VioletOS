@@ -65,6 +65,7 @@ The open apps in [`apps/open`](apps/open) are written in Rust. The browser, and 
 
 | For | Install |
 | --- | --- |
+| Native apps ([Calculator](apps/lib/native/README.md)) | `python3 targets/qemu64/toolchain.py`, which adds the source of Rust's standard library |
 | Rust `std` programs, the Ladybird browser | `rustup target add aarch64-unknown-linux-musl`, or `python3 targets/qemu64/toolchain.py`; the build fetches the pinned Ladybird sources |
 | Go test programs | `brew install go` |
 | C test programs | `make qemu-image` builds the musl sysroot with the NDK's clang (`python3 tools/build_musl.py`) |
@@ -178,6 +179,7 @@ Code that differs between QEMU and the handset lives under `targets/` behind a c
 | Home, Settings or another app's screen | Its folder under [apps/open](apps/open); the shared look (paper, icons, buttons) is [paper.rs](apps/lib/violet/src/paper.rs). `HOME_PREVIEW=out.raw cargo test -p home` and `SETTINGS_PREVIEW=dir cargo test -p settings` draw previews on the Mac. | Moto and QEMU |
 | What built-in apps can ask for | [protocol.rs](runtime/protocol.rs) defines the keys; [router.rs](runtime/router.rs) decides who may use them and routes them (verified with Kani in [runtime/verify](runtime/verify/README.md)); [process.rs](runtime/process.rs) connects it to seL4 IPC. | Moto and QEMU |
 | Which Linux calls open apps get | [syscall.rs](runtime/open/syscall.rs), with [sockets.rs](runtime/open/sockets.rs) (its sockets and resolver: [net.rs](runtime/open/net.rs), in the [network bridge](services/net/README.md)), [device.rs](runtime/open/device.rs) for `/dev/violet` and the app list, and [vfs.rs](runtime/open/vfs.rs) with [fs.rs](runtime/open/fs.rs) for files (`/data` in the [file bridge](services/files/README.md)). | Moto and QEMU |
+| What a native app (one with no Linux in it) asks VioletOS for | [native_ops.rs](runtime/arch/native_ops.rs) is the protocol, [native.rs](runtime/arch/native.rs) the runtime's side and [apps/lib/native](apps/lib/native/README.md) the app's. | The Open Runtime and the app |
 | How open apps are loaded and paged | The [process manager](system/procmgr/README.md): [procmgr.rs](system/procmgr/procmgr.rs), [server.rs](system/procmgr/server.rs) and [pool.rs](runtime/open/pool.rs); the Open Runtime's side is [memory.rs](runtime/open/memory.rs). | Moto and QEMU |
 | What goes into `/apps` | [build_initfs.py](tools/build_initfs.py) | Build host |
 | Which process gets which device, memory or endpoint | [supervisor.c](system/supervisor/supervisor.c) and [platform.h](platform/sel4/include/platform.h). | Moto and QEMU |

@@ -1,10 +1,11 @@
 # The built-in open apps (Rust), built by tools/build_initfs.py for
 # aarch64-unknown-linux-musl. Each runs under the Open Runtime as an
-# ordinary Linux program; lib/violet is their shared crate.
+# ordinary Linux program; lib/violet is their shared crate. A native app
+# (lib/native) is the same source built for a target with no Linux in it.
 [workspace]
 resolver = "2"
-members = ["lib/violet", "lib/atlas", "open/missions", "open/myviolet", "open/compass", "open/maps", "open/agent", "open/bitchat", "open/home", "open/calculator", "open/chess", "open/arcade", "open/meld", "open/hypernova", "open/moonlander", "open/community", "open/health", "open/pixels", "open/notes", "open/recorder", "open/store", "open/music", "open/settings",
-           "../targets/qemu/open-test-apps/sounds",
+members = ["lib/violet", "lib/native", "lib/atlas", "open/missions", "open/myviolet", "open/compass", "open/maps", "open/agent", "open/bitchat", "open/home", "open/calculator", "open/chess", "open/arcade", "open/meld", "open/hypernova", "open/moonlander", "open/community", "open/health", "open/pixels", "open/notes", "open/recorder", "open/store", "open/music", "open/settings",
+           "../targets/qemu/open-test-apps/sounds", "../targets/qemu/abi-test-apps/nativestd",
            "shield-demo/notes", "shield-demo/photosync", "shield-demo/themes"]
 
 [workspace.dependencies]

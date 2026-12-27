@@ -168,6 +168,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlmalloc"
+version = "0.2.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad5208a115eaba24916f7456929832e310a81518c641f93fee4f89aa93aa3675"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -424,6 +435,13 @@ name = "myviolet"
 version = "0.1.0"
 dependencies = [
  "violet",
+]
+
+[[package]]
+name = "nativestd"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
 ]
 
 [[package]]
@@ -773,7 +791,15 @@ dependencies = [
  "miniz_oxide",
  "ring",
  "rustls",
+ "violet-native",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "violet-native"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
 ]
 
 [[package]]

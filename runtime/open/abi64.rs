@@ -3,7 +3,7 @@
 //! the dispatcher sees it, and the structures it wrote in its own layout are
 //! made into the ones a program expects after. The registers
 //! the thread gets back are its own 64-bit ones (sys.rs `calls`).
-use super::arch::enter64::{self, After, Entry};
+use super::arch::{enter64::{self, After, Entry}, native};
 use super::syscall::Outcome;
 use super::{sys, Runtime};
 
@@ -53,6 +53,41 @@ impl Runtime {
                 let mut mrs = r.mrs;
                 mrs[..6].copy_from_slice(&args);
                 mrs[7] = number;
+                sys::show(&mrs);
+                unsafe {
+                    *core::ptr::addr_of_mut!(AFTER) = after;
+                    *core::ptr::addr_of_mut!(ARGS) = wide;
+                }
+                Some(mrs)
+            }
+        }
+    }
+
+    /// The same for a native app's call (../arch/native.rs), which comes as a
+    /// message of its own, not as a fault.
+    pub fn enter_native(&mut self, i: usize) -> Option<[u32; 16]> {
+        let w = sys::wide();
+        let words = [w[0], w[1], w[2], w[3]];
+        match native::translate(&words) {
+            Entry::Answer(e) => {
+                if e == enter64::ENOSYS {
+                    if let Some(app) = self.apps[i].as_ref() {
+                        crate::log!("{}: unknown native operation {}", app.name, words[0] as u32);
+                    }
+                }
+                sys::native(native::message(&[0; 6]));
+                let mut mrs = [0u32; 9];
+                mrs[0] = e as u32;
+                mrs[8] = native::PC as u32 + 4;
+                sys::reply(&mrs);
+                None
+            }
+            Entry::Call { number, args, wide, after } => {
+                sys::native(native::message(&wide));
+                let mut mrs = [0u32; 16];
+                mrs[..6].copy_from_slice(&args);
+                mrs[7] = number;
+                mrs[sys::MR_FAULT_IP] = native::PC as u32;
                 sys::show(&mrs);
                 unsafe {
                     *core::ptr::addr_of_mut!(AFTER) = after;

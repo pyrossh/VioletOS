@@ -17,6 +17,8 @@ pub mod compat;
 pub mod enter64;
 #[path = "vdso64.rs"]
 pub mod vdso64;
+#[path = "native.rs"]
+pub mod native;
 
 /// A machine word.
 pub type Word = u64;

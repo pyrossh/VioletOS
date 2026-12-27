@@ -1,6 +1,11 @@
 //! A small library for VioletOS open apps written in Rust: the /dev/violet
 //! devices as ordinary Linux files (runtime/open/abi.rs), drawing on a
 //! 720x1600 canvas, text in the Go fonts, and HTTPS with rustls.
+
+// Its start code and `sys_*` functions, which nothing here calls by name.
+#[cfg(target_os = "hermit")]
+extern crate violet_native as _;
+
 pub mod agent;
 pub mod app_api;
 pub mod camera;
@@ -15,6 +20,7 @@ pub mod haptic;
 pub mod http;
 pub mod keyboard;
 pub mod location;
+mod os;
 pub mod paper;
 pub mod previous;
 pub mod store;

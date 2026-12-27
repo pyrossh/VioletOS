@@ -38,6 +38,11 @@ C_FLAGS = ["--target=aarch64-linux-musl", "-march=armv8-a", "-mcpu=cortex-a53", 
 GO_ENV = {"GOOS": "linux", "GOARCH": "arm64"}
 # The dynamic loader the Open Runtime runs (runtime/open/elf.rs): musl's libc.so.
 LOADER = "lib/ld-musl-aarch64.so.1"
+# What native apps are built for: Rust's port to a system that is only a set of
+# functions, which apps/lib/native supplies.
+NATIVE_TARGET = "aarch64-unknown-hermit"
+# The Cargo apps built as native ones, by folder name. The others are Linux programs yet.
+NATIVE_APPS = {"calculator", "nativestd"}
 # tools/relro_seal.rs, built.
 SEAL = ROOT / "build/open-toolchain/aarch64/relro-seal.o"
 
@@ -272,6 +277,43 @@ def cargo_build_env():
     return cargo, env
 
 
+def native_apps():
+    """NATIVE_APPS, or the ones VIOLET_NATIVE_APPS names instead, with a comma between (none: "")."""
+    chosen = os.environ.get("VIOLET_NATIVE_APPS")
+    return NATIVE_APPS if chosen is None else {n for n in chosen.split(",") if n}
+
+
+def build_native(folders):
+    """These apps for a target with no Linux in it: Rust's own standard library, compiled here
+    from the toolchain's source, on the start code and system functions of apps/lib/native.
+
+    `-Z build-std` is a nightly flag of Cargo; RUSTC_BOOTSTRAP lets the pinned release take it.
+    Only the standard library uses unstable features, as it does in every Rust release."""
+    cargo, env = cargo_build_env()
+    rustc = Path(env["RUSTC"])
+    sysroot = cas.rust_sysroot(rustc)
+    if not (Path(sysroot) / "lib/rustlib/src/rust/library/std").is_dir():
+        raise SystemExit("A native app needs the standard library's source: python3 targets/qemu64/toolchain.py")
+    from plain_path import plain
+    old, new = TARGET.replace("-", "_"), NATIVE_TARGET.replace("-", "_")
+    for name in ("CC", "AR"):
+        env[f"{name}_{new}"] = env[f"{name}_{old}"]
+    # C (ring's) for the same processor, with no system headers behind it, which ring has a name for.
+    env[f"CFLAGS_{new}"] = " ".join(["--target=aarch64-unknown-none-elf", "-ffreestanding", "-DRING_CORE_NOSTDLIBINC=1", *C_FLAGS[1:],
+                                     *cas.c_remap_flags(plain(ROOT), plain(env["CARGO_TARGET_DIR"]), cargo_home=str(plain(env["CARGO_HOME"])))])
+    env[f"CARGO_TARGET_{new.upper()}_LINKER"] = env[f"CARGO_TARGET_{old.upper()}_LINKER"]
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(map(str, [
+        *CPU_FLAGS, "-C", "link-arg=-zrelro", "-C", f"link-arg=-T{ROOT / 'tools/no-unwind.ld'}",
+        *cas.rust_remap_flags(ROOT, env["CARGO_TARGET_DIR"], cargo_home=env["CARGO_HOME"], sysroot=str(sysroot)),
+    ]))
+    env["RUSTC_BOOTSTRAP"] = "1"
+    subprocess.run([cargo, "build", "--release", "--target", NATIVE_TARGET, "-Z", "build-std=std,panic_abort",
+                    "-Z", "build-std-features=compiler-builtins-mem", "--features", "violet/image-fonts",
+                    *[arg for folder in sorted(folders) for arg in ("-p", cargo_package(folder))]],
+                   cwd=ROOT / "apps", env=env, check=True)
+    return Path(env["CARGO_TARGET_DIR"]) / NATIVE_TARGET / "release"
+
+
 def cargo_package(folder):
     """Resolve a build target even if its desktop fixture shares the app ID."""
     manifest = (folder / "Cargo.toml").read_text()
@@ -281,7 +323,7 @@ def cargo_package(folder):
 
 def build_cargo():
     cargo, env = cargo_build_env()
-    skip = {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n}
+    skip = {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n} | native_apps()
     listed = re.search(r"members\s*=\s*\[(.*?)\]", (ROOT / "apps/Cargo.toml").read_text(), re.S).group(1)
     members = [ROOT / "apps" / m for m in re.findall(r'"([^"]+)"', listed)]
     chosen = [arg for folder in members if folder.name not in skip for arg in ("-p", cargo_package(folder))] if skip else ["--workspace"]
@@ -802,7 +844,9 @@ def main(out, compress=False, skip=(), board=None):
     active_apps = [a for a in apps if a.is_dir() and a.name not in skip and
                    (a.name != "wireguard" or board == "play")]
     standalone = {"ladybird", "wireguard"}
-    need_cargo = any((a / "Cargo.toml").exists() for a in active_apps if a.name not in standalone)
+    crates = [a for a in active_apps if (a / "Cargo.toml").exists() and a.name not in standalone]
+    native = [a for a in crates if a.name in native_apps()]
+    need_cargo = len(crates) > len(native)
     if pie():
         try:
             relro_seal()
@@ -904,9 +948,13 @@ def main(out, compress=False, skip=(), board=None):
                 print(f"skipping the Rust apps: {e}", file=sys.stderr)
                 cargo_out = None
             if cargo_out:
-                for app in active_apps:
-                    if app.name not in standalone and (app / "Cargo.toml").exists():
+                for app in crates:
+                    if app not in native:
                         files[f"apps/{app.name}"] = ((cargo_out / cargo_package(app)).read_bytes(), 0o100755)
+        if native:  # after the others: Cargo locks its target folder
+            native_out = build_native(native)
+            for app in native:
+                files[f"apps/{app.name}"] = ((native_out / cargo_package(app)).read_bytes(), 0o100755)
     if board == "play" and (meter := os.environ.get("VIOLET_METER_DIR")):
         cargo, env = cargo_build_env()
         subprocess.run([cargo, "build", "--release", "--locked", "--target", TARGET,

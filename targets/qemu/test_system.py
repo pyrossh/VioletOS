@@ -17,6 +17,8 @@ Boot 1, from slot A of a model A/B bootloader (tools/ota_boot.py):
     state on delivery, SA_RESTART, timers, fork through the fork gate, execve,
     posix_spawn, wait statuses, a dynamically linked program run by musl's
     loader, Rust std and Go;
+  - a native app's threads, files, clocks and heap (abi-test-apps/nativestd),
+    which makes no Linux call;
   - W^X on real page tables (targets/qemu/wx-test-apps/wxprobe, seven
     launches): a write to code and to a constant, running the stack and the
     heap, reading PROT_NONE memory and writing memory made read-only after
@@ -158,6 +160,16 @@ CHECKS = {
         "c64: wx refused 1 1",
         "c64 done",
         r"re:c64 \(pid \d+\) exited with status 0",
+    ],
+    "nativestd": [
+        "nativestd: hermit /apps/nativestd HOME=/data",
+        *(f"nativestd: {what}: ok" for what in (
+            "four threads, a lock and a condition variable", "thread-local variables of 200 threads, one after another",
+            "40 threads at once", "50 threads nobody joins, and a channel", "a wait that times out",
+            "a folder made twice", "a file written, added to and read", "a file from its end", "a folder listed",
+            "a file that is gone", "another app's files", "asleep for 50 ms", "the time of day",
+            "four threads on one heap", "8 MiB taken and given back 200 times", "a list that grows")),
+        r"re:nativestd \(pid \d+\) exited with status 7",
     ],
     "csig": [
         "csig: usr1 2 info 1 altstack 1",
@@ -422,6 +434,12 @@ for name in ("csig", "cproc", "cfault", "charden", "cdyn", "rsig", "goabi"):
     if name in PRESENT:
         program(name)
         passed(f"the Linux ABI: {name}")
+
+if "nativestd" in PRESENT:
+    if "FAILED" in program("nativestd"):
+        fail("nativestd: a check failed")
+    passed("a native app (apps/lib/native): threads, locks, thread-local storage, files, clocks and the heap of Rust's "
+           "standard library with no Linux call")
 
 # ---- 3. W^X on real page tables ----
 PROBES = [("write-code", "Write"), ("write-constant", "Write"), ("run-stack", "Exec"),

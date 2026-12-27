@@ -1116,6 +1116,11 @@ impl Runtime {
         Ok(index)
     }
 
+    /// The slot the next thread of `app` gets: one that ended, or a new one.
+    pub fn next_thread(app: &App) -> usize {
+        app.threads.iter().position(|t| !t.alive && t.reply.is_none()).unwrap_or(app.threads.len())
+    }
+
     /// Create a thread in app `index` that starts with context `c` (its pc,
     /// sp, x0 and tpidr_el0 set).
     pub fn spawn64(&mut self, index: usize, tid: u32, c: arch::Context) -> Result<usize, i32> {
@@ -1124,8 +1129,8 @@ impl Runtime {
         // A thread that ended (exit, a vfork child after execve) leaves its
         // slot, TCB and fault endpoint for the next: posix_spawn makes and
         // ends one each time, and slots and kernel memory are never freed.
-        let reuse = app.threads.iter().position(|t| !t.alive && t.reply.is_none());
-        let slot = reuse.unwrap_or(app.threads.len());
+        let slot = Self::next_thread(app);
+        let reuse = (slot < app.threads.len()).then_some(slot);
         let tier = sys::tier_thread(tier, slot);
         // The app's CNode holds one badged fault endpoint per thread.
         if slot >= (1 << APP_CNODE_BITS) - 2 {
@@ -1383,6 +1388,12 @@ impl Runtime {
         match r.label {
             sys::FAULT_UNKNOWN_SYSCALL => {
                 if let Some(mrs) = self.enter64(index, &r) {
+                    self.syscall(index, slot, &mrs);
+                    self.sync_twin_dirty();
+                }
+            }
+            arch::native::ops::LABEL => {
+                if let Some(mrs) = self.enter_native(index) {
                     self.syscall(index, slot, &mrs);
                     self.sync_twin_dirty();
                 }

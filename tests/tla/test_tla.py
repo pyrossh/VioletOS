@@ -284,7 +284,7 @@ CALLS = [
     ("", RUNTIME, "fn badge("),
     ("", RUNTIME, "impl contain::Host for Runtime {"),
     ("", SYSCALL, "pub enum Outcome {"),
-    ("impl Runtime {", RUNTIME, *(f"    {f}(" for f in ["pub fn spawn64", "fn release_objects", "pub fn wake", "fn handle_fault", "fn park_fault", "fn recover"])),
+    ("impl Runtime {", RUNTIME, *(f"    {f}(" for f in ["pub fn next_thread", "pub fn spawn64", "fn release_objects", "pub fn wake", "fn handle_fault", "fn park_fault", "fn recover"])),
     ("", SYSCALL, "    fn finish(", "    fn exit_thread("),
     ("    fn page_ins(&mut self) {", RUNTIME, "        for w in memory::pagein::poll() {"),
     ("    }\n    pub fn reap(&mut self, index: usize) {", RUNTIME, "        let Some(mut app) = self.apps[index].take() else { return };",

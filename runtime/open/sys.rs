@@ -431,7 +431,7 @@ pub struct Received {
 pub fn receive(block: bool) -> Received {
     calls::receive(block)
 }
-pub use calls::{reply, send, set_result, show, waiting, wide, widened};
+pub use calls::{native, reply, send, set_result, show, waiting, wide, widened};
 
 /// The runtime answers calls in 32-bit words, but a thread's
 /// registers are 64-bit, and Linux returns from a call with every register
@@ -455,8 +455,10 @@ mod calls {
         shown: [u32; WORDS],
         /// An address answer: its 32-bit form, and the whole value.
         result: Option<(u32, u64)>,
+        /// A native app's call (../arch/native.rs): answered in two words.
+        native: bool,
     }
-    const NONE: Call = Call { syscall: true, wide: [0; WORDS], shown: [0; WORDS], result: None };
+    const NONE: Call = Call { syscall: true, wide: [0; WORDS], shown: [0; WORDS], result: None, native: false };
     // One thread serves every fault, and no caller keeps a reference.
     static mut CURRENT: Call = NONE;
     static mut SAVED: BTreeMap<u32, Call> = BTreeMap::new();
@@ -473,13 +475,18 @@ mod calls {
         for (n, v) in r.mrs.iter_mut().enumerate() {
             *v = w.mrs[n] as u32;
         }
-        *current() = Call { syscall: w.label == super::FAULT_UNKNOWN_SYSCALL, wide: w.mrs, shown: r.mrs, result: None };
+        *current() = Call { syscall: w.label == super::FAULT_UNKNOWN_SYSCALL, wide: w.mrs, shown: r.mrs, result: None, native: false };
         let _ = SLOT_FAULT_EP;
         r
     }
     /// The fault being served, in full.
     pub fn wide() -> [u64; WORDS] {
         current().wide
+    }
+    /// The message being served is a native app's call, which `wide` has as a
+    /// fault's words (arch/native.rs `message`).
+    pub fn native(wide: [u64; WORDS]) {
+        *current() = Call { syscall: true, wide, shown: wide.map(|v| v as u32), result: None, native: true };
     }
     /// The 32-bit words the dispatcher is given for it.
     pub fn show(mrs: &[u32; 16]) {
@@ -496,9 +503,18 @@ mod calls {
     fn widen(call: &Call, mrs: &[u32], out: &mut [u64; WORDS]) -> usize {
         super::super::arch::enter64::widen(call.syscall, &call.wide, &call.shown, mrs, call.result, out)
     }
+    /// The words that go to the thread, in `out`, and how many.
+    fn answer(call: &Call, mrs: &[u32], out: &mut [u64; WORDS]) -> usize {
+        if !call.native {
+            return widen(call, mrs, out);
+        }
+        let two = super::super::arch::native::answer(&call.wide, &call.shown, mrs, call.result);
+        out[..2].copy_from_slice(&two);
+        2
+    }
     pub fn reply(mrs: &[u32]) {
         let mut out = [0u64; WORDS];
-        let n = widen(current(), mrs, &mut out);
+        let n = answer(current(), mrs, &mut out);
         reply64(&out[..n]);
     }
     /// The 64-bit words an answer of `mrs` would give the thread waiting on
@@ -519,7 +535,7 @@ mod calls {
     pub fn send(cap: u32, mrs: &[u32]) {
         let call = saved().remove(&cap).unwrap_or(NONE);
         let mut out = [0u64; WORDS];
-        let n = widen(&call, mrs, &mut out);
+        let n = answer(&call, mrs, &mut out);
         send64(cap, &out[..n]);
     }
 }
