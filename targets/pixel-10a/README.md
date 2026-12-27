@@ -1,6 +1,6 @@
 # Google Pixel 10a
 
-**Experimental. This port has never run on a real phone.** It starts, shows Home and answers to touch in an emulator of the Pixel 10a that was written for it from the same public descriptions as the drivers, so a mistake in those would be in both. Treat the first start on a phone as a test of the port, on a phone you can afford to lose.
+**Experimental. This port has never run on a real phone.** It starts, shows Home and answers to touch in [an emulator of the Pixel 10a](emulator/README.md) that was written for it from the same public descriptions as the drivers, so a mistake in those would be in both. Treat the first start on a phone as a test of the port, on a phone you can afford to lose.
 
 The Pixel 10a (`stallion`) has Google's Tensor G4 (`zumapro`): eight 64-bit processors, 8 GB of memory and a 1080 × 2424 panel.
 
@@ -28,7 +28,9 @@ It needs what the other seL4 targets need ([main README](../../README.md)) and n
 
 ## Try it
 
-The image is started from the phone's memory with `fastboot boot`: nothing is flashed, nothing VioletOS keeps is written to the phone's own storage, and the next restart brings Android back.
+Without a phone, in a window on a Mac: [emulator/](emulator/README.md).
+
+On a phone, the image is started from the phone's memory with `fastboot boot`: nothing is flashed, nothing VioletOS keeps is written to the phone's own storage, and the next restart brings Android back.
 
 1. **Unlocking the bootloader erases the phone.** Copy off what you need first. Then, in Android, turn on Developer options › OEM unlocking and run `adb reboot bootloader` and `fastboot flashing unlock`. (Some phones sold by a carrier cannot be unlocked.)
 2. `fastboot boot build/sel4/pixel/boot.img`
@@ -97,7 +99,7 @@ Every driver reaches its registers through one trait ([regs.rs](regs.rs)), so [t
 
 ## Where the numbers come from
 
-Addresses, registers and their meaning are facts read from the sources below and written anew here. None of their code is in this repository: most of it is under the GPL, and VioletOS is not.
+Addresses, registers and their meaning are facts read from the sources below and written anew here. None of their code is in this repository: most of it is under the GPL, and VioletOS is not. (Only [emulator/](emulator/README.md#licence) is, because its model of the phone is built into QEMU. It has none of their code either.)
 
 - **The device tree and the kernel's drivers** Google publishes for the Tensor G4: [device trees](https://android.googlesource.com/kernel/devices/google/zumapro/), [the 9a's board](https://android.googlesource.com/kernel/devices/google/tegu/), [display](https://android.googlesource.com/kernel/google-modules/display/samsung/), [touch](https://android.googlesource.com/kernel/google-modules/touch/focaltech_touch/), [power controller and chip](https://android.googlesource.com/kernel/google-modules/soc/gs/).
 - **How the 10a differs from the 9a**, and what was seen on a real one: [omamobile's notes](https://github.com/omamobile/omamobile/pull/1184), and [a log of a real Pixel 10a's start](https://github.com/user-attachments/files/26271600/Kernel.crash.2790969f0483.txt) (its memory, processors, interrupt controller and clock).

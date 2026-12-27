@@ -1,0 +1,408 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+What the Pixel 10a's model needs in QEMU 11.2.0: itself in the build; vCPU and main threads that macOS does not put off;
+the accesses to devices that Apple's processors describe no further; and a window that is a phone and not a machine.
+
+--- a/accel/hvf/hvf-accel-ops.c
++++ b/accel/hvf/hvf-accel-ops.c
+@@ -59,6 +59,7 @@
+ #include "system/hvf.h"
+ #include "system/hvf_int.h"
+ #include <mach/mach_time.h>
++#include <pthread/qos.h>
+ 
+ HVFState *hvf_state;
+ 
+@@ -157,6 +158,9 @@
+     int r;
+ 
+     assert(hvf_enabled());
++
++    /* A phone someone touches and listens to: on a busy Mac an ordinary thread waits up to 75 ms. */
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+ 
+     rcu_register_thread();
+ 
+--- a/configs/devices/aarch64-softmmu/default.mak
++++ b/configs/devices/aarch64-softmmu/default.mak
+@@ -10,3 +10,4 @@
+ # CONFIG_SBSA_REF=n
+ # CONFIG_NPCM8XX=n
+ CONFIG_VMAPPLE=n
++CONFIG_PIXEL10A=y
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -774,3 +774,12 @@
+     default y
+     depends on TCG && ARM
+     select AXIADO_SOC
++
++config PIXEL10A
++    bool
++    default y
++    depends on TCG && AARCH64
++    select ARM_GIC
++    select ARM_GICV3
++    select ARM_GICV5
++    select ARM_TIMER
+--- a/hw/arm/meson.build
++++ b/hw/arm/meson.build
+@@ -12,6 +12,8 @@
+ arm_common_ss.add(when: 'CONFIG_NPCM8XX', if_true: files('npcm8xx.c', 'npcm8xx_boards.c'))
+ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
+ arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
++arm_common_ss.add(when: 'CONFIG_PIXEL10A', if_true: [files('pixel10a.c', 'pixel10a-app.c', 'pixel10a-sound.m'),
++  dependency('appleframeworks', modules: ['AudioToolbox', 'AVFoundation', 'Foundation'])])
+ arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
+ arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
+ arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
+--- a/pythondeps.toml
++++ b/pythondeps.toml
+@@ -36,10 +36,7 @@
+ # only include dependencies that can be guaranteed via configure from
+ # system packages, or python packages we vendor.
+ [tooling]
+-"qemu.qmp" = { accepted = ">=0.0.5", installed = "0.0.6" }
+-"qemu" = { path = "python/" }
+-"setuptools" = { accepted = ">=63.1.0" }
+-"wheel" = { accepted = ">=0.41.2" }
++# (Without what only QEMU's own test tools need: that would be fetched, and not in a fixed version.)
+ # pip should be guaranteed by mkvenv, this is merely a sanity check for
+ # which version we are counting on being present.
+ "pip" = { accepted = ">=23.2.1" }
+--- a/system/main.c
++++ b/system/main.c
+@@ -39,12 +39,17 @@
+ 
+ #ifdef CONFIG_DARWIN
+ #include <CoreFoundation/CoreFoundation.h>
++#include <pthread/qos.h>
++#include "../hw/arm/pixel10a.h"
+ #endif
+ 
+ static void *qemu_default_main(void *opaque)
+ {
+     int status;
+ 
++#ifdef CONFIG_DARWIN
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
+     replay_mutex_lock();
+     bql_lock();
+     status = qemu_main_loop();
+@@ -68,6 +73,9 @@
+ 
+ int main(int argc, char **argv)
+ {
++#ifdef CONFIG_DARWIN
++    pixel_app(&argc, &argv);
++#endif
+     qemu_init(argc, argv);
+ 
+     /*
+--- a/target/arm/hvf/hvf.c
++++ b/target/arm/hvf/hvf.c
+@@ -2346,6 +2346,81 @@
+     }
+ }
+ 
++/*
++ * The Pixel 10a's model: accesses to devices the processor describes no further (with writeback, of
++ * pairs, of vector registers), read from the instruction itself. A phone just does them.
++ */
++static bool plain_access(CPUState *cpu, AddressSpace *as, hwaddr ipa)
++{
++    CPUARMState *env = cpu_env(cpu);
++    uint32_t insn;
++    cpu_synchronize_state(cpu);
++    if (cpu_memory_rw_debug(cpu, env->pc, (uint8_t *)&insn, 4, false)) {
++        return false;
++    }
++    unsigned rt = extract32(insn, 0, 5), rn = extract32(insn, 5, 5), rt2 = extract32(insn, 10, 5);
++    bool v = extract32(insn, 26, 1), load, sign = false;
++    unsigned bytes, regs = 1, size = extract32(insn, 30, 2), opc = extract32(insn, 22, 2);
++    int64_t step = 0;
++    if ((insn & 0x3a000000) == 0x28000000) {
++        regs = 2;
++        load = opc & 1;
++        if (!v && size == 1) {
++            return false;
++        }
++        bytes = v ? 4 << size : size ? 8 : 4;
++        if (extract32(insn, 23, 1)) {
++            step = (int64_t)sextract32(insn, 15, 7) * bytes;
++        }
++    } else if ((insn & 0x3a000000) == 0x38000000) {
++        bytes = v && opc >= 2 ? 16 : 1 << size;
++        load = v ? opc & 1 : opc != 0;
++        sign = !v && opc >= 2;
++        if (!extract32(insn, 24, 1) && !extract32(insn, 21, 1) && extract32(insn, 10, 1)) {
++            step = sextract32(insn, 12, 9);
++        }
++    } else {
++        return false;
++    }
++    for (unsigned r = 0; r < regs; r++) {
++        unsigned n = r ? rt2 : rt;
++        uint64_t d[2] = { 0, 0 };
++        if (!load) {
++            if (v) {
++                memcpy(d, aa64_vfp_qreg(env, n), 16);
++            } else {
++                d[0] = n < 31 ? env->xregs[n] : 0;
++            }
++        }
++        for (unsigned at = 0; at < bytes; at += 8) {
++            unsigned len = MIN(bytes, 8);
++            hwaddr to = ipa + r * bytes + at;
++            if (load) {
++                address_space_read(as, to, MEMTXATTRS_UNSPECIFIED, &d[at / 8], len);
++            } else {
++                address_space_write(as, to, MEMTXATTRS_UNSPECIFIED, &d[at / 8], len);
++            }
++        }
++        if (load) {
++            if (v) {
++                memcpy(aa64_vfp_qreg(env, n), d, 16);
++            } else if (n < 31) {
++                if (sign) {
++                    d[0] = sextract64(d[0], 0, bytes * 8);
++                    if (opc == 3) {
++                        d[0] = (uint32_t)d[0];
++                    }
++                }
++                env->xregs[n] = d[0];
++            }
++        }
++    }
++    if (step) {
++        env->xregs[rn] += step;
++    }
++    return true;
++}
++
+ static int hvf_handle_exception(CPUState *cpu, hv_vcpu_exit_exception_t *excp)
+ {
+     CPUARMState *env = cpu_env(cpu);
+@@ -2456,7 +2531,15 @@
+          * TODO: ISV will be 0 for SIMD or SVE accesses.
+          * Inject the exception into the guest.
+          */
+-        assert(isv);
++        if (!isv) {
++            if (!plain_access(cpu, as, ipa)) {
++                cpu_synchronize_state(cpu);
++                error_report("no syndrome for the access to %#llx at pc %#llx", (long long)ipa, (long long)env->pc);
++                abort();
++            }
++            advance_pc = true;
++            break;
++        }
+ 
+         /*
+          * Emulate MMIO.
+--- a/ui/cocoa.m
++++ b/ui/cocoa.m
+@@ -51,6 +51,7 @@
+ #include "qemu/error-report.h"
+ #include <Carbon/Carbon.h>
+ #include "hw/core/cpu.h"
++#include "../hw/arm/pixel10a.h"
+ 
+ #ifndef MAC_OS_VERSION_14_0
+ #define MAC_OS_VERSION_14_0 140000
+@@ -174,6 +175,12 @@
+     QemuCocoaView
+  ------------------------------------------------------
+ */
++static NSString *pixelTitle(void)
++{
++    return [NSString stringWithFormat:@"%s%s", qemu_name ?: "QEMU", pixel_headphones ? " \u00b7 headphones in" : ""];
++}
++static void pixelTitleChanged(void);
++
+ @interface QemuCocoaView : NSView
+ {
+     QEMUScreen screen;
+@@ -509,7 +516,10 @@
+         [[self window] setContentSize:[self fixAspectRatio:[self screenSafeAreaSize]]];
+         [[self window] center];
+     } else {
+-        [[self window] setContentSize:[self fixAspectRatio:[self frame].size]];
++        /* always from the screen: a second picture of another shape must not shrink the window further */
++        NSSize room = [([[self window] screen] ?: [NSScreen mainScreen]) visibleFrame].size;
++        [[self window] setContentSize:[self fixAspectRatio:NSMakeSize(room.width * 0.9, room.height * 0.9)]];
++        [[self window] center];
+     }
+ }
+ 
+@@ -951,15 +961,22 @@
+ 
+ - (void) handleMouseEvent:(NSEvent *)event button:(InputButton)button down:(bool)down
+ {
++    if (getenv("PIXEL_TOUCHES")) {
++        NSPoint q = [event locationInWindow];
++        fprintf(stderr, "window: button %s at %.0f, %.0f, grabbed %d, absolute %d, view %.0f x %.0f\n", down ? "down" : "up", q.x, q.y, isMouseGrabbed, isAbsoluteEnabled, [self frame].size.width, [self frame].size.height);
++    }
++    if (!isMouseGrabbed && isAbsoluteEnabled && down) {
++        [self grabMouse]; /* a touch counts from the first click on */
++    }
+     if (!isMouseGrabbed) {
+         return;
+     }
+ 
++    [self handleMouseEvent:event]; /* the place first: a finger comes down where the pointer is */
+     with_bql(^{
+         qemu_input_queue_btn(dcl.con, button, down);
++        qemu_input_event_sync();
+     });
+-
+-    [self handleMouseEvent:event];
+ }
+ 
+ - (void) handleMouseEvent:(NSEvent *)event
+@@ -1002,6 +1019,11 @@
+ - (void) mouseMoved:(NSEvent *)event
+ {
+     [self handleMouseEvent:event];
++}
++
++- (BOOL) acceptsFirstMouse:(NSEvent *)event
++{
++    return isAbsoluteEnabled;
+ }
+ 
+ - (void) mouseDown:(NSEvent *)event
+@@ -1057,10 +1079,7 @@
+ {
+     COCOA_DEBUG("QemuCocoaView: grabMouse\n");
+ 
+-    if (qemu_name)
+-        [[self window] setTitle:[NSString stringWithFormat:@"QEMU %s - (Press  " UC_CTRL_KEY " " UC_ALT_KEY " G  to release Mouse)", qemu_name]];
+-    else
+-        [[self window] setTitle:@"QEMU - (Press  " UC_CTRL_KEY " " UC_ALT_KEY " G  to release Mouse)"];
++    [[self window] setTitle:pixelTitle()];
+     [self hideCursor];
+     CGAssociateMouseAndMouseCursorPosition(isAbsoluteEnabled);
+     isMouseGrabbed = TRUE; // while isMouseGrabbed = TRUE, QemuCocoaApp sends all events to [cocoaView handleEvent:]
+@@ -1070,10 +1089,7 @@
+ {
+     COCOA_DEBUG("QemuCocoaView: ungrabMouse\n");
+ 
+-    if (qemu_name)
+-        [[self window] setTitle:[NSString stringWithFormat:@"QEMU %s", qemu_name]];
+-    else
+-        [[self window] setTitle:@"QEMU"];
++    [[self window] setTitle:pixelTitle()];
+     [self unhideCursor];
+     CGAssociateMouseAndMouseCursorPosition(TRUE);
+     isMouseGrabbed = FALSE;
+@@ -1153,6 +1169,51 @@
+ - (void)adjustSpeed:(id)sender;
+ @end
+ 
++static void pixelTitleChanged(void)
++{
++    dispatch_async(dispatch_get_main_queue(), ^{
++        [[cocoaView window] setTitle:pixelTitle()];
++    });
++}
++
++/*
++ * PIXEL_SELFTEST="4000 down .75 .40;4130 up .75 .40;6000 keydown 35 p;6100 keyup 35 p", for tests:
++ * milliseconds after the start, then an event for this window (parts of the picture from its top left, or a key code).
++ */
++static void selftest(void)
++{
++    const char *plan = getenv("PIXEL_SELFTEST");
++    if (!plan) {
++        return;
++    }
++    for (NSString *step in [[NSString stringWithUTF8String:plan] componentsSeparatedByString:@";"]) {
++        NSArray *w = [step componentsSeparatedByString:@" "];
++        /* dispatch_after may come a tenth late: a strict timer instead */
++        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, dispatch_get_main_queue());
++        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, [w[0] longLongValue] * NSEC_PER_MSEC), DISPATCH_TIME_FOREVER, 0);
++        dispatch_source_set_event_handler(timer, ^{
++            NSWindow *win = [cocoaView window];
++            NSSize size = [cocoaView frame].size;
++            NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
++            if ([w[1] isEqual:@"close"]) {
++                [win performClose:nil];
++                return;
++            }
++            if ([w[1] hasPrefix:@"key"]) {
++                [NSApp sendEvent:[NSEvent keyEventWithType:[w[1] isEqual:@"keydown"] ? NSEventTypeKeyDown : NSEventTypeKeyUp
++                    location:NSZeroPoint modifierFlags:0 timestamp:now windowNumber:[win windowNumber] context:nil
++                    characters:w[3] charactersIgnoringModifiers:w[3] isARepeat:NO keyCode:[w[2] intValue]]];
++                return;
++            }
++            NSEventType t = [w[1] isEqual:@"down"] ? NSEventTypeLeftMouseDown : [w[1] isEqual:@"up"] ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
++            [NSApp sendEvent:[NSEvent mouseEventWithType:t
++                location:NSMakePoint([w[2] doubleValue] * size.width, (1 - [w[3] doubleValue]) * size.height) modifierFlags:0
++                timestamp:now windowNumber:[win windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1]];
++        });
++        dispatch_resume(timer);
++    }
++}
++
+ @implementation QemuCocoaAppController
+ - (id) init
+ {
+@@ -1164,7 +1225,8 @@
+     if (self) {
+ 
+         // create a view and add it to the window
+-        cocoaView = [[QemuCocoaView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 640.0, 480.0)];
++        NSRect room = [[NSScreen mainScreen] visibleFrame];
++        cocoaView = [[QemuCocoaView alloc] initWithFrame:NSMakeRect(0.0, 0.0, room.size.width * 0.9, room.size.height * 0.9)];
+         if(!cocoaView) {
+             error_report("(cocoa) can't create a view");
+             exit(1);
+@@ -1180,7 +1242,8 @@
+         }
+         [window setAcceptsMouseMovedEvents:YES];
+         [window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+-        [window setTitle:qemu_name ? [NSString stringWithFormat:@"QEMU %s", qemu_name] : @"QEMU"];
++        [window setTitle:pixelTitle()];
++        pixel_title_changed = pixelTitleChanged;
+         [window setContentView:cocoaView];
+         [window makeKeyAndOrderFront:self];
+         [window center];
+@@ -1213,7 +1276,14 @@
+ - (void)applicationDidFinishLaunching: (NSNotification *) note
+ {
+     COCOA_DEBUG("QemuCocoaAppController: applicationDidFinishLaunching\n");
++    /* Behind other windows it goes on: macOS would let it nap, and a busy Mac then stops the phone for half a minute. */
++    [[[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
++                                                    reason:@"The phone is on"] retain];
+     allow_events = true;
++    if (!getenv("PIXEL_QUIET")) {
++        [NSApp activateIgnoringOtherApps:YES];
++    }
++    selftest();
+ }
+ 
+ - (void)applicationWillTerminate:(NSNotification *)aNotification
+@@ -1501,19 +1571,10 @@
+     }
+ }
+ 
+-/* Verifies if the user really wants to quit */
++/* Closing the window switches the phone off, without a question: what it saved stays */
+ - (BOOL)verifyQuit
+ {
+-    NSAlert *alert = [NSAlert new];
+-    [alert autorelease];
+-    [alert setMessageText: @"Are you sure you want to quit QEMU?"];
+-    [alert addButtonWithTitle: @"Cancel"];
+-    [alert addButtonWithTitle: @"Quit"];
+-    if([alert runModal] == NSAlertSecondButtonReturn) {
+-        return YES;
+-    } else {
+-        return NO;
+-    }
++    return YES;
+ }
+ 
+ /* The action method for the About menu item */

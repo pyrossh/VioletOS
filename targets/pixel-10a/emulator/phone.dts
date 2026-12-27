@@ -1,0 +1,75 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
+ * What the bootloader of a Pixel 10a tells an image about the phone, as far as the loader reads it (../fdt.rs): the
+ * model, the memory, the places in it that somebody else has, and the panel. Facts from the device tree Google
+ * publishes for the phone, and from a real one's bootloader log for the two places of the secure world (../README.md,
+ * "Where the numbers come from"). A real phone's tree is much larger, and Google's.
+ */
+/dts-v1/;
+
+/ {
+	model = "ZUMA PRO STALLION MP on ZUMA PRO";
+	compatible = "google,ZUMA PRO STALLION", "google,ZUMA PRO";
+	#address-cells = <2>;
+	#size-cells = <1>;
+
+	chosen {
+		bootargs = "console=null exynos_drm.panel_name=google-staea androidboot.slot_suffix=_a";
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x80000000>, <0x8 0x80000000 0x80000000>,
+		      <0x9 0x00000000 0x80000000>, <0x9 0x80000000 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* small memories of other processors on the chip */
+		modem-audio@197fd000 { reg = <0x0 0x197fd000 0x3000>; };
+		usb@17bb5000 { reg = <0x0 0x17bb5000 0xb000>; };
+		usb@17bc0000 { reg = <0x0 0x17bc0000 0x40000>; };
+
+		clock-table@90000000 { reg = <0x0 0x90000000 0x60000>; };
+		security-chip@90200000 { reg = <0x0 0x90200000 0x3ff000>; };
+		security-chip@905ff000 { reg = <0x0 0x905ff000 0x1000>; };
+		signal-processor@91300000 { reg = <0x0 0x91300000 0x60000>; };
+		fences@91360000 { reg = <0x0 0x91360000 0x20000>; };
+		fences@91380000 { reg = <0x0 0x91380000 0x20000>; };
+		signal-processor@91400000 { reg = <0x0 0x91400000 0x900000>; };
+		signal-processor@91d00000 { reg = <0x0 0x91d00000 0x300000>; };
+		signal-processor@92000000 { reg = <0x0 0x92000000 0x400000>; };
+		tensor-processor@92e00000 { reg = <0x0 0x92e00000 0x1200000>; };
+		audio-processor@94000000 { reg = <0x0 0x94000000 0x3000000>; };
+		usb@97000000 { reg = <0x0 0x97000000 0x400000>; };
+
+		secure-world@b6200000 { reg = <0x0 0xb6200000 0x9e00000>; };
+		secure-log@c3000000 { reg = <0x0 0xc3000000 0x80000>; };
+		secure-world@e0000000 { reg = <0x0 0xe0000000 0x3800000>; };
+
+		/* what Android keeps for the report of a crash */
+		header@d8100000 { reg = <0x0 0xd8100000 0x10000>; };
+		events@d8110000 { reg = <0x0 0xd8110000 0x700000>; };
+		s2d@d8810000 { reg = <0x0 0xd8810000 0x1800000>; };
+		arrays@da010000 { reg = <0x0 0xda010000 0xa00000>; };
+		arrays@daa10000 { reg = <0x0 0xdaa10000 0xa00000>; };
+		cache@db410000 { reg = <0x0 0xdb410000 0x1100000>; };
+		cache@dc510000 { reg = <0x0 0xdc510000 0x1100000>; };
+		bcm@dd610000 { reg = <0x0 0xdd610000 0x400000>; };
+		bus@dda10000 { reg = <0x0 0xdda10000 0x10000>; };
+		s2d@dda20000 { reg = <0x0 0xdda20000 0x600000>; };
+
+		modem@e8000000 { reg = <0x0 0xe8000000 0x2000000>; };
+		modem@ea400000 { reg = <0x0 0xea400000 0xc00000>; };
+		modem@f6200000 { reg = <0x0 0xf6200000 0x1000>; };
+
+		snapshot@fd3f0000 { reg = <0x0 0xfd3f0000 0xe000>; };
+		kernel-info@fd3fe000 { reg = <0x0 0xfd3fe000 0x1000>; };
+		last-words@fd3ff000 { reg = <0x0 0xfd3ff000 0x400000>; };
+		bootloader-log@fd800000 { reg = <0x0 0xfd800000 0x100000>; };
+	};
+};

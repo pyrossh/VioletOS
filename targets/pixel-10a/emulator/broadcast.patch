@@ -1,0 +1,24 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+seL4 for the emulator: a page's old translation is taken from all processors by one instruction that reaches them all,
+instead of a message to each. Emulated processors are slow to answer such messages, and the start unmaps many pages.
+
+--- a/include/arch/arm/arch/machine/tlb.h
++++ b/include/arch/arm/arch/machine/tlb.h
+@@ -37,14 +37,12 @@
+ 
+ static inline void invalidateTranslationSingle(vptr_t vptr)
+ {
+-    invalidateTranslationSingleLocal(vptr);
+-    SMP_COND_STATEMENT(doRemoteInvalidateTranslationSingle(vptr, MASK(CONFIG_MAX_NUM_NODES)));
++    asm volatile("dsb ish; tlbi vae1is, %0; dsb ish; isb" :: "r"(vptr) : "memory");
+ }
+ 
+ static inline void invalidateTranslationASID(hw_asid_t hw_asid)
+ {
+-    invalidateTranslationASIDLocal(hw_asid);
+-    SMP_COND_STATEMENT(doRemoteInvalidateTranslationASID(hw_asid, MASK(CONFIG_MAX_NUM_NODES)));
++    asm volatile("dsb ish; tlbi aside1is, %0; dsb ish; isb" :: "r"((word_t)hw_asid << 48) : "memory");
+ }
+ 
+ static inline void invalidateTranslationAll(void)
