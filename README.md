@@ -157,7 +157,7 @@ targets/
   qemu/               QEMU backends (audio, power, touch fixture) and the QEMU test suites
   moto-g-play-2024/   Moto G Play image builder, Chipone touch, UFS storage and Qualcomm Wi-Fi
   moto-g-pure/        Moto G Pure backends: Wi-Fi driver, lwIP and WPA2, audio, eMMC, power; handset tests
-  pixel-10a/          Google Pixel 10a (experimental): loader, display, touch, power and image builder
+  pixel-10a/          Google Pixel 10a (experimental): loader, display, touch, power and image builder; emulator/, the phone in a window on a Mac (GPL)
   board/              Board descriptions (Moto G Pure, QEMU): memory map and device windows as data
   qemu64/             The QEMU target: the kernel's entry stub, a bootstrap task, and stack.py, the whole system for QEMU
   mac-simulator/      The native SDL simulator
