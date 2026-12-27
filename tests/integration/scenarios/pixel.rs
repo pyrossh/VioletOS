@@ -101,10 +101,17 @@ impl Phone {
         }
         p.supplies.extend([(0x12e, 0x3c), (0x143, 0x2c), (0x200, 2), (0x201, 0x11)]);
         p.chip.extend([(0xa3, 0x56), (0x9f, 0x72)]);
+        p.r.insert(touch_power::POWER, 1);
+        // As a start before this one left it.
+        touch_power::INTERRUPT.set_function(&mut p, regs::Pin::INTERRUPT);
         p
     }
     fn get(&self, pa: u32) -> u32 {
         self.r.get(&pa).copied().unwrap_or(0)
+    }
+    /// The phone would not answer there.
+    fn has_power(&self, pa: u32) {
+        assert!(!(0x1100_0000..0x1120_0000).contains(&pa) || self.get(touch_power::POWER) & 1 != 0, "{pa:x} has no power");
     }
     /// The power controller's side of the rings.
     fn doorbell(&mut self) {
@@ -186,6 +193,7 @@ impl Phone {
 
 impl Regs for Phone {
     fn r32(&mut self, pa: u32) -> u32 {
+        self.has_power(pa);
         match pa - (pa & 0xffff) {
             spi::PORT => match pa - spi::PORT {
                 0x14 => (self.back.len() as u32) << 15 | (self.fifo.len() as u32) << 6,
@@ -201,6 +209,7 @@ impl Regs for Phone {
         }
     }
     fn w32(&mut self, pa: u32, value: u32) {
+        self.has_power(pa);
         if pa == i2c::PORT + 0x24 {
             // What happened is taken back by writing it.
             let was = self.get(pa);
@@ -456,25 +465,32 @@ fn a_tap_beside_a_resting_thumb_counts_and_the_thumb_does_not_take_over_again() 
 #[test]
 fn touch_is_released_from_reset_only_with_its_two_supplies_right() {
     let reset = touch_power::RESET;
+    let told = |p: &mut Phone| touch_power::INTERRUPT.function(p) == regs::Pin::INTERRUPT;
     let mut p = Phone::new();
     assert_eq!(touch_power::wake(&mut p), Ok(()));
+    assert!(told(&mut p), "the Touch service may use the bus");
     assert_eq!(p.switched, [(0x12e, 0xbc), (0x143, 0xac)], "each switched on, its voltage as it was");
     assert!(reset.high(&mut p) && reset.function(&mut p) == regs::Pin::OUTPUT);
     // Awake already: nothing is switched.
     p.switched.clear();
     assert_eq!(touch_power::wake(&mut p), Ok(()));
     assert!(p.switched.is_empty());
+    // The bootloader left its bus without power: no register there is touched (the model minds).
+    let mut p = Phone::new();
+    p.r.insert(touch_power::POWER, 0);
+    assert_eq!(touch_power::wake(&mut p), Err(touch_power::Problem::Off));
+    assert!(p.switched.is_empty() && !reset.high(&mut p) && !told(&mut p));
     // Another voltage than the part's own: left alone, and the controller stays held.
     let mut p = Phone::new();
     p.supplies.insert(0x143, 0x3f);
     assert_eq!(touch_power::wake(&mut p), Err(touch_power::Problem::Logic(acpm::SupplyError::Voltage(2275))));
     assert_eq!(p.switched, [(0x12e, 0xbc)]);
-    assert!(!reset.high(&mut p));
+    assert!(!reset.high(&mut p) && !told(&mut p));
     // A power controller that says nothing, or whose table is not one.
     let mut p = Phone::new();
     p.silent = true;
     assert!(matches!(touch_power::wake(&mut p), Err(touch_power::Problem::Analog(acpm::SupplyError::Message(acpm::Error::Silent)))));
-    assert!(p.us < 1_000_000 && !reset.high(&mut p));
+    assert!(p.us < 1_000_000 && !reset.high(&mut p) && !told(&mut p));
     for (at, v) in [(TABLE + 8, 0x7fff_0000), (TABLE + 24, 1), (acpm::SRAM + CHANNELS + 2 * 72 + 4 * 13, 0), (acpm::SRAM + CHANNELS + 2 * 72 + 4 * 6, 0x5_7ff0)] {
         let mut p = Phone::new();
         p.r.insert(at, v);

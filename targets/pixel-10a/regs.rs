@@ -34,6 +34,13 @@ pub trait Regs {
     }
 }
 
+/// Does a block of the chip have power? `status` is its word at the power controller, which always
+/// has. Asked before a block's first register is touched: one without power may never answer, and
+/// the phone would stand still without a word.
+pub fn powered(r: &mut impl Regs, status: u32) -> bool {
+    r.r32(status) & 1 != 0
+}
+
 /// In a clock's registers: the hardware decides.
 pub const BY_ITSELF: u32 = 1 << 28;
 /// Open a clock's gate, and keep it open.

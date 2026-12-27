@@ -2,7 +2,7 @@ diff --git a/src/arch/arm/64/idle.c b/src/arch/arm/64/idle.c
 index 0e71036..2a56072 100644
 --- a/src/arch/arm/64/idle.c
 +++ b/src/arch/arm/64/idle.c
-@@ -11,15 +11,12 @@
+@@ -11,15 +11,17 @@
  /** DONT_TRANSLATE */
  void NORETURN NO_INLINE VISIBLE halt(void)
  {
@@ -14,7 +14,12 @@ index 0e71036..2a56072 100644
 -#ifdef CONFIG_DEBUG_BUILD
 -    debug_printKernelEntryReason();
 -#endif
-+    printf("halting -> PSCI reset...\n");
++    /* What the last exception was, where it came, and for which address. */
++    word_t esr, elr, far;
++    MRS("esr_el1", esr);
++    MRS("elr_el1", elr);
++    MRS("far_el1", far);
++    printf("halting (esr %lx, elr %lx, far %lx) -> PSCI reset...\n", esr, elr, far);
  #endif
 +    register unsigned long x0 __asm__("x0") = 0x84000009ul;
 +    __asm__ volatile("dsb sy; smc #0" :: "r"(x0) : "memory");

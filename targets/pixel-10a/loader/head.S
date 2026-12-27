@@ -159,10 +159,29 @@ fault:
 
     .balign 2048
 vectors:
-    .rept   16
+    .rept   7
     b       fault
     .balign 128
     .endr
+    mrs     x0, esr_el1             // an SError: `refused` alone lets one in, and this is its answer
+    ret
+    .balign 128
+    .rept   8
+    b       fault
+    .balign 128
+    .endr
+
+// refused(): was an access refused since the last look? The phone may say so late, with an SError,
+// which waits until here. Its syndrome, or 0.
+    .globl refused
+refused:
+    mov     x0, #0
+    dsb     sy
+    isb
+    msr     daifclr, #4
+    isb
+    msr     daifset, #4
+    ret
 
 // The other processors arrive here from the firmware (PSCI), as this one did, with x0 = their
 // number; caches off, no stack. `handoff` (main.rs) was written back to memory for them.

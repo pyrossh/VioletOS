@@ -61,10 +61,11 @@ adb shell cat /sys/fs/pstore/console-ramoops-0       # the same alone; may need 
 | Seen | Likely |
 | --- | --- |
 | `fastboot` refuses the image, or Android starts at once | The bootloader. [silo-phone](https://github.com/leanplusplus/silo-phone) starts its own image on a Pixel 10a this way, but a relative of this phone, the Pixel 9 Pro XL, [is said not to](https://github.com/luisyr1/komodo-postmarketos) |
-| Nothing but the bootloader's picture | The loader did not run, or found no picture to write on. The log says which |
+| Nothing but the bootloader's picture, or a dark screen | The loader did not run, or found no picture to write on. The log says which |
 | `the image was damaged on its way here` | The bootloader wrote into it. One place [is known](https://github.com/SimplyLuma/linux/commit/05fdba3), and `loader/link.ld` leaves it free |
 | `… is taken by …`, `no memory for …` | Another bootloader version reserves other memory. `memory.rs` holds the places |
-| `4 …`, then nothing, or a restart after some seconds | The kernel or the supervisor. The log's last lines say how far it came. If they say `home: shown`, the system runs and only the display (`dpu.rs`) does not |
+| `(AN ACCESS WAS REFUSED …)` under a step | A register that step uses is not where or what it was taken for. The phone goes on without that access |
+| `4 …`, then nothing, or a restart after some seconds | The kernel or the supervisor. The log's last lines say how far it came, and `halting (…)` where and why the kernel stopped. If they say `home: shown`, the system runs and only the display (`dpu.rs`) does not |
 
 ## What is missing
 

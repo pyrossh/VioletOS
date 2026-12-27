@@ -9,6 +9,9 @@ use super::regs::Regs;
 pub const DECON: u32 = 0x1947_0000;
 pub const DPP: u32 = 0x1990_0000;
 pub const DSIM: u32 = 0x1944_0000;
+/// The power of the two parts of the chip they are in (DPUB, and DPUF0 for DPP).
+#[allow(dead_code)] // the loader asks; the Display service starts only where it was on
+pub const POWER: [u32; 2] = [0x1546_1d04, 0x1546_1d84];
 
 const GLOBAL: u32 = DECON + 0x20;
 /// Command mode, and the controller on (both of its switches).
@@ -104,8 +107,8 @@ pub fn run(r: &mut impl Regs) {
 
 /// Show `at` instead, with rows `stride` bytes apart, from the next frame on; the size stays.
 /// The pixels must be in memory already; their fourth byte says nothing (XRGB). `at` is a physical
-/// address: on the Pixel 9 Pro XL, which has this chip too, the bootloader leaves the display
-/// controller's own address translation off. Not seen on a 10a yet.
+/// address, as silo-phone gives them on a 10a: the bootloader leaves the display controller's own
+/// translation off.
 pub fn show(r: &mut impl Regs, at: u32, stride: u32) {
     r.set(DPP_FORMAT, 0x3f << 8, 4 << 8);
     r.w32(DPP_WIDTH, stride / 4);

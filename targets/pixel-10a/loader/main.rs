@@ -45,6 +45,7 @@ use regs::Regs;
 extern "C" {
     fn translate(mair: u64, tcr: u64, ttbr0: u64, ttbr1: u64);
     fn firmware(function: u64, a: u64, b: u64, c: u64) -> i64;
+    fn refused() -> u64;
     fn secondary_entry();
     fn enter_kernel(number: u64) -> !;
     // payload.S (build.py)
@@ -179,13 +180,23 @@ fn say(colour: Option<u32>, words: core::fmt::Arguments) {
 }
 /// For the log only.
 macro_rules! log { ($($t:tt)*) => { say(None, format_args!($($t)*)) } }
-/// For the log and the screen.
-macro_rules! tell { ($($t:tt)*) => { say(Some(WHITE), format_args!($($t)*)) } }
+/// For the log and the screen: a step is done.
+macro_rules! tell { ($($t:tt)*) => { step(WHITE, format_args!($($t)*)) } }
 macro_rules! stop { ($($t:tt)*) => { stop(format_args!($($t)*)) } }
+
+/// The words of a step, and whether the phone refused one of its accesses. The phone goes on
+/// without it. Nothing after the loader would tell: seL4 holds such errors back for good.
+fn step(colour: u32, words: core::fmt::Arguments) {
+    say(Some(colour), words);
+    let what = unsafe { refused() };
+    if what != 0 {
+        say(Some(RED), format_args!("(AN ACCESS WAS REFUSED: {what:x})"));
+    }
+}
 
 /// Say why, leave time to read it, and restart.
 fn stop(why: core::fmt::Arguments) -> ! {
-    say(Some(RED), format_args!("STOPPED: {why}"));
+    step(RED, format_args!("STOPPED: {why}"));
     say(Some(RED), format_args!("Restarting in 30 s"));
     Phone.us(30_000_000);
     unsafe { firmware(SYSTEM_RESET, 0, 0, 0) };
@@ -269,6 +280,10 @@ fn place(name: &str, s: Span, bytes: &[u8]) {
 
 /// The bootloader's picture becomes ours to write words on, and the panel shows it.
 fn find_screen(maps: &mut mmu::Maps) {
+    if !dpu::POWER.iter().all(|&part| regs::powered(&mut Phone, part)) {
+        // Nothing here could switch the panel on again.
+        stop!("the bootloader switched the display off");
+    }
     let p = match dpu::picture(&mut Phone) {
         Ok(p) => p,
         Err(e) => return log!("no picture to write on: {e:?}"),
@@ -465,7 +480,7 @@ extern "C" fn loader_main(tree: u64, image: u64, image_end: u64, level: u64) -> 
     match touch_power::wake(&mut Phone) {
         Ok(()) => tell!("2 TOUCH IS ON"),
         // The phone starts without it: the buttons work, and the log says what was wrong.
-        Err(e) => say(Some(RED), format_args!("2 NO TOUCH: {e:?}")),
+        Err(e) => step(RED, format_args!("2 NO TOUCH: {e:?}")),
     }
 
     unsafe { handoff.kernel = load(maps) };
