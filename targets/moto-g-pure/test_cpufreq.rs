@@ -174,22 +174,18 @@ fn the_vendor_speed_bins() {
     assert_eq!(tables::L[4][0], Point { khz: 900_000, uv: 600_000, postdiv: 2, clkdiv: 1 });
 }
 
-/// The loader's hand-off as boot/loader/loader.c builds it, read from that
-/// file: which property words it copies, in order.
-fn loader_devinfo_words() -> Vec<usize> {
-    let src = include_str!("../../boot/loader/loader.c");
-    let at = src.find("static void devinfo_handoff").expect("devinfo_handoff in loader.c");
-    let list = &src[at..];
-    let open = list.find("words[").unwrap();
-    let body = &list[list[open..].find('{').unwrap() + open + 1..];
-    let body = &body[..body.find('}').unwrap()];
-    body.split(',').map(|w| w.trim().parse().unwrap()).collect()
-}
+#[path = "../../boot/loader/device_tree.rs"]
+#[allow(dead_code)]
+mod device_tree;
+#[path = "../../boot/loader/handoff.rs"]
+#[allow(dead_code)]
+mod handoff;
+mod memory;
+/// Which of the property's words the loader hands over, in order.
+use handoff::DEVINFO;
 
 #[test]
 fn the_bin_words_come_from_the_loaders_hand_off() {
-    let words = loader_devinfo_words();
-    assert_eq!(words.len(), 14);
     // A property of 201 words (this phone's length, `hw10` 0xc9) whose
     // word i is i, except the two the vendor reads: data word 30 (the
     // segment) is the property's word 31, data word 132 ("ly") its word 133.
@@ -199,14 +195,14 @@ fn the_bin_words_come_from_the_loaders_hand_off() {
     let mut out = [0u32; 16];
     out[0] = DEVINFO_MAGIC;
     out[1] = prop.len() as u32;
-    for (i, &w) in words.iter().enumerate() {
+    for (i, &w) in DEVINFO.iter().enumerate() {
         out[2 + i] = prop[w];
     }
     assert_eq!(devinfo_bin_words(&out), Some((1, 1)));
     assert_eq!(devinfo_bin_words(&out).and_then(|(s, l)| checked_level(s, l)), Some(4));
     // A segment one word off would be the neighbours' (30 or 32): never these.
     prop[31] = 31;
-    for (i, &w) in words.iter().enumerate() {
+    for (i, &w) in DEVINFO.iter().enumerate() {
         out[2 + i] = prop[w];
     }
     assert_eq!(devinfo_bin_words(&out), Some((31, 1)));

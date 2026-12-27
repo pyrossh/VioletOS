@@ -41,7 +41,7 @@ pub fn address_entropy(mac: &mut [u8; 6]) -> bool {
 }
 
 /// This unit's serial-number hash from the supervisor (RADIO_STATION_ADDRESS,
-/// boot/loader/loader.c serial_handoff): the same at every boot, so the
+/// boot/loader/handoff.rs `serial`): the same at every boot, so the
 /// Wi-Fi address made from it is too (wlan_axi.rs `stable_address`).
 pub fn station_seed() -> Option<u64> {
     use crate::protocol::{Message, GET, OK};

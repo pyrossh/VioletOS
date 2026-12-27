@@ -1,9 +1,9 @@
-/* The AArch64 handset loader (loader64.S, loader.c): an arm64 Image that LK
+/* The AArch64 handset loader (loader64.S, loader.rs): an arm64 Image that LK
    decompresses to the boot header's kernel_addr, 0x40080000. */
 ENTRY(_start)
 SECTIONS {
  . = 0x40080000;
- /* Zero-initialized statics are part of the image: nothing clears .bss before C runs. */
+ /* Zero-initialized statics are part of the image: nothing clears .bss before `prepare` runs. */
  .image : { *(.head) *(.text*) *(.rodata*) *(.data*) *(.got*) *(.bss*) *(COMMON) . = ALIGN(16); . += 65536; stack_end = .;
             *(.payload) . = ALIGN(4096); }
  image_size = SIZEOF(.image);

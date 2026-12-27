@@ -151,7 +151,7 @@ fn cut(k: &mut Kernel) -> Result<Pool, i32> {
     let files = HEAP_PAGES + sys::MANAGER_HEAP_PAGES..kept;
     let mut index = 0u32;
     // Pieces the supervisor did not give (an empty slot: on the 64-bit
-    // handset, a piece a reservation touches on this unit, moto_pool.h).
+    // handset, a piece a reservation touches on this unit, memory.rs).
     // The first holds the heaps and the last the /apps image: both needed.
     let mut absent = [(0u32, 0u32); 32];
     let mut absent_n = 0;

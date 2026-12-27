@@ -15,6 +15,9 @@ mod console;
 #[allow(dead_code)] // flips and brightness are the Display service's
 mod dpu;
 mod elf;
+#[path = "../../../boot/loader/device_tree.rs"]
+#[allow(dead_code)] // fdt.rs reads it in one pass
+mod device_tree;
 #[path = "../fdt.rs"]
 mod fdt;
 #[path = "../i2c.rs"]

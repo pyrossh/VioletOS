@@ -165,13 +165,13 @@ class Supervisor(unittest.TestCase):
             handset = boards.load("xt2163dl")
             for name in boards.names():
                 self.assertEqual(boards.fact_errors(boards.load(name), repo), [])
-            loader = repo / "boot/loader/loader.c"
-            loader.write_text(loader.read_text().replace("fb = 0x79450000", "fb = 0x79460000"))
+            memory = repo / "targets/moto-g-pure/memory.rs"
+            memory.write_text(memory.read_text().replace("Range(0x7945_0000", "Range(0x7946_0000"))
             errors = boards.fact_errors(handset, repo)
             self.assertEqual(len(errors), 1)
             self.assertIn("0x79460000", errors[0])
             # A fact the check can no longer find is an error too, not a silent pass.
-            loader.write_text(loader.read_text().replace("open_base", "apps_base"))
+            memory.write_text(memory.read_text().replace("OPEN: Range", "APPS: Range"))
             self.assertEqual(len(boards.fact_errors(handset, repo)), 2)
             for name, file in boards.KERNEL_RAM.items():
                 dts = repo / file

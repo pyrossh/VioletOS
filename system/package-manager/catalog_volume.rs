@@ -40,7 +40,7 @@ fn newest(records: &[Option<Entry>; 2]) -> usize {
     (records[1].map(|r| r.generation) > records[0].map(|r| r.generation)) as usize
 }
 #[no_mangle]
-unsafe extern "C" fn volume_load(ptr: *mut u8) -> u32 {
+pub unsafe extern "C" fn volume_load(ptr: *mut u8) -> u32 {
     let Some(mut d) = Disk::open() else { return 0 };
     let Ok(records) = entries(&mut d) else {
         return 0;

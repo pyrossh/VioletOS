@@ -4,7 +4,7 @@ Everything else that waves 1 and 2 checked in QEMU is a host integration test
 now (tests/integration, seconds; docs/test-map.md lists where each assertion
 went). What is here needs the real kernel, the real MMU or the boot path.
 
-Verified boot first (targets/qemu64/verify.c), four short boots to the entry
+Verified boot first (targets/qemu64/verify.rs), four short boots to the entry
 stub's line: the image starts; a changed kernel byte, a changed root task byte
 and a rollback floor above its version are refused.
 
@@ -598,7 +598,7 @@ def serial_boot(image, until, seconds=20):
 
 
 def verified_boot(original):
-    """Verified boot (targets/qemu64/verify.c in the entry stub): the image as
+    """Verified boot (targets/qemu64/verify.rs in the entry stub): the image as
     built starts, and one changed byte in the kernel or the root task, or a
     rollback floor above the image's version, stops it at the refusal line
     (boot/loader/verified.rs reasons 7, 8 and 5), before the kernel runs. Each

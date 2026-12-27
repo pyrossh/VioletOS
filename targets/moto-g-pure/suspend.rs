@@ -56,7 +56,7 @@ pub const SPM_START: u32 = 0x80;
 const SUSPEND_BY_DEADLINES: u32 = 0x100;
 /// The SPM's registers, read-only (Power's window at 0x09004000).
 const SPM: usize = 0x09004000;
-/// The loader's DRAM hand-off (boot/loader/loader.c dram_handoff), in the
+/// The loader's DRAM hand-off (boot/loader/handoff.rs `dram`), in the
 /// loader's last page.
 const DRAM_HANDOFF: usize = 0x09fff000 + 0xb00;
 

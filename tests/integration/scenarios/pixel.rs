@@ -37,6 +37,7 @@ mod spi;
 #[path = "../../../targets/pixel-10a/touch_power.rs"]
 mod touch_power;
 
+use super::handoff::{device_tree, words, Node};
 use memory::Span;
 use regs::Regs;
 
@@ -606,60 +607,18 @@ fn keys_read_as_pressed_when_their_pins_are_low() {
 
 /// A device tree as the Pixel's bootloader hands it over: addresses in two words, sizes in one.
 fn tree(model: &str, ram: &[(u64, u32)], reserved: &[(u64, u32)]) -> Vec<u8> {
-    let (mut s, mut names) = (Vec::new(), Vec::new());
-    fn word(s: &mut Vec<u8>, v: u32) {
-        s.extend(v.to_be_bytes());
-    }
-    fn padded(s: &mut Vec<u8>, b: &[u8]) {
-        s.extend(b);
-        s.resize(s.len().next_multiple_of(4), 0);
-    }
-    fn node(s: &mut Vec<u8>, name: &str) {
-        word(s, 1);
-        padded(s, &[name.as_bytes(), b"\0"].concat());
-    }
-    let mut prop = |s: &mut Vec<u8>, name: &str, value: &[u8]| {
-        word(s, 3);
-        word(s, value.len() as u32);
-        word(s, names.len() as u32);
-        names.extend([name.as_bytes(), b"\0"].concat());
-        padded(s, value);
-    };
-    let reg = |list: &[(u64, u32)]| list.iter().flat_map(|&(a, n)| [&a.to_be_bytes()[..], &n.to_be_bytes()].concat()).collect::<Vec<u8>>();
-    node(&mut s, "");
-    prop(&mut s, "#address-cells", &2u32.to_be_bytes());
-    prop(&mut s, "#size-cells", &1u32.to_be_bytes());
-    prop(&mut s, "model", &[model.as_bytes(), b"\0"].concat());
-    node(&mut s, "chosen");
-    prop(&mut s, "bootargs", b"a=1 exynos_drm.panel_name=old b exynos_drm.panel_name=google-staea\0");
-    prop(&mut s, "linux,initrd-start", &0x8600_0000u32.to_be_bytes());
-    prop(&mut s, "linux,initrd-end", &0x8700_0000u32.to_be_bytes());
-    word(&mut s, 2);
-    node(&mut s, "memory@80000000");
-    prop(&mut s, "device_type", b"memory\0");
-    prop(&mut s, "reg", &reg(ram));
-    word(&mut s, 2);
-    node(&mut s, "reserved-memory");
-    prop(&mut s, "#address-cells", &2u32.to_be_bytes());
-    prop(&mut s, "#size-cells", &1u32.to_be_bytes());
-    for r in reserved {
-        node(&mut s, "one");
-        prop(&mut s, "reg", &reg(&[*r]));
-        word(&mut s, 2);
-    }
-    word(&mut s, 2);
-    word(&mut s, 2);
-    word(&mut s, 9);
-    let (structure, strings) = (40 + 32, 40 + 32 + s.len() as u32);
-    let mut d = Vec::new();
-    for v in [0xd00d_feed, strings + names.len() as u32, structure, strings, 40, 17, 16, 0, names.len() as u32, s.len() as u32] {
-        word(&mut d, v);
-    }
-    // One range in the list before the tree, and its end.
-    d.extend([0x9000_0000u64, 0x6_0000, 0, 0].iter().flat_map(|v| v.to_be_bytes()));
-    d.extend(s);
-    d.extend(names);
-    d
+    let reg = |list: &[(u64, u32)]| ("reg", list.iter().flat_map(|&(a, n)| words(&[(a >> 32) as u32, a as u32, n])).collect());
+    let cells = || vec![("#address-cells", words(&[2])), ("#size-cells", words(&[1]))];
+    Node("", [cells(), vec![("model", [model.as_bytes(), b"\0"].concat())]].concat(), vec![
+        Node("chosen", vec![
+            ("bootargs", b"a=1 exynos_drm.panel_name=old b exynos_drm.panel_name=google-staea\0".to_vec()),
+            ("linux,initrd-start", words(&[0x8600_0000])),
+            ("linux,initrd-end", words(&[0x8700_0000])),
+        ], vec![]),
+        Node("memory@80000000", vec![("device_type", b"memory\0".to_vec()), reg(ram)], vec![]),
+        Node("reserved-memory", cells(), reserved.iter().map(|&r| Node("one", vec![reg(&[r])], vec![])).collect()),
+    ])
+    .flat(&[(0x9000_0000, 0x6_0000)])
 }
 
 const RAM: [(u64, u32); 4] = [(0x8000_0000, 0x8000_0000), (0x8_8000_0000, 0x8000_0000), (0x9_0000_0000, 0x8000_0000), (0x9_8000_0000, 0x8000_0000)];

@@ -11,11 +11,11 @@ the boot history and the two catalog banks.
   0x40080000; README.md "Boot path" has the measurements).
 - The kernel is the delta-checked seL4 (kernel/sel4/aarch64, --target moto: the
   factory device tree, the 13 MHz timer, EL1).
-- The loader is boot/loader/loader64.S with loader.c: the handoff checks, panel
+- The loader is boot/loader/loader64.S with loader.rs: the handoff checks, panel
   detection, radio profile, firmware staging, catalog bank and boot history
   (stages 21-23), then the drop to EL1, the boot page tables and the kernel's
   elfloader-style entry.
-- Verified boot: loader.c `verified()` checks the kernel and the supervisor
+- Verified boot: loader.rs `verified` checks the kernel and the supervisor
   against a manifest signed for MOTO (link_loader signs it for the kernel it
   links); a refusal is boot stage 90 + the reason. No stored floor (LK keeps
   none). Accepted and refused on the phone (README, Boot path).
@@ -28,7 +28,7 @@ DIR/packages/NAME.vpk, and no image.
 The timekeeper runs as on QEMU: the kernel gives the EL0 physical timer to the
 supervisor's threads only (kernel/sel4/aarch64 ellis-timer.patch), so services
 and the Open Runtime sleep. --probe-stage N makes the loader set the RTC
-fast-boot flag and reset at its stage N (1 entered C, 2 handoff checked, 3 boot
+fast-boot flag and reset at its stage N (1 entered `prepare`, 2 handoff checked, 3 boot
 history open, 4 about to enter the kernel), for bring-up without a console.
 """
 import argparse
@@ -83,8 +83,8 @@ def kernel_image(elf):
     return data, span, entry, vbase
 
 
-def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
-    """Link the loader (loader64.S, loader.c, libfdt, the boot history) in `work`
+def link_loader(out, work, kernel_elf, cores=None):
+    """Link the loader (loader64.S and loader.a) in `work`
     around `kernel_elf` and the root task, firmware and flags the build left in
     `out`: (Image bytes, the addresses it was linked with). The handset build
     calls it with its kernel; targets/moto-g-pure/test_boot.py with QEMU's (the same loader and supervisor on QEMU's interrupt controller)."""
@@ -118,61 +118,39 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
         '.balign 8\nboot_tables: .incbin "boot-tables.bin"\nboot_tables_end:\n'
         f'.balign 8\n.global radio_firmware,radio_firmware_end\nradio_firmware: .incbin "{out / "wifi-firmware.bin"}"\n'
         'radio_firmware_end:\n')
-    # Verified boot (loader.c verified(), boot/loader/verified.rs): the loader
-    # starts the kernel and the supervisor only if they match a manifest
-    # signed for the handset ("MOTO") by a key the supervisor's build pins,
-    # signed here for the kernel this loader carries (test_boot.py links
-    # QEMU's). The /apps ramdisk is bound in a release or with
-    # VIOLET_BOOT_BIND_APPS=1. No stored rollback floor: LK keeps none.
-    verified = saved.get("verified")
-    manifest = None
-    if verified:
-        from sign import config as signing_config
-        from boot_manifest import build as boot_manifest, verify as check_boot_manifest, system_version
-        signer = signing_config(REPO, "moto")
-        root = (out / "root.bin").read_bytes()
-        apps = (out / "initfs.cpio").read_bytes() if signer.release or os.environ.get("VIOLET_BOOT_BIND_APPS") == "1" else None
-        try:
-            version = system_version(root, os.environ.get("VIOLET_SYSTEM_VERSION"), signer.release)
-        except ValueError as e:
-            sys.exit(f"verified boot: {e}")
-        manifest = boot_manifest(signer, version, kernel_data, root, apps)
-        check_boot_manifest(manifest, signer.keys, "moto", kernel_data, root, apps, require_apps=signer.release)
-        (work / "boot-manifest.bin").write_bytes(manifest)
-        with (work / "payload.S").open("a") as payload:
-            payload.write('.balign 8\n.global boot_manifest,boot_manifest_end\nboot_manifest: .incbin "boot-manifest.bin"\n'
-                          'boot_manifest_end:\n')
+    # Verified boot (loader.rs `verified`): the loader starts the kernel and
+    # the supervisor only if they match a manifest signed for the handset
+    # ("MOTO") by a key the supervisor's build pins, signed here for the kernel
+    # this loader carries (test_boot.py links QEMU's). The /apps ramdisk is
+    # bound in a release or with VIOLET_BOOT_BIND_APPS=1. No stored rollback
+    # floor: LK keeps none.
+    from sign import config as signing_config
+    from boot_manifest import build as boot_manifest, verify as check_boot_manifest, system_version
+    signer = signing_config(REPO, "moto")
+    root = (out / "root.bin").read_bytes()
+    apps = (out / "initfs.cpio").read_bytes() if signer.release or os.environ.get("VIOLET_BOOT_BIND_APPS") == "1" else None
+    try:
+        version = system_version(root, os.environ.get("VIOLET_SYSTEM_VERSION"), signer.release)
+    except ValueError as e:
+        sys.exit(f"verified boot: {e}")
+    manifest = boot_manifest(signer, version, kernel_data, root, apps)
+    check_boot_manifest(manifest, signer.keys, "moto", kernel_data, root, apps, require_apps=signer.release)
+    (work / "boot-manifest.bin").write_bytes(manifest)
+    with (work / "payload.S").open("a") as payload:
+        payload.write('.balign 8\n.global boot_manifest,boot_manifest_end\nboot_manifest: .incbin "boot-manifest.bin"\n'
+                      'boot_manifest_end:\n')
     places = {"KERNEL_PA": KERNEL_PA, "KERNEL_STAGE": KERNEL_STAGE, "KERNEL_FILE": len(kernel_data),
               "KERNEL_SPAN": kernel_span, "TABLES_PA": TABLES_PA, "TABLE_LOWER": lower, "TABLE_UPPER": upper,
               "ROOT_PA": ROOT_PA, "ROOT_PA_START": ROOT_PA, "ROOT_PA_END": ROOT_PA + ROOT_BYTES,
               "ROOT_PV_OFFSET": ROOT_PA - 0x100000, "ROOT_ENTRY": root_entry, "KERNEL_ENTRY": kernel_entry}
-    loader_defines = defines + [f"-D{k}={v:#x}" for k, v in places.items()] + (["-DVIOLET_VERIFIED_BOOT"] if verified else [])
-    if probe_stage is not None:
-        loader_defines.append(f"-DVIOLET_PROBE64_STAGE={probe_stage}")
-    fdt = REPO / "build/sel4/dtc-1.7.2/libfdt"
-    ndk = cc.parent.parent / "sysroot/usr/include"
-    if not ndk.is_dir():
-        nb = tc.ndk_bin_dir()
-        if nb:
-            ndk = nb.parent / "sysroot/usr/include"
-    headers = ["-I" + str(fdt)]
-    if ndk.is_dir():
-        headers += ["-isystem", ndk / "aarch64-linux-android", "-isystem", ndk]
-    else:
-        musl_sys = tc.find_musl_sysroot(repo=REPO)
-        if musl_sys:
-            headers += ["-isystem", musl_sys / "include"]
-    objects = []
-    for source in [REPO / "boot/loader/loader64.S", REPO / "boot/loader/loader.c",
-                   work / "payload.S"] + \
-            [fdt / (n + ".c") for n in ("fdt", "fdt_ro", "fdt_check", "fdt_addresses")]:
-        obj = "loader-" + source.name + ".o"
-        run(common + loader_defines + headers + ["-c", source, "-o", obj])
-        objects.append(obj)
-    objects += [out / "loader-history.a", out / "packages/strings.o"]
-    objects.extend(Path(o) for o in verified or [])
-    run([ld, "--gc-sections", "-z", "max-page-size=4096", f"--defsym=ROOT_PA={ROOT_PA:#x}", "-T",
-         REPO / "boot/loader/loader64.ld", *objects, "-o", "loader.elf"])
+    loader_defines = defines + [f"-D{k}={v:#x}" for k, v in places.items()]
+    for source in [REPO / "boot/loader/loader64.S", work / "payload.S"]:
+        run(common + loader_defines + ["-c", source, "-o", "loader-" + source.name + ".o"])
+    # The numbers loader.rs reads as the addresses of these names.
+    numbers = [f"--defsym={name}={value:#x}" for name, value in
+               {"KERNEL_STAGE": KERNEL_STAGE, "ROOT_PA": ROOT_PA, "ROOT_BYTES": ROOT_BYTES, "TABLES_PA": TABLES_PA}.items()]
+    run([ld, "--gc-sections", "-z", "max-page-size=4096", *numbers, "-T", REPO / "boot/loader/loader64.ld",
+         "loader-loader64.S.o", "loader-payload.S.o", out / "loader.a", out / "packages/strings.o", saved["crypto"], "-o", "loader.elf"])
     run([objcopy, "-O", "binary", "loader.elf", "Image"])
     image = (work / "Image").read_bytes()
     loader_symbols = qemu64.symbols(nm, work / "loader.elf")
@@ -185,7 +163,7 @@ def link_loader(out, work, kernel_elf, probe_stage=None, cores=None):
         sys.exit("loader: the trampoline runs into the boot page tables")
     if "probe_vectors" in loader_symbols and (loader_symbols["probe_vectors"] - loader_symbols["trampoline64"]) % 2048:
         sys.exit("loader: the probe's vectors are not 2 KiB aligned in the trampoline's copy")
-    if manifest is not None and (image.count(manifest) != 1 or "verified_boot" not in loader_symbols):
+    if image.count(manifest) != 1 or "verified_boot" not in loader_symbols:
         sys.exit("verified boot: the handset's loader does not carry its manifest once and the check")
     return image, places
 
@@ -270,6 +248,7 @@ def build(out, stock_path, probe_stage=None):
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
     sys.path.insert(0, str(REPO / "services/radio"))
     from build_tls import build as build_crypto
+    crypto = build_crypto(REPO, out, common)[1]
     rust = stack.rust_flags(rustc, boards.load("xt2163dl"))
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     # The display engine's IOMMU table (engine.rs).
@@ -278,11 +257,13 @@ def build(out, stock_path, probe_stage=None):
         key = list(signer.keys[DEVELOPER_KEY_ID])
         (out / "developer_key.rs").write_text(f"pub const DEVELOPER_KEY: [u8; {len(key)}] = {key};\n")
         options.append("developer_key")
-    # The loader's one Rust library: the boot history and, verified boot
-    # (link_loader), verified_entry.rs with the supervisor's pinned keys.
-    for name, flags in [("loader-history.a", ["--cfg", "loader_trace", "--cfg", "package_catalog", "--cfg", "loader_verified"]),
-                        ("root-history.a", ["--cfg", "package_catalog"])]:
-        run(rust + ["--crate-type=staticlib", "--cfg", "boot_trace", *flags, HERE / "boot_trace.rs", "-o", name])
+    # The boot history for the supervisor, and the loader, which has it too.
+    history = [*rust, "--crate-type=staticlib", "--cfg", "boot_trace", "--cfg", "package_catalog"]
+    run([*history, HERE / "boot_trace.rs", "-o", "root-history.a"])
+    if probe_stage is not None:
+        history += ["--cfg", "fastboot_at"]
+        os.environ["VIOLET_PROBE64_STAGE"] = str(probe_stage)
+    run([*history, "--cfg", "loader_trace", REPO / "boot/loader/loader.rs", "-o", "loader.a"])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(
         run, rust, cc, incs, out, "xt2163dl", options, {"VIOLET_DEVELOPER_KEY_RS": str(out / "developer_key.rs")})
@@ -290,7 +271,7 @@ def build(out, stock_path, probe_stage=None):
                                  ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
                                  "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
     run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
-         "catalog.o", "root-history.a", "package-verify.o", "m4u.o", build_crypto(REPO, out, common)[1],
+         "catalog.o", "root-history.a", "package-verify.o", "m4u.o", crypto,
          "-o", "root.elf"])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])
     root = (out / "root.bin").read_bytes()
@@ -298,10 +279,8 @@ def build(out, stock_path, probe_stage=None):
     if len(root) > ROOT_BYTES - 8192:
         sys.exit(f"root.bin is {len(root)} bytes: under 8192 bytes would be left for the root task's stack")
     print(sign_summary(signer))
-    # The loader's verified-boot check (link_loader): verified_entry.rs, in
-    # loader-history.a, over the same BearSSL objects as the supervisor's.
-    verified = [str(build_crypto(REPO, out, common)[1])]
-    (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc), "verified": verified}) + "\n")
+    # What link_loader needs: the flags, and the supervisor's BearSSL, which the loader checks signatures with.
+    (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc), "crypto": str(crypto)}) + "\n")
 
     # The open apps (the handset's set), gzip in the ramdisk.
     from build_initfs import main as build_initfs
@@ -309,7 +288,7 @@ def build(out, stock_path, probe_stage=None):
     sys.path.insert(0, str(HERE))
     from wifi_firmware import prepare_wifi
     prepare_wifi(Path(stock_path).parent, out / "wifi-firmware.bin")
-    image, places = link_loader(out, out, kernel / "kernel.elf", probe_stage)
+    image, places = link_loader(out, out, kernel / "kernel.elf")
     kernel_data = (out / "kernel.bin").read_bytes()
     kernel_span = places["KERNEL_SPAN"]
 

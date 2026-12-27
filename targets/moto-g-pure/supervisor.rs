@@ -19,6 +19,7 @@ mod connectivity;
 mod developer;
 mod engine;
 mod load_meter;
+mod memory;
 mod monitor;
 mod platform;
 mod radio_window;
@@ -254,22 +255,13 @@ fn free((offset, word): (usize, u32)) -> bool {
     handoff(offset) == word
 }
 
-/// The pool: 2 GiB of DRAM beyond the kernel's in 21 pieces, each aligned to its size, in its
-/// order (runtime/open/pages.rs BOARD_POOL_BITS_MOTO64 has the same sizes; the loader's table,
-/// with what the pieces avoid, is platform/sel4/board/moto_pool.h).
+/// The pool's pieces (memory.rs).
 ///
 /// Device memory is given out in ascending order, so the pieces below the framebuffer and at
 /// 0xa0000000-0xc0000000 are made first (`begin`), those in the open apps' window after the
 /// surfaces, and those above Camera's frames last. Only a piece the loader found free goes to
 /// the process manager; the others' slots stay empty.
-const POOL: [(u64, u32); 21] = [
-    (0xc800_0000, 27), // The heaps, inside the open apps' window.
-    (0x4800_0000, 27), (0x5000_0000, 28), (0x6000_0000, 28), (0x7000_0000, 25),
-    (0xa000_0000, 28), (0xb000_0000, 27), (0xb800_0000, 26), (0xbc00_0000, 25), (0xbe00_0000, 24),
-    (0xe080_0000, 23), (0xe100_0000, 24), (0xe200_0000, 25), (0xe400_0000, 26), (0xe800_0000, 27),
-    (0xf000_0000, 27), (0xf800_0000, 26), (0xfc00_0000, 25), (0xfe00_0000, 24), (0xff00_0000, 23),
-    (0xd000_0000, 28), // The unpacked /apps image, there too.
-];
+use memory::POOL;
 fn pool_free() -> u32 {
     if free(POOL_FREE) { handoff(POOL_FREE.0 + 4) } else { 0 }
 }
@@ -1046,7 +1038,7 @@ fn show_handoff() {
         }
         show(128 + i, &[note]);
     }
-    // The live reservations it saw (loader.c reserved_handoff).
+    // The live reservations it saw (boot/loader/handoff.rs `Reserved`).
     for i in 0..128 {
         show(256 + i, &[handoff(0x800 + 4 * i)]);
     }

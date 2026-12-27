@@ -221,15 +221,13 @@
     "kernel/sel4/aarch64/power_invoke.h": "ab3d0eb22dd83c3f7ee79b8371ea697a30a6ba1be2a2f67f319203871e8e20f5",
     "platform/sel4/board/wifi/power.h": "1ff4520fb5888e25ac5fb081799f831bf60bc75d6d482d912d4740d084064760",
     "kernel/sel4/aarch64/ellis-park.patch": "e9756990d1af1335f8b17d8f418d88134bc72b773a33a5a2711e2b825d45d011",
-    "platform/sel4/board/moto64-memory.dts": "d91bdc02830331da174214df20a6bb781940eab5b1cc3f4cdd55c5b89325c2b1",
+    "platform/sel4/board/moto64-memory.dts": "dffac9aba57a28a6886c87ee530f00ec1df5a8edfe21c0d2dab7df7c5658f654",
     "platform/sel4/board/qemu64-memory.dts": "bd7b8c38aca888b26f2afb69bdd97e275b84426ce2f33b30b60ff8b7659552c4",
     "kernel/sel4/aarch64/aarch64-8bit-asid.patch": "1fdd4cd9313a4f3dcf2fb2c9768476acdb74e999717cbcd52d91bdbc738f8dc5",
     "kernel/sel4/aarch64/ellis-dynamic-timer.patch": "e5c4324a5796dcc6abf2e27134afeb7d54e261f331dab7fa89cdc5ccee5b9826",
     "kernel/sel4/aarch64/gic-v3-mmio.py": "24f9ff9274122a345d77aaa6d3f92c0f6a15aca50852dd6936b8955d613475a9"
   },
-  "not_in_kernel": {
-    "platform/sel4/board/moto_pool.h": "The handset's app pool pieces, for the loader (user level)."
-  },
+  "not_in_kernel": {},
   "options": {
     "CMAKE_TOOLCHAIN_FILE": {
       "value": "upstream's llvm.cmake, in the prepared tree",

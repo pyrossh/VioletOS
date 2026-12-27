@@ -1,60 +1,23 @@
-//! The loader's verified-boot entry point (verified_boot), shared by
-//! verified_lib.rs (its own static library: the qemu64 entry stub) and the
-//! handset loader's one Rust
-//! library (targets/moto-g-pure/boot_trace.rs, `--cfg loader_verified`),
-//! which may hold only one panic handler.
+//! The loaders' verified-boot check (loader.rs, and targets/qemu64/verify.rs): verified.rs with the
+//! keys the image pins (image/packages/sign.py) and BearSSL's SHA-256 and P-256.
 include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 #[path = "verified.rs"]
 mod verified;
 
 #[path = "../../services/radio/bearssl.rs"]
 mod bearssl;
-use bearssl::{p256, sha256};
 
-/// What the loader passes: each image where it lies in memory.
-#[repr(C)]
-pub struct Images {
-    manifest: *const u8,
-    manifest_len: usize,
-    kernel: *const u8,
-    kernel_len: usize,
-    root: *const u8,
-    root_len: usize,
-    apps: *const u8,
-    apps_room: usize,
-    /// The bootloader's rollback floor record (verified.rs handoff_floor).
-    floor: [u32; 3],
-}
-
-/// 0 and the verified system version in `*version` when the images may be
-/// started; otherwise a verified::Refusal number, and nothing may start.
+/// Each image where it lies in memory, and the bootloader's rollback floor (verified.rs
+/// `handoff_floor`). The system version if all may start; otherwise the number of a
+/// `verified::Refusal`, and nothing may.
 ///
-/// # Safety
-/// Every pointer must be readable for its length; `version` writable.
+/// The builds look for this symbol: a loader that dropped the check has none.
 #[no_mangle]
-pub unsafe extern "C" fn verified_boot(images: *const Images, version: *mut u32) -> u32 {
-    let i = &*images;
-    let slice = |p: *const u8, n: usize| core::slice::from_raw_parts(p, n);
-    let verdict = verified::handoff_floor(i.floor).and_then(|floor| {
-        verified::check(
-            slice(i.manifest, i.manifest_len),
-            TARGET,
-            KEYS,
-            floor,
-            // A release loader starts no /apps image the release root did not sign.
-            RELEASE,
-            slice(i.kernel, i.kernel_len),
-            slice(i.root, i.root_len),
-            slice(i.apps, i.apps_room),
-            sha256,
-            p256,
-        )
-    });
-    match verdict {
-        Ok(v) => {
-            *version = v.version;
-            0
-        }
-        Err(why) => why as u32,
-    }
+#[inline(never)]
+pub fn verified_boot(manifest: &[u8], kernel: &[u8], root: &[u8], apps: &[u8], floor: [u32; 3]) -> Result<u32, u32> {
+    let floor = verified::handoff_floor(floor).map_err(|why| why as u32)?;
+    // A release loader starts no /apps image the release root did not sign.
+    verified::check(manifest, TARGET, KEYS, floor, RELEASE, kernel, root, apps, bearssl::sha256, bearssl::p256)
+        .map(|v| v.version)
+        .map_err(|why| why as u32)
 }

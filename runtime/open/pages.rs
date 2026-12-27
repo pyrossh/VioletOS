@@ -20,7 +20,7 @@ pub const MIB_PAGES: usize = (1 << 20) / PAGE;
 /// PROCMGR_BITS, the two must agree) and the sizes, as bit counts, of the
 /// pool untypeds the supervisor places at SLOT_POOL onwards (384 MiB, then
 /// 2 GiB on each phone). The Moto G Pure's are the pieces of
-/// platform/sel4/board/moto_pool.h, in its order; one the loader found
+/// targets/moto-g-pure/memory.rs `POOL`, in its order; one the loader found
 /// reserved on a unit arrives as an empty slot, and its pages are left out. Fogona's are the 6 pieces of targets/moto-g-play-2024/devices.rs
 /// (`fg_pool`), the Pixel's four of 512 MiB (targets/pixel-10a/supervisor.rs `POOL`).
 pub const BOARD_CNODE_BITS: [u32; 4] = [18, 20, 20, 20];

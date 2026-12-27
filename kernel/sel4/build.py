@@ -1,5 +1,4 @@
-"""The pinned upstream sources VioletOS is built from: seL4, dtc's libfdt, BearSSL,
-and for the handsets' Wi-Fi hostap and lwIP.
+"""The pinned upstream sources VioletOS is built from: seL4, BearSSL, and for the handsets' Wi-Fi hostap and lwIP.
 
 Each is downloaded once, checked against its SHA-256 and unpacked under
 build/sel4. The kernel itself is built by aarch64/build.py (QEMU and the
@@ -46,12 +45,12 @@ def source(package, destination):
             (Path(tmp) / name).rename(destination)
 
 def fetch_shared(radio=False):
-    """The pinned sources every target compiles against (dtc's libfdt, BearSSL);
+    """The pinned sources every target compiles against (BearSSL);
     with `radio`, also those of a handset's Radio service (hostap, lwIP)."""
     BUILD.mkdir(parents=True,exist_ok=True)
     with (BUILD / ".shared.lock").open("a+") as lf:
         fcntl.flock(lf, fcntl.LOCK_EX)
-        for package in (DTC, BEARSSL, *((HOSTAP, LWIP) if radio else ())):
+        for package in (BEARSSL, *((HOSTAP, LWIP) if radio else ())):
             source(package, BUILD / package[0])
 
 def update(path, data):

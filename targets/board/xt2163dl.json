@@ -89,7 +89,7 @@
       "open_apps": {
         "pa": "0xc0000000",
         "size": "0x20000000",
-        "what": "open apps: file system image and surfaces, then two pieces of the 2 GiB app pool (platform/sel4/board/moto_pool.h)"
+        "what": "open apps: file system image and surfaces, then two pieces of the 2 GiB app pool (targets/moto-g-pure/memory.rs)"
       },
       "camera": {
         "pa": "0xe0000000",

@@ -6,7 +6,7 @@
 // and the kernel's window. The kernel replaces both with its own tables.
 //
 // In the system image (stack.py) the stub then runs the verified-boot check
-// (verify.c, VERIFY_ENTRY) and stops if it refuses.
+// (verify.rs, VERIFY_ENTRY) and stops if it refuses.
 //
 // On entry to the kernel: x0, x1 the bootstrap task image's physical range,
 // x2 its physical minus virtual offset, x3 its entry point, x4 and x5 the
@@ -70,7 +70,7 @@ _start:
 3:  dsb     sy
     boot_mmu
 #ifdef VERIFY_ENTRY
-    // Verified boot (verify.c, the system image only): the kernel and the
+    // Verified boot (verify.rs, the system image only): the kernel and the
     // root task, where stage.S put them, against the signed boot manifest.
     // Refused, nothing starts. The check's Rust may use FP/SIMD registers.
     mov     x9, #(3 << 20)          // CPACR_EL1.FPEN: no FP/SIMD trap at EL1

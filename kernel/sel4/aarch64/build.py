@@ -205,7 +205,6 @@ def _kernel_cas_key(manifest, parent, target, stock, clang_bin, py):
         if not expected_pin or stock_sha != expected_pin:
             sys.exit("Kernel delta check failed: the factory boot image is not the one kernel/sel4/aarch64/delta.json pins")
     archive = parent.ensure_archive(parent.KERNEL)
-    dtc_archive = parent.ensure_archive(parent.DTC)
     # The kernel's own sources are the manifest's, below.
     scripts = [HERE / "build.py", HERE.parent / "build.py", HERE.parent / "delta.py", MANIFEST]
     parts = [
@@ -214,7 +213,6 @@ def _kernel_cas_key(manifest, parent, target, stock, clang_bin, py):
         cores(target),
         stock_sha,
         cas.sha256_file(archive),
-        cas.sha256_file(dtc_archive),
         cas.tool_version(clang_bin, "--version"),
         cas.tool_version(tc.find_cmake(repo=ROOT) or "cmake", "--version"),
         cas.tool_version(tc.find_ninja(repo=ROOT) or "ninja", "--version"),

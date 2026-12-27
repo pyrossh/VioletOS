@@ -1,4 +1,4 @@
-// The XT2163DL loader's entry (loader.c is the rest of it). MediaTek LK starts the kernel of a boot image whose
+// The XT2163DL loader's entry (loader.rs is the rest of it). MediaTek LK starts the kernel of a boot image whose
 // command line says bootopt=...,64N2 in AArch64, at EL2, with the MMU off,
 // x0 the device tree, and the Image (decompressed from Image.gz) at the
 // boot header's kernel_addr, 0x40080000 (targets/moto-g-pure/README.md,
@@ -10,7 +10,7 @@
 //   giving EL1 the timer, the GIC system registers and FP/SIMD;
 // - routes every exception to a TOPRGU reset, so a fault ends the try in
 //   seconds instead of the watchdog's half minute;
-// - runs loader.c's prepare(x0) at EL1, MMU and data cache off, I-cache on;
+// - runs loader.rs's prepare(x0) at EL1, MMU and data cache off, I-cache on;
 // - and holds the trampoline prepare() copies to 0x43000000 and jumps to: it
 //   moves the kernel into place, invalidates the caches, turns the MMU on
 //   with the boot page tables (targets/qemu64/image.py boot_tables, the

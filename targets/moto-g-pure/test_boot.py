@@ -1,6 +1,6 @@
 """Run the Moto G Pure's supervisor through launcher start on QEMU.
 
-The loader (loader64.S, loader.c) is relinked around a QEMU kernel with the
+The loader (loader64.S, loader.rs) is relinked around a QEMU kernel with the
 handset's memory map and cores (QEMU's interrupt controller and timer, the
 Wi-Fi extension's failing stubs); the supervisor, catalog and the open apps'
 image are the handset build's (targets/moto-g-pure/build64.py, make moto). QEMU starts the CPU at EL2

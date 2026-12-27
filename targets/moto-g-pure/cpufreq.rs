@@ -88,7 +88,7 @@ pub fn checked_level(segment: u32, ly: u32) -> Option<usize> {
     cpu_level(segment, ly).filter(|l| CHECKED_LEVELS.contains(l))
 }
 
-/// The loader's devinfo hand-off (boot/loader/loader.c `devinfo_handoff`, at
+/// The loader's devinfo hand-off (boot/loader/handoff.rs `devinfo`, at
 /// 0x43ffff60): "DEV" and 1 when LK passed `atag,devinfo`, the property's
 /// length in words, then its words 0-2, 31-35, 133-137 and 3. The vendor's
 /// data word i is the property's word i + 1, so the segment (data word 30)

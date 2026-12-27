@@ -362,7 +362,7 @@ const FG_DSI_ACK_ERR_STATUS: usize = 0x068;
 const FG_DSI_TRIG_CTRL: usize = 0x084;
 const FG_DSI_TRIG_DMA: usize = 0x090;
 /// Where the command packet stands: scanout 0 past its 720 x 1600 x 4 pixels (0x465000), still in
-/// the 64 KiB window mapped to Display and in the MDSS's 1:1 read-only view (loader.c, apps-smmu CB3).
+/// the 64 KiB window mapped to Display and in the MDSS's 1:1 read-only view (loader/loader.c, apps-smmu CB3).
 const FG_DSI_PACKET_OFF: usize = 0x46_8000;
 /// The panels' brightest and dimmest levels (stock dtbo).
 const FG_BL_MAX: u32 = 0x665;

@@ -3,7 +3,7 @@
 //!
 //! One uncached page of DRAM, in the window the loader stages Radio's firmware into and past that
 //! firmware's end. The loader keeps it, copies the previous boot's words to its second half
-//! (0x200 on) and clears the live ones (boot/loader/loader.c), so after a watchdog's reset `power
+//! (0x200 on) and clears the live ones (boot/loader/loader.rs), so after a watchdog's reset `power
 //! watch` (runtime/open/powerctl.rs) shows where every thread stood when the phone stopped. The
 //! DRAM loses a few bits across the reset (measured: about three in 512 bytes, single bits), so
 //! every slot is written twice, at its place and 0x400 on, and the reader shows where the two

@@ -17,7 +17,7 @@ Packages carry the architecture in their signed ABI word
 (image/packages/package_format.py ARCH_ABI), so the supervisor refuses one
 built for the retired 32-bit system.
 
-Verified boot is verify.c in the entry stub: a signed manifest for the kernel
+Verified boot is verify.rs in the entry stub: a signed manifest for the kernel
 and the supervisor, and the rollback floor. The user timer is the timekeeper's
 alone (kernel/sel4/aarch64/ellis-timer.patch); a kernel without the grant has
 none, and missing-protections.json, which test_system.py prints and checks,
@@ -179,8 +179,8 @@ def build(out):
             f_entry = pool.submit(run, common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader / "root64.S", "-o", "supervisor-entry.o"])
             f_sup = pool.submit(_cas_rust_step, "supervisor", supervisor.command("qemu64", ["test_isolation"] if isolation else []),
                                 REPO / supervisor.SOURCE, "supervisor.o", ("VIOLET_SEL4_RS",))
-            f_loader_v = pool.submit(_cas_rust_step, "loader-verified", ["--crate-type=staticlib"],
-                                     REPO / "boot/loader/verified_lib.rs", "loader-verified.a")
+            f_loader_v = pool.submit(_cas_rust_step, "verify", ["--crate-type=staticlib"],
+                                     REPO / "targets/qemu64/verify.rs", "verify.a")
             for fut in (f_pkg_v, f_vol, f_entry, f_sup, f_loader_v):
                 fut.result()
 
@@ -219,7 +219,7 @@ def build(out):
     def verify(kernel_image, root_window):
         signed = boot_manifest(signer, boot_version, kernel_image, root_window, apps)
         check_boot_manifest(signed, signer.keys, "qemu", kernel_image, root_window, apps, require_apps=signer.release)
-        return signed, ["loader-verified.a", bearssl_objs[1], "packages/strings.o"]
+        return signed, ["verify.a", bearssl_objs[1], "packages/strings.o"]
 
     entry = image.symbols(image._llvm_sibling(cc, "llvm-nm"), out / "root.elf")["_start"]
     kernel_bytes = image.boot_image(out, board, kernel, root.ljust(ROOT_BYTES, b"\0"), entry, image.c_flags(cc, board), run, verify)

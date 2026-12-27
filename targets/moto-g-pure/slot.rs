@@ -36,7 +36,7 @@
 //! slot-retry-count, and after the AArch64 handset build marked B
 //! (emmc.rs mark_running_slot, `--cfg slot_mark`) fastboot reported
 //! slot-successful:_b yes and stopped spending B's tries. The running slot
-//! comes from androidboot.slot_suffix (loader.c running_slot).
+//! comes from androidboot.slot_suffix (boot/loader/handoff.rs `slot`).
 //!
 //! What was NOT established from the files alone: that Motorola's bootloader
 //! (MBM-2.1, LK) reads this record rather than a private copy (the 3-bit

@@ -112,7 +112,7 @@ def assemble(regions, base):
 # Protections of VioletOS that an image can be built without: stack.py writes
 # the ones this image lacks to missing-protections.json, and test_system.py
 # prints and checks them, so a boot that passes every layer cannot read as one
-# with these protections. (Verified boot is always there: verify.c.)
+# with these protections. (Verified boot is always there: verify.rs.)
 NO_USER_TIMER = ("no user timer (KernelArmExportPTMRUser=OFF and no KernelEllisTimerGrant): the supervisor's timekeeper "
                  "and its stuck-WFI guard are compiled out, and the Open Runtime polls at a fixed priority instead of taking IRQ 30")
 

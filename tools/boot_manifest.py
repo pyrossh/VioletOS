@@ -30,7 +30,7 @@ MAGIC = b"VBM1"
 SIGNED = 128
 MANIFEST = SIGNED + 64
 APPS_BOUND = 1
-# Where tools/run.py puts the floor record for the QEMU loader (loader.c).
+# Where tools/run.py puts the floor record for the QEMU loader (targets/qemu64/verify.rs).
 FLOOR_ADDRESS = 0x47870000
 FLOOR_MAGIC = 0x4C464256  # "VBFL"
 STORED_MAGIC = b"VRF1"
@@ -126,8 +126,8 @@ def system_version(root_bin, requested=None, release=False):
     return version
 
 
-# Strings loader.c prints only from verified(): with --gc-sections they are
-# in the image only when the check is compiled in and called (from prepare()).
+# What the QEMU loader says of the check (targets/qemu64/verify.rs): not in an
+# image that lacks it.
 LOADER_MARKS = (b"VioletOS loader: verified boot, system version ", b"VioletOS loader: boot refused, reason ")
 
 
@@ -139,7 +139,7 @@ def check_loader(image, manifest):
         raise ValueError("the loader image does not carry its boot manifest exactly once")
     for mark in LOADER_MARKS:
         if mark not in image:
-            raise ValueError("the loader image does not run verified boot (VIOLET_VERIFIED_BOOT missing?)")
+            raise ValueError("the loader image does not run verified boot")
     if find(image) != parse(manifest):
         raise ValueError("the loader image's last boot manifest is not the signed one")
 

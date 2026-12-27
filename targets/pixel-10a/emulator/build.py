@@ -74,8 +74,8 @@ def prepare(work):
         os.environ["ANDROID_NDK_HOME"] = str(ndk)  # the one the repository pins, whichever this Mac uses for Android
     dtc = tc.find_dtc(repo=REPO)
     if dtc is None:
-        # Not installed: its source is there for libfdt, and this is a place the repository looks in.
-        PINNED.fetch_shared()
+        # Not installed: this is a place the repository looks in.
+        PINNED.source(PINNED.DTC, PINNED.BUILD / PINNED.DTC[0])
         run("make", "-s", "-C", PINNED.BUILD / PINNED.DTC[0], "V=1", "NO_PYTHON=1", "NO_YAML=1", "WARNINGS=", "dtc")
         dtc = tc.find_dtc(repo=REPO)
     os.environ["PATH"] = os.pathsep.join([str(dtc.parent), os.environ["PATH"], str(ninja.parent)])

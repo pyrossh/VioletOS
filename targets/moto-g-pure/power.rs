@@ -665,7 +665,7 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             [c.state as u32, c.writes, c.failures, u32::from(c.reg01), u32::from(c.reg04), 0, 0, 0, 0, 0, 0, 0]
         }
         12..=16 => {
-            // The loader's list of LK's I2C devices (boot/loader/loader.c i2c_handoff).
+            // The loader's list of LK's I2C devices (boot/loader/handoff.rs `i2c`).
             let mut w = [0; 12];
             let base = HANDOFF + 0xe00 + (page as usize - 12) * 48;
             for (i, v) in w.iter_mut().enumerate() {

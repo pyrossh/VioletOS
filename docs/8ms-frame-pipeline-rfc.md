@@ -67,7 +67,7 @@ Today, VioletOS interactions and renders feel slow and visually janky across bot
 ## Phased Milestones
 
 1. **Phase 1 — Zero-copy triple buffering & hardware VSync flip:**
-   - Carve 3 × 4.4 MiB buffers out of the bootloader's existing `0xfb0000` (15.69 MiB) reservation at `0x79450000` (`boot/loader/loader.c`).
+   - Carve 3 × 4.4 MiB buffers out of the bootloader's existing `0xfb0000` (15.69 MiB) reservation at `0x79450000` (`targets/moto-g-pure/memory.rs`).
    - Bring up `targets/moto-g-pure/disp_ovl.rs` in Display to flip `OVL_L0_ADDR` via `DISP_MUTEX0` on VSync IRQ, eliminating the 4.6 MiB memcpy, 71 D-cache clean syscalls (or restricting clean to dirty bounding rects / write-combining), and screen tearing.
    - Map built-in Display cached (or route built-in apps through an `OVL` hardware layer).
    - Quick Mac emulator fix: pass `SDL_RENDERER_PRESENTVSYNC` in `tools/emulator/viewer.c`, remove `SDL_Delay(32)`, and upload only dirty rows signaled by a shared sequence word.

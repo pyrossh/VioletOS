@@ -583,7 +583,7 @@ pub fn run() -> ! {
                 send(&out, len);
             }
             // The live memory reservations the loader saw (words
-            // 256-383, loader.c reserved_handoff): page p is "VRS" and p, then
+            // 256-383, boot/loader/handoff.rs `Reserved`): page p is "VRS" and p, then
             // fourteen words from word 14p (ten pages hold all 128).
             (0xc0, 0x5d, 0, page) if page < 10 => {
                 let mut out = [0; 60];

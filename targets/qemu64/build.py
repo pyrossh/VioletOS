@@ -106,8 +106,8 @@ def boot_image(out, board, kernel, root, root_entry, common, run, verify=None):
 
     `verify` (the system image, stack.py): verified boot. It is called as
     verify(kernel_image, root) and returns (the signed boot manifest for those
-    exact bytes, the objects of verified_lib.rs and its crypto); the entry stub
-    then runs verify.c with them before the kernel, and the build fails unless
+    exact bytes, the objects of verify.rs and its crypto); the entry stub then
+    runs `verify64` before the kernel, and the build fails unless
     the image carries that manifest once and the check's code."""
     regions = board["memory"]["regions"]
     address = lambda name, key="pa": boards.number(regions[name][key], name)
@@ -139,16 +139,15 @@ def boot_image(out, board, kernel, root, root_entry, common, run, verify=None):
         uart = boards.number(board["devices"]["uart"]["pa"], "uart")
         import boot_manifest
         places = {"UART_PA": uart, "FLOOR_PA": boot_manifest.FLOOR_ADDRESS, "KERNEL_PA": address("kernel"),
-                  "KERNEL_SIGNED": len(kernel_image), "ROOT_PA": address("root"), "ROOT_SIGNED": len(root),
+                  "KERNEL_END": address("kernel") + len(kernel_image), "ROOT_PA": address("root"), "ROOT_END": address("root") + len(root),
                   # The open apps' image, where tools/run.py loads it, and the most a bound manifest may cover there.
-                  "APPS_PA": address("initfs"), "APPS_ROOM": address("initfs", "size")}
-        run(common + [f"-D{name}={value:#x}" for name, value in places.items()] + ["-c", HERE / "verify.c", "-o", "verify.o"])
+                  "APPS_PA": address("initfs"), "APPS_END": address("initfs") + address("initfs", "size")}
         (out / "verify.ld").write_text(f"ENTRY(verify64)\nSECTIONS {{ . = {verifier_pa:#x}; .text : {{ KEEP(*(.text.verify64)) *(.text*) }} "
                                        ".rodata : { *(.rodata*) } .data : { *(.data*) *(.got*) } .bss : { *(.bss*) *(COMMON) } "
                                        f". = ALIGN(16); . += {VERIFIER_STACK:#x}; verify_stack = .; verify_end = .; "
                                        "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
-        run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "verify.ld", "verify.o", "verify-manifest.o",
-             "--start-group", *objects, "--end-group", "-o", "verify.elf"])
+        run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "verify.ld", "verify-manifest.o",
+             *(f"--defsym={name}={value:#x}" for name, value in places.items()), *objects, "-o", "verify.elf"])
         run([objcopy, "-O", "binary", "verify.elf", "verify.bin"])
         marks = symbols(_llvm_sibling(cc, "llvm-nm"), out / "verify.elf")
         # Its bss and stack are in the image, zeroed: nothing it reads is left from before.

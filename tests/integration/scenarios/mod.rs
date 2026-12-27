@@ -8,6 +8,7 @@ mod classic;
 mod closing;
 mod compositor;
 mod corewait;
+mod handoff;
 mod lifecycle;
 mod memory;
 mod procmgr;

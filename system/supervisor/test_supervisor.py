@@ -175,13 +175,10 @@ class Wiring(unittest.TestCase):
                 pieces = [w.caps.get(("PROCMGR", 16 + i)) for i in range(len(pool))]
                 self.assertEqual([w.objects[o]["bits"] for o, *_ in pieces], pool, name)
                 self.assertTrue(all(w.objects[o]["kind"] == "Untyped" for o, *_ in pieces))
-        # The Moto G Pure's loader says which of its pieces are free: none, here. The two have one table.
-        source = (build.REPO / "targets/moto-g-pure/supervisor.rs").read_text()
+        # The Moto G Pure's loader says which of its pieces are free: none, here.
+        source = (build.REPO / "targets/moto-g-pure/memory.rs").read_text()
         table = re.search(r"const POOL: [^=]*= \[(.*?)\n\];", source, re.S)[1]
-        table = [(int(pa.replace("_", ""), 16), int(bits)) for pa, bits in re.findall(r"\((0x[0-9a-f_]+), (\d+)\)", table)]
-        header = (build.REPO / "platform/sel4/board/moto_pool.h").read_text().split("moto_pool[] = {")[1].split("};")[0]
-        self.assertEqual(table, [(int(pa, 16), int(bits)) for pa, bits in re.findall(r"\{(0x[0-9a-f]+)u?, (\d+)\}", header)])
-        self.assertEqual([bits for _, bits in table], pools["xt2163dl"])
+        self.assertEqual([int(bits) for bits in re.findall(r"\(0x[0-9a-f_]+, (\d+)\)", table)], pools["xt2163dl"])
 
     def test_the_services_that_step_aside_may_come_back(self):
         # Bluetooth gathers its seed (services/bluetooth/seed.rs) and Files waits for Storage at
