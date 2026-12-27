@@ -1,5 +1,6 @@
 //! SpeexDSP 160 ms linear cancellation, delay alignment and residual suppression.
 //! Each 40 ms mic chunk is paired with the board's post-gain speaker samples.
+use std::alloc::Layout;
 use std::{
     f32::consts::PI,
     time::{Duration, Instant},
@@ -30,6 +31,33 @@ extern "C" {
     fn speex_echo_state_destroy(s: State);
     fn speex_echo_ctl(s: State, cmd: i32, arg: *mut i32) -> i32;
     fn speex_echo_cancellation(s: State, mic: *const i16, reference: *const i16, out: *mut i16);
+}
+
+/// The memory SpeexDSP asks for (speex.h), zeroed; its size is kept in front of it, for `speex_free`.
+const FRONT: usize = 16;
+
+#[no_mangle]
+extern "C" fn speex_alloc(size: i32) -> *mut u8 {
+    let Ok(layout) = Layout::from_size_align(size.max(0) as usize + FRONT, FRONT) else { return std::ptr::null_mut() };
+    // SAFETY: never empty, and big enough for the size in front.
+    unsafe {
+        let whole = std::alloc::alloc_zeroed(layout);
+        if whole.is_null() {
+            return whole;
+        }
+        whole.cast::<usize>().write(layout.size());
+        whole.add(FRONT)
+    }
+}
+
+/// # Safety
+/// `at` came from `speex_alloc`, or is null.
+#[no_mangle]
+unsafe extern "C" fn speex_free(at: *mut u8) {
+    if !at.is_null() {
+        let whole = at.sub(FRONT);
+        std::alloc::dealloc(whole, Layout::from_size_align_unchecked(whole.cast::<usize>().read(), FRONT));
+    }
 }
 
 #[derive(Clone, Copy, Default)]

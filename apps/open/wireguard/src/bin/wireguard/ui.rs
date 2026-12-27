@@ -152,7 +152,7 @@ impl App {
             Action::Import => {
                 // Both filenames are in the image app's private flat /data
                 // namespace. Validate before replacing the active profile.
-                match load_profile(Path::new(IMPORT)).and_then(|_| fs::rename(IMPORT, DEFAULT_CONFIG)) {
+                match load_profile(Path::new(IMPORT)).and_then(|_| violet::os::rename(IMPORT, DEFAULT_CONFIG)) {
                     Ok(()) => self.notice = "Profile imported. Tap Connect when ready.".into(),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => self.notice = "Stage an owner-issued WireGuard config first at /data/wireguard.import.".into(),
                     Err(error) => self.notice = format!("Profile import failed. {error}"),

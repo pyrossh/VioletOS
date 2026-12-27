@@ -585,45 +585,48 @@ impl PassBuilder {
     }
 }
 
-// ---- Hardware ioctl helpers (Linux / VioletOS) ----
+// ---- Hardware ioctl helpers (VioletOS) ----
 
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod hw {
     use super::*;
     use std::fs::{File, OpenOptions};
-    use std::os::fd::AsRawFd;
 
-    const fn ioc(dir: u32, nr: u32, sz: usize) -> libc::c_ulong {
-        ((dir as libc::c_ulong) << 30)
-            | ((sz as libc::c_ulong) << 16)
-            | ((b'V' as libc::c_ulong) << 8)
-            | (nr as libc::c_ulong)
+    const fn ioc(dir: u32, nr: u32, sz: usize) -> u32 {
+        dir << 30 | (sz as u32) << 16 | (b'V' as u32) << 8 | nr
     }
 
-    const IOC_GET_CAPS: libc::c_ulong = ioc(2, 0x80, size_of::<Caps>());
-    const IOC_CREATE_BUF: libc::c_ulong = ioc(3, 0x81, size_of::<CreateBufReq>());
-    const IOC_UPLOAD_BUF: libc::c_ulong = ioc(1, 0x82, size_of::<UploadBufReq>());
-    const IOC_CREATE_TEX: libc::c_ulong = ioc(3, 0x83, size_of::<CreateTexReq>());
-    const IOC_UPLOAD_TEX: libc::c_ulong = ioc(1, 0x84, size_of::<UploadTexReq>());
-    const IOC_CREATE_TARGET: libc::c_ulong = ioc(3, 0x85, size_of::<CreateTargetReq>());
-    const IOC_SUBMIT_PASS: libc::c_ulong = ioc(3, 0x86, size_of::<SubmitPassReq>());
-    const IOC_PRESENT: libc::c_ulong = ioc(1, 0x87, size_of::<PresentReq>());
-    const IOC_DESTROY: libc::c_ulong = ioc(1, 0x88, size_of::<DestroyReq>());
-    const IOC_GET_STATS: libc::c_ulong = ioc(2, 0x89, size_of::<Stats>());
+    const IOC_GET_CAPS: u32 = ioc(2, 0x80, size_of::<Caps>());
+    const IOC_CREATE_BUF: u32 = ioc(3, 0x81, size_of::<CreateBufReq>());
+    const IOC_UPLOAD_BUF: u32 = ioc(1, 0x82, size_of::<UploadBufReq>());
+    const IOC_CREATE_TEX: u32 = ioc(3, 0x83, size_of::<CreateTexReq>());
+    const IOC_UPLOAD_TEX: u32 = ioc(1, 0x84, size_of::<UploadTexReq>());
+    const IOC_CREATE_TARGET: u32 = ioc(3, 0x85, size_of::<CreateTargetReq>());
+    const IOC_SUBMIT_PASS: u32 = ioc(3, 0x86, size_of::<SubmitPassReq>());
+    const IOC_PRESENT: u32 = ioc(1, 0x87, size_of::<PresentReq>());
+    const IOC_DESTROY: u32 = ioc(1, 0x88, size_of::<DestroyReq>());
+    const IOC_GET_STATS: u32 = ioc(2, 0x89, size_of::<Stats>());
 
     pub struct HwDevice {
         file: File,
         pub caps: Caps,
     }
 
+    /// One request, with its struct, which the device may also answer in.
+    fn ask<T>(file: &File, request: u32, argument: &mut T) -> io::Result<()> {
+        // SAFETY: every request above is used with the struct its number has the size of.
+        unsafe { crate::os::ioctl(file, request, std::ptr::from_mut(argument).cast()) }.map(drop)
+    }
+
     impl HwDevice {
+        fn ask<T>(&self, request: u32, argument: &mut T) -> io::Result<()> {
+            ask(&self.file, request, argument)
+        }
+
         pub fn open() -> io::Result<Self> {
             let file = OpenOptions::new().read(true).write(true).open(DEVICE_PATH)?;
             let mut caps = Caps::default();
-            let rc = unsafe { libc::ioctl(file.as_raw_fd(), IOC_GET_CAPS as _, &mut caps) };
-            if rc != 0 {
-                return Err(io::Error::last_os_error());
-            }
+            ask(&file, IOC_GET_CAPS, &mut caps)?;
             if caps.abi_ver != ABI_VERSION {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported GPU ABI version"));
             }
@@ -632,42 +635,35 @@ mod hw {
 
         pub fn create_buf(&self, size: u32, usage: u32) -> io::Result<u32> {
             let mut req = CreateBufReq { size, usage, handle_out: 0, aligned_size_out: 0 };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_CREATE_BUF as _, &mut req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
+            self.ask(IOC_CREATE_BUF, &mut req)?;
             Ok(req.handle_out)
         }
 
         pub fn upload_buf(&self, handle: u32, dst_off: u32, data: &[u8]) -> io::Result<()> {
-            let req = UploadBufReq {
+            let mut req = UploadBufReq {
                 handle,
                 dst_off,
                 len: data.len() as u32,
                 _pad: 0,
                 src_ptr: data.as_ptr() as u64,
             };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_UPLOAD_BUF as _, &req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
-            Ok(())
+            self.ask(IOC_UPLOAD_BUF, &mut req)
         }
 
         pub fn create_tex(&self, width: u32, height: u32, flags: u32) -> io::Result<(u32, u32)> {
             let mut req = CreateTexReq { width, height, format: TEX_FMT_RGBA8888, flags, handle_out: 0, pitch_out: 0 };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_CREATE_TEX as _, &mut req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
+            self.ask(IOC_CREATE_TEX, &mut req)?;
             Ok((req.handle_out, req.pitch_out))
         }
 
         pub fn upload_tex(&self, handle: u32, y: u32, rows: u32, src_stride: u32, data: &[u8]) -> io::Result<()> {
-            let req = UploadTexReq { handle, y, rows, src_stride, src_ptr: data.as_ptr() as u64 };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_UPLOAD_TEX as _, &req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
-            Ok(())
+            let mut req = UploadTexReq { handle, y, rows, src_stride, src_ptr: data.as_ptr() as u64 };
+            self.ask(IOC_UPLOAD_TEX, &mut req)
         }
 
         pub fn create_target(&self, width: u32, height: u32, flags: u32) -> io::Result<u32> {
             let mut req = CreateTargetReq { width, height, flags, handle_out: 0 };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_CREATE_TARGET as _, &mut req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
+            self.ask(IOC_CREATE_TARGET, &mut req)?;
             Ok(req.handle_out)
         }
 
@@ -681,29 +677,23 @@ mod hw {
                 _pad: 0,
                 stream_ptr: stream.as_ptr() as u64,
             };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_SUBMIT_PASS as _, &mut req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
+            self.ask(IOC_SUBMIT_PASS, &mut req)?;
             Ok(PassResult { fence: req.fence_out, gpu_us: req.gpu_us_out })
         }
 
         pub fn present(&self, target: u32, y: u32, h: u32) -> io::Result<()> {
-            let req = PresentReq { target, y, h, flags: 0 };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_PRESENT as _, &req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
-            Ok(())
+            let mut req = PresentReq { target, y, h, flags: 0 };
+            self.ask(IOC_PRESENT, &mut req)
         }
 
         pub fn destroy(&self, handle: u32) -> io::Result<()> {
-            let req = DestroyReq { handle, _pad: 0 };
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_DESTROY as _, &req) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
-            Ok(())
+            let mut req = DestroyReq { handle, _pad: 0 };
+            self.ask(IOC_DESTROY, &mut req)
         }
 
         pub fn stats(&self) -> io::Result<Stats> {
             let mut st = Stats::default();
-            let rc = unsafe { libc::ioctl(self.file.as_raw_fd(), IOC_GET_STATS as _, &mut st) };
-            if rc != 0 { return Err(io::Error::last_os_error()); }
+            self.ask(IOC_GET_STATS, &mut st)?;
             Ok(st)
         }
     }
@@ -1357,7 +1347,7 @@ fn raster_draw(
 // ---- Unified Public Gpu Client ----
 
 enum Backend {
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     Hardware(hw::HwDevice),
     Software(SoftwareGpu),
 }
@@ -1376,13 +1366,13 @@ impl Gpu {
 
     /// Open hardware `/dev/violet/gpu` strictly (fails when hardware GPU is unavailable).
     pub fn open_hardware() -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         {
             let dev = hw::HwDevice::open()?;
             let caps = dev.caps;
             return Ok(Self { backend: Backend::Hardware(dev), caps });
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
             Err(io::Error::new(io::ErrorKind::Unsupported, "/dev/violet/gpu is only available on VioletOS"))
         }
@@ -1405,7 +1395,7 @@ impl Gpu {
 
     pub fn is_hardware(&self) -> bool {
         match &self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(_) => true,
             Backend::Software(_) => false,
         }
@@ -1418,7 +1408,7 @@ impl Gpu {
     pub fn create_buffer(&mut self, size: u32, usage: u32) -> io::Result<Buffer> {
         let _ = usage;
         let h = match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.create_buf(size, usage)?,
             Backend::Software(sw) => sw.create_buf(size)?,
         };
@@ -1427,7 +1417,7 @@ impl Gpu {
 
     pub fn upload_buffer(&mut self, buf: Buffer, dst_off: u32, data: &[u8]) -> io::Result<()> {
         match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.upload_buf(buf.0, dst_off, data),
             Backend::Software(sw) => sw.upload_buf(buf.0, dst_off, data),
         }
@@ -1444,7 +1434,7 @@ impl Gpu {
     pub fn create_texture(&mut self, width: u32, height: u32, flags: u32) -> io::Result<(Texture, u32)> {
         let _ = flags;
         let (h, pitch) = match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.create_tex(width, height, flags)?,
             Backend::Software(sw) => sw.create_tex(width, height)?,
         };
@@ -1453,7 +1443,7 @@ impl Gpu {
 
     pub fn upload_texture(&mut self, tex: Texture, y: u32, rows: u32, src_stride: u32, rgba: &[u8]) -> io::Result<()> {
         match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.upload_tex(tex.0, y, rows, src_stride, rgba),
             Backend::Software(sw) => sw.upload_tex(tex.0, y, rows, src_stride, rgba),
         }
@@ -1469,7 +1459,7 @@ impl Gpu {
     pub fn create_target(&mut self, width: u32, height: u32, has_depth: bool) -> io::Result<Target> {
         let flags = if has_depth { TARGET_HAS_DEPTH } else { 0 };
         let h = match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.create_target(width, height, flags)?,
             Backend::Software(sw) => sw.create_target(width, height, flags)?,
         };
@@ -1479,7 +1469,7 @@ impl Gpu {
     pub fn submit_pass(&mut self, target: Target, pass: &mut PassBuilder) -> io::Result<PassResult> {
         let stream = pass.finish()?;
         match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.submit_pass(target.0, stream),
             Backend::Software(sw) => sw.submit_pass(target.0, stream),
         }
@@ -1491,7 +1481,7 @@ impl Gpu {
     pub fn present(&mut self, target: Target, y: u32, h: u32) -> io::Result<()> {
         let _ = (target, y, h);
         match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.present(target.0, y, h),
             Backend::Software(_) => Ok(()),
         }
@@ -1508,7 +1498,7 @@ impl Gpu {
         h: u32,
     ) -> io::Result<()> {
         match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.present(target.0, y, h),
             Backend::Software(sw) => {
                 let tgt = sw.targets.get(&target.0).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "unknown target"))?;
@@ -1525,7 +1515,7 @@ impl Gpu {
     /// Copy software target pixels into a `Canvas` (returns false on hardware backend).
     pub fn copy_software_to_canvas(&self, target: Target, cv: &mut Canvas) -> bool {
         match &self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(_) => false,
             Backend::Software(sw) => {
                 if let Some(tgt) = sw.targets.get(&target.0) {
@@ -1541,7 +1531,7 @@ impl Gpu {
     /// Inspect rendered BGRA8888 pixels on the software backend (useful for unit tests).
     pub fn software_pixels(&self, target: Target) -> Option<(u32, u32, &[u32])> {
         match &self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(_) => None,
             Backend::Software(sw) => sw.targets.get(&target.0).map(|t| (t.w, t.h, t.color.as_slice())),
         }
@@ -1559,7 +1549,7 @@ impl Gpu {
 
     fn destroy_raw(&mut self, handle: u32) -> io::Result<()> {
         match &mut self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.destroy(handle),
             Backend::Software(sw) => sw.destroy(handle),
         }
@@ -1567,7 +1557,7 @@ impl Gpu {
 
     pub fn stats(&self) -> io::Result<Stats> {
         match &self.backend {
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             Backend::Hardware(hw) => hw.stats(),
             Backend::Software(sw) => Ok(sw.stats),
         }

@@ -2,7 +2,6 @@ use super::library::{path, Clip, RATE};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    os::fd::AsRawFd,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{channel, Receiver},
@@ -51,22 +50,12 @@ impl Capture {
                         mic = Some(File::open("/dev/violet/mic")?)
                     }
                     let input = mic.as_mut().unwrap();
-                    let mut poll = libc::pollfd {
-                        fd: input.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
                     // A quiet or disconnected input must still release the microphone on Done.
-                    let ready = unsafe { libc::poll(&mut poll, 1, 35) };
-                    if ready < 0 {
-                        let error = io::Error::last_os_error();
-                        if error.kind() == io::ErrorKind::Interrupted {
-                            continue;
-                        }
-                        return Err(error);
-                    }
-                    if ready == 0 {
-                        continue;
+                    match violet::os::readable(input, 35) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
                     }
                     let read = input.read(&mut buffer[filled..])?;
                     if read == 0 {
@@ -141,11 +130,7 @@ impl Player {
         let (speed, skip, enhance) = (clip.speed, clip.skip, clip.enhance);
         std::thread::spawn(move || {
             let result = (|| -> io::Result<()> {
-                let mut out = OpenOptions::new().write(true).open("/dev/violet/audio")?;
-                let cfg = [48000u32, 1, 1, 0];
-                if unsafe { libc::ioctl(out.as_raw_fd(), 0x5610, cfg.as_ptr()) } < 0 {
-                    return Err(io::Error::last_os_error());
-                }
+                let mut out = violet::os::speaker(48_000)?;
                 let mut at = start as f32;
                 let end = end.min(pcm.len());
                 let stride = speed / 3.;

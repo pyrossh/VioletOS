@@ -351,7 +351,7 @@ fn write_atomic(temp: &str, path: &str, text: &str) -> io::Result<()> {
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    fs::rename(temp, path)
+    violet::os::rename(temp, path)
 }
 
 pub fn save(archived: &[Record], current: &Record) -> io::Result<()> {

@@ -60,7 +60,7 @@ What the host does run unchanged: policy.rs, manifest.rs, fs.rs, shield.rs, scor
 | charden: a hidden `#!` interpreter answers ENOENT like a missing one | QEMU; Host `abi::a_hidden_interpreter_answers_like_a_missing_one` |
 | charden: an image the loader refuses fails execve with the caller alive | QEMU; Host `abi::an_image_the_loader_refuses_does_not_start_and_the_caller_lives` |
 | cdyn: a dynamically linked program run by `/lib/ld-musl-aarch64.so.1` | **QEMU** (cdyn). The shipped loader's checks: `runtime/open/tests/abi_host.rs` |
-| nativestd: Rust's standard library in a native app (apps/lib/native): threads, thread-local variables, files, clocks, the heap | **QEMU** (nativestd, every line). What each call becomes and how it is answered: `runtime/arch/tests/host.rs` `a_native_call_is_the_dispatchers_own`, `a_native_call_is_answered_in_two_words` |
+| nativestd: Rust's standard library in a native app (apps/lib/native): threads, thread-local variables, files, clocks, the heap, sockets | **QEMU** (nativestd, every line). Socket addresses and the resolver's packets: `apps/lib/native/src/wire.rs`. What each call becomes and how it is answered: `runtime/arch/tests/host.rs` `a_native_call_is_the_dispatchers_own`, `a_native_call_is_answered_in_two_words` |
 | rsig: Rust std, a handler, `std::process::Command` | **QEMU** (rsig) |
 | goabi: Go with asynchronous preemption, `os/signal`, a recovered nil dereference, `os/exec`, three rounds | **QEMU** (goabi), **one round**. Dropped: the two more rounds (they looked for a rare preemption race; run `make test-system` again to repeat) |
 | The shipped loader passes `abi_host.rs the_shipped_loader` with `VIOLET_ABI_REQUIRE_LIBC=1` | Kept: `make test-system` runs it after its image build, before QEMU |

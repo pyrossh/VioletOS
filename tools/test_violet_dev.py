@@ -328,7 +328,7 @@ class TestDryRunPlans(unittest.TestCase):
         self.assertIn("WARNING: 'missions' declares tmp: dot-files", err.getvalue())
         self.assertIn("Origin::Image", err.getvalue())
         stdout_text = out.getvalue()
-        self.assertIn("aarch64-unknown-linux-musl", stdout_text)
+        self.assertIn("aarch64-unknown-hermit", stdout_text)
         self.assertIn("--features violet/image-fonts", stdout_text)
         self.assertIn("vmf1 envelope:", stdout_text)
         self.assertIn("--location 0x04100000", stdout_text)
@@ -441,7 +441,7 @@ class TestDryRunPlans(unittest.TestCase):
             (app_dir / "manifest.txt").write_text("caps: net\ntmp: .faceplate-ask\n")
 
             cargo_target = repo / "build" / "open-cargo"
-            elf_path = cargo_target / vd.AARCH64_MUSL_TARGET / "release" / "demo"
+            elf_path = cargo_target / vd.NATIVE_TARGET / "release" / "demo"
             elf_path.parent.mkdir(parents=True)
             fake_elf = b"\x7fELF" + b"\x11" * 256
             elf_path.write_bytes(fake_elf)

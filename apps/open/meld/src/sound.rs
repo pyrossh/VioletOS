@@ -3,9 +3,8 @@
 //! Solaris, and every step of a chain a step higher (`STEPS` semitones). Notes that overlap are
 //! heard together. The output is opened for the notes and closed when they have died away, so
 //! the speaker does not run while nothing sounds.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -16,8 +15,6 @@ use crate::game::TOP;
 const RATE: u32 = 48_000;
 /// What is written at a time: 20 ms.
 const CHUNK: usize = RATE as usize / 50;
-/// AUDIO_IOC_CONFIG (runtime/open/abi.rs): 48 kHz, mono, s16le.
-const CONFIG: u32 = 0x5610;
 /// The gain rises from this to its height in `RISE` s (an exponential ramp cannot start at 0).
 const SILENT: f32 = 0.0001;
 const RISE: f32 = 0.006;
@@ -71,12 +68,7 @@ impl Notes {
 }
 
 fn open() -> Option<File> {
-    let f = OpenOptions::new().write(true).open("/dev/violet/audio").ok()?;
-    let config: [u32; 4] = [RATE, 1, 1, 0];
-    if unsafe { libc::ioctl(f.as_raw_fd(), CONFIG as _, config.as_ptr()) } < 0 {
-        return None;
-    }
-    Some(f)
+    violet::os::speaker(RATE).ok()
 }
 
 fn play(rx: Receiver<(usize, u32)>) {

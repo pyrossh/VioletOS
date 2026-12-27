@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import usb_access
+from build_initfs import NATIVE_FLAGS, NATIVE_TARGET
 
 # ---------------------------------------------------------------------------
 # Constants (matching VioletOS USB, manifest, VBDL1, and Fogona invariants)
@@ -50,7 +51,6 @@ VIOLET_USB_PID = 0x0001
 FOGONA_PRODUCT = "VioletOS Fogona"
 VIOLET_USB_PRODUCTS = (FOGONA_PRODUCT, "VioletOS Diagnostics")
 
-AARCH64_MUSL_TARGET = "aarch64-unknown-linux-musl"
 
 MANIFEST_FILENAME = "manifest.txt"
 KNOWN_CAPS = (
@@ -1270,7 +1270,7 @@ def build_push_plan(
 
     cargo_manifest = repo_root / "apps" / "Cargo.toml"
     cargo_target_dir = repo_root / "build" / "open-cargo"
-    binary_path = cargo_target_dir / AARCH64_MUSL_TARGET / "release" / app.package
+    binary_path = cargo_target_dir / NATIVE_TARGET / "release" / app.package
     out_dir = repo_root / "build" / "violet-dev"
     vmf1_path = out_dir / f"{app.name}.vmf1" if app.manifest is not None else None
     vbdl_path = out_dir / f"{app.name}.vbdl" if mode == "bundle" else None
@@ -1281,8 +1281,7 @@ def build_push_plan(
         "--release",
         "--manifest-path",
         str(cargo_manifest),
-        "--target",
-        AARCH64_MUSL_TARGET,
+        *NATIVE_FLAGS,
         "--features",
         "violet/image-fonts",
         "-p",
@@ -1331,13 +1330,13 @@ def build_push_plan(
 
 
 def _load_aarch64_cargo_env(repo_root: Path) -> Tuple[Path, Dict[str, str]]:
-    """Reuse `tools/build_initfs.py::cargo_build_env` for static-PIE musl builds."""
+    """Reuse `tools/build_initfs.py::native_env`: the app is built as the image builds it."""
     tools_dir = str(repo_root / "tools")
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
     import build_initfs  # type: ignore[import-not-found]
 
-    cargo, env = build_initfs.cargo_build_env()
+    cargo, env = build_initfs.native_env()
     return Path(cargo), env
 
 
@@ -1364,7 +1363,7 @@ def run_push(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         print(f"[dry-run] app: {app.name} (package={app.package}, title={plan['title']!r})")
-        print(f"[dry-run] target: {AARCH64_MUSL_TARGET}")
+        print(f"[dry-run] target: {NATIVE_TARGET}")
         print(f"[dry-run] build: {' '.join(shlex.quote(c) for c in plan['cargo_cmd'])}")
         if plan["vmf1_path"] is not None:
             print(f"[dry-run] vmf1 envelope: {plan['vmf1_path']} (from {app.manifest_path})")
@@ -1398,13 +1397,13 @@ def run_push(args: argparse.Namespace) -> int:
     cargo, cargo_env = _load_aarch64_cargo_env(repo_root)
     cargo_cmd = [str(cargo), *plan["cargo_cmd"][1:]]
     print(
-        f"violet-dev push: building '{app.name}' ({app.package}) for {AARCH64_MUSL_TARGET}...",
+        f"violet-dev push: building '{app.name}' ({app.package}) for {NATIVE_TARGET}...",
         flush=True,
     )
     subprocess.run(cargo_cmd, cwd=repo_root, env=cargo_env, check=True)
     t_build = time.monotonic() - t0
 
-    binary_path = Path(cargo_env["CARGO_TARGET_DIR"]) / AARCH64_MUSL_TARGET / "release" / app.package
+    binary_path = Path(cargo_env["CARGO_TARGET_DIR"]) / NATIVE_TARGET / "release" / app.package
     if not binary_path.is_file():
         raise DevToolError(f"Expected compiled binary missing: {binary_path}")
     raw_elf = binary_path.read_bytes()
@@ -2018,7 +2017,7 @@ def build_parser() -> argparse.ArgumentParser:
     # push
     p_push = sub.add_parser(
         "push",
-        help="Cross-compile for aarch64-unknown-linux-musl and hot-push via fogona-host (zero reboot)",
+        help="Build as a native app (apps/lib/native) and hot-push via fogona-host (zero reboot)",
     )
     p_push.add_argument("app", help="App name under apps/open/<app> (or path to app dir)")
     p_push.add_argument(

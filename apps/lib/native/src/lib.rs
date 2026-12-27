@@ -14,11 +14,12 @@
 //! - thread.rs: threads, and joining them.
 //! - heap.rs: malloc.
 //! - abi.rs: the `sys_*` functions.
+//! - net.rs: those for sockets and names; wire.rs: their addresses and packets.
 //! - os.rs: what the standard library has no name for (rename, a mapped
 //!   screen), for lib/violet.
 //!
-//! On any other target (the Linux build of the apps, the Mac companion, host
-//! tests) the crate is empty.
+//! On any other target (the Linux build of the apps, a preview on the Mac) the
+//! crate is empty.
 #![cfg_attr(target_os = "hermit", no_std)]
 
 #[cfg(target_os = "hermit")]
@@ -28,14 +29,19 @@ mod call;
 #[cfg(target_os = "hermit")]
 mod heap;
 #[cfg(target_os = "hermit")]
+mod net;
+#[cfg(target_os = "hermit")]
 mod start;
 #[cfg(target_os = "hermit")]
 mod thread;
 
-#[cfg(target_os = "hermit")]
+#[cfg(any(target_os = "hermit", test))]
 #[path = "../../../../runtime/arch/native_ops.rs"]
 #[allow(dead_code)]
 mod ops;
+#[cfg(any(target_os = "hermit", test))]
+#[cfg_attr(test, allow(dead_code))]
+mod wire;
 
 #[cfg(target_os = "hermit")]
 pub mod os;

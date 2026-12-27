@@ -220,7 +220,6 @@ impl App {
     }
     /// The page opens: the device, the bonds, a scan.
     pub fn enter(&mut self) {
-        use std::os::unix::fs::OpenOptionsExt;
         self.exit = false;
         self.dialog = None;
         self.closing = None;
@@ -228,7 +227,7 @@ impl App {
         // (the page is seen anew: the back key, held as it went, is at rest)
         self.presses.clear();
         self.model = Model::default();
-        self.dev = std::fs::OpenOptions::new().read(true).write(true).custom_flags(0o4000).open(DEVICE).ok();
+        self.dev = violet::os::open_nonblocking(DEVICE, true, true).ok();
         if self.dev.is_none() {
             self.model.note = "Bluetooth is not available".into();
             self.model.note_bad = true;

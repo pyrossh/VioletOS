@@ -1,5 +1,5 @@
 //! Rust's standard library in a native app (apps/lib/native): threads, locks,
-//! thread-local variables, files, clocks and the heap on the real kernel, with
+//! thread-local variables, files, clocks, the heap and sockets on the real kernel, with
 //! no Linux call anywhere. Each line is one check; a failed one says so.
 #[cfg(target_os = "hermit")]
 extern crate violet_native as _;
@@ -9,6 +9,7 @@ use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::BuildHasher;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{mpsc, Arc, Barrier, Condvar, Mutex};
 use std::thread;
@@ -154,6 +155,57 @@ fn heap() {
     check("a hash key of its own each time", RandomState::new().hash_one(1) != RandomState::new().hash_one(1));
 }
 
+/// Sockets of this program's own, then the network: the name of the host's echo
+/// (targets/qemu/test_system.py `Echo`), asked for and connected to.
+fn sockets() -> std::io::Result<()> {
+    let limit = Some(Duration::from_millis(50));
+    let waits = |e: std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let at = listener.local_addr()?;
+    let client = thread::spawn(move || -> std::io::Result<_> {
+        let mut to = TcpStream::connect(at)?;
+        to.set_nodelay(true)?;
+        to.write_all(b"from a thread")?;
+        to.shutdown(Shutdown::Write)?;
+        let mut back = String::new();
+        to.read_to_string(&mut back)?;
+        Ok((to.local_addr()?, to.peer_addr()?, back))
+    });
+    let (mut from, who) = listener.accept()?;
+    // Looking at what came without taking it is not offered: an error, and nothing is lost.
+    let peeked = from.peek(&mut [0; 4]);
+    let mut said = String::new();
+    from.read_to_string(&mut said)?;
+    from.write_all(said.to_uppercase().as_bytes())?;
+    drop(from);
+    let (local, peer, back) = client.join().unwrap()?;
+    check("a connection to itself", peeked.is_err() && said == "from a thread" && back == "FROM A THREAD");
+    check("both ends' addresses", who == local && peer == at && at.port() != 0);
+
+    listener.set_nonblocking(true)?;
+    check("a listener that does not wait", listener.accept().is_err_and(waits));
+    drop(listener);
+    check("a port nobody listens on", TcpStream::connect(at).is_err_and(|e| e.kind() == ErrorKind::ConnectionRefused));
+
+    let (one, two) = (UdpSocket::bind("127.0.0.1:0")?, UdpSocket::bind("127.0.0.1:0")?);
+    one.send_to(b"a datagram", two.local_addr()?)?;
+    let mut buf = [0; 64];
+    let (n, who) = two.recv_from(&mut buf)?;
+    check("a datagram", &buf[..n] == b"a datagram" && who == one.local_addr()?);
+    two.set_read_timeout(limit)?;
+    let began = Instant::now();
+    check("a read that times out", two.recv(&mut buf).is_err_and(waits) && began.elapsed() >= limit.unwrap());
+
+    let host = ("bridge-echo.test", 7).to_socket_addrs()?.next().unwrap();
+    let mut echo = TcpStream::connect_timeout(&host, Duration::from_secs(10))?;
+    echo.set_read_timeout(Some(Duration::from_secs(10)))?;
+    echo.write_all(b"through the bridge")?;
+    let mut back = String::new();
+    echo.read_to_string(&mut back)?;
+    check("a host by its name, and back", back == "through the bridge");
+    Ok(())
+}
+
 fn main() {
     println!("nativestd: {} {} HOME={}", std::env::consts::OS, std::env::args().next().unwrap_or_default(), std::env::var("HOME").unwrap_or_default());
     threads();
@@ -162,6 +214,9 @@ fn main() {
     }
     clocks();
     heap();
+    if let Err(e) = sockets() {
+        println!("nativestd: sockets: FAILED: {e}");
+    }
     println!("nativestd: done");
     std::process::exit(7);
 }

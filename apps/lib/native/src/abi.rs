@@ -13,6 +13,8 @@ mod clock;
 
 const EINVAL: i32 = 22;
 const O_DIRECTORY: i32 = 0o200000;
+const FIONBIO: i32 = 0x8008_667e_u32 as i32;
+const NONBLOCK: u32 = 0x5421;
 const CLOCK_REALTIME: i32 = 1;
 const CLOCK_MONOTONIC: i32 = 4;
 
@@ -188,7 +190,9 @@ unsafe extern "C" fn sys_dup(fd: c_int) -> c_int {
 }
 #[no_mangle]
 unsafe extern "C" fn sys_ioctl(fd: c_int, request: c_int, argument: *mut c_void) -> c_int {
-    unsafe { call(ops::IOCTL, fd as u32, u64::from(request as u32), argument as u64, 0) as c_int }
+    // `set_nonblocking` asks for this, by a number of its own.
+    let request = if request == FIONBIO { NONBLOCK } else { request as u32 };
+    unsafe { call(ops::IOCTL, fd as u32, request.into(), argument as u64, 0) as c_int }
 }
 #[no_mangle]
 unsafe extern "C" fn sys_fcntl(fd: c_int, request: c_int, argument: c_int) -> c_int {

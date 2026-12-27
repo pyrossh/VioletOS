@@ -72,7 +72,7 @@ fn with<R>(f: impl FnOnce(&mut Dlmalloc<Memory>) -> R) -> R {
 }
 
 #[no_mangle]
-unsafe extern "C" fn sys_malloc(size: usize, align: usize) -> *mut u8 {
+pub unsafe extern "C" fn sys_malloc(size: usize, align: usize) -> *mut u8 {
     with(|h| unsafe { h.malloc(size, align) })
 }
 #[no_mangle]
@@ -80,6 +80,6 @@ unsafe extern "C" fn sys_realloc(at: *mut u8, size: usize, align: usize, new: us
     with(|h| unsafe { h.realloc(at, size, align, new) })
 }
 #[no_mangle]
-unsafe extern "C" fn sys_free(at: *mut u8, size: usize, align: usize) {
+pub unsafe extern "C" fn sys_free(at: *mut u8, size: usize, align: usize) {
     with(|h| unsafe { h.free(at, size, align) })
 }

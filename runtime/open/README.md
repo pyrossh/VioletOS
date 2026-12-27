@@ -30,8 +30,7 @@ On the Moto G Pure (November 23, 2026, with the 32-bit system it still had), hel
 
 [tools/build_initfs.py](../../tools/build_initfs.py) builds the image from `apps/open`. Each folder becomes `/apps/NAME`:
 
-- `Cargo.toml`: a member of the Cargo workspace in [apps/Cargo.toml](../../apps/Cargo.toml), built with crates for `aarch64-unknown-linux-musl` (ring, under rustls, compiles a little C with the NDK's clang).
-  An app named in `NATIVE_APPS` there is built with no Linux in it instead ([native apps](../../apps/lib/native/README.md)).
+- `Cargo.toml`: a member of the Cargo workspace in [apps/Cargo.toml](../../apps/Cargo.toml), built with crates, as a native app: no Linux in it ([native apps](../../apps/lib/native/README.md)). `ring`, under rustls, compiles a little C with the NDK's clang. Those `LINUX_APPS` there names are built for `aarch64-unknown-linux-musl`.
 - `main.rs`: built as a static Rust `std` program with `rustc` alone. Needs `rustup target add aarch64-unknown-linux-musl`.
 - `main.go`: built with Go for `linux/arm64`, `CGO_ENABLED=0`.
 - `main.c`: built against musl with the NDK's clang. Build the musl sysroot once with `python3 tools/build_musl.py`.

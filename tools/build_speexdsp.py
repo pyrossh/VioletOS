@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Build the vendored R4 SpeexDSP echo canceller for AArch64 Linux/musl."""
+"""Build the vendored R4 SpeexDSP echo canceller for the Agent, a native app: ARM64 with no C library.
+
+The musl headers only declare what the sources include; apps/open/agent/src/speex.h and echo.rs
+have the memory, and Rust's compiler-builtins the arithmetic."""
 from pathlib import Path
 import argparse
 import json
@@ -28,7 +31,8 @@ def build(out):
         sysroot = build_musl.Tree().sysroot
     if not (Path(sysroot) / "include/stdlib.h").is_file():
         raise SystemExit("speaker-aec needs the musl headers: python3 tools/build_musl.py")
-    flags = ["--target=aarch64-linux-musl", f"--sysroot={sysroot}",
+    flags = ["--target=aarch64-unknown-none-elf", "-isystem", str(Path(sysroot) / "include"),
+             "-include", str(ROOT / "apps/open/agent/src/speex.h"),
              "-march=armv8-a", "-mno-outline-atomics", "-O3", "-fPIC",
              "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-DEXPORT=",
              "-DFLOATING_POINT", "-DUSE_SMALLFT",
@@ -43,7 +47,7 @@ def build(out):
     # Replace rather than append so no stale translation unit survives a recipe change.
     archive.unlink(missing_ok=True)
     subprocess.run([str(ar), "rcsD", str(archive), *map(str, objects)], check=True)
-    print(json.dumps({"archive": str(archive), "target": "aarch64-unknown-linux-musl",
+    print(json.dumps({"archive": str(archive), "target": "aarch64-unknown-none-elf",
                       "mode": "floating-point smallft", "units": list(UNITS)}))
     return archive
 

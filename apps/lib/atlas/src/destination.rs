@@ -35,7 +35,7 @@ fn decode(data: &str) -> Option<Place> {
 pub fn open(place: &Place) -> io::Result<()> {
     let pending = format!("{TARGET}.next");
     fs::write(&pending, encode(place))?;
-    fs::rename(&pending, TARGET)?;
+    violet::os::rename(&pending, TARGET)?;
     if violet::faceplate::request_open("compass").is_err() {
         let _ = fs::remove_file(TARGET);
         return Err(io::Error::other("Couldn’t open Compass"));

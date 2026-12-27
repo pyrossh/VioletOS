@@ -58,9 +58,22 @@ def trim_workspace():
     manifest.write_text("".join(kept))
 
 
+def know_violet():
+    """AK reserves address space by the system's name, and VioletOS's is not among them. What
+    the browser uses of AK has none of that: it gets the version on the heap."""
+    region = DESTINATION / "AK/Rust/src/region.rs"
+    text = region.read_text()
+    violet = '#[cfg(any(miri, target_os = "hermit"))]\nmod system {'
+    if violet not in text:
+        if text.count("#[cfg(miri)]\nmod system {") != 1:
+            raise SystemExit(f"{region}: the version for Miri is not where it was")
+        region.write_text(text.replace("#[cfg(miri)]\nmod system {", violet))
+
+
 def main():
     if current() == COMMIT and all((DESTINATION / p.strip("/")).exists() for p in PATHS):
         trim_workspace()
+        know_violet()
         return DESTINATION
     DESTINATION.mkdir(parents=True, exist_ok=True)
     if not (DESTINATION / ".git").exists():
@@ -73,6 +86,7 @@ def main():
     if current() != COMMIT:
         raise SystemExit(f"Ladybird checkout is not at {COMMIT}")
     trim_workspace()
+    know_violet()
     return DESTINATION
 
 

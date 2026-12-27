@@ -81,7 +81,7 @@ impl Chat {
         let mut file = std::fs::File::create(&next)?;
         file.write_all(body.to_string().as_bytes())?;
         drop(file);
-        std::fs::rename(next, path)?;
+        violet::os::rename(next, path)?;
         std::fs::File::open(path)?.sync_all()
     }
     pub fn enqueue(&mut self, text: String) -> Result<String, &'static str> {

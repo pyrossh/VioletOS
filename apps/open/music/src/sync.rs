@@ -91,7 +91,7 @@ fn read_endpoint() -> Option<Endpoint> {
 fn publish_tmp(path: &str, value: Value) -> io::Result<()> {
     let staged = format!("{path}.music");
     fs::write(&staged, value.to_string())?;
-    fs::rename(staged, path)
+    violet::os::rename(staged, path)
 }
 
 fn read_mac_status() -> String {

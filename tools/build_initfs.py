@@ -41,8 +41,9 @@ LOADER = "lib/ld-musl-aarch64.so.1"
 # What native apps are built for: Rust's port to a system that is only a set of
 # functions, which apps/lib/native supplies.
 NATIVE_TARGET = "aarch64-unknown-hermit"
-# The Cargo apps built as native ones, by folder name. The others are Linux programs yet.
-NATIVE_APPS = {"calculator", "nativestd"}
+NATIVE_FLAGS = ["--target", NATIVE_TARGET, "-Z", "build-std=std,panic_abort", "-Z", "build-std-features=compiler-builtins-mem"]
+# The Cargo apps that are Linux programs yet, by folder name. Every other one is native (apps/lib/native).
+LINUX_APPS = {"themes"}
 # tools/relro_seal.rs, built.
 SEAL = ROOT / "build/open-toolchain/aarch64/relro-seal.o"
 
@@ -277,15 +278,44 @@ def cargo_build_env():
     return cargo, env
 
 
-def native_apps():
-    """NATIVE_APPS, or the ones VIOLET_NATIVE_APPS names instead, with a comma between (none: "")."""
-    chosen = os.environ.get("VIOLET_NATIVE_APPS")
-    return NATIVE_APPS if chosen is None else {n for n in chosen.split(",") if n}
+def ring_assembly(workspace, cargo, env, cc, ar, flags):
+    """ring's own ARM64 assembly as a library, for the link of a workspace's native apps.
+
+    ring calls it on every ARM64 target, but its build script assembles it only for
+    systems it has a name for, and ours (hermit) is not among them. The sources are the
+    ELF ones it ships (pregenerated/*-linux64.S); nothing in them is Linux's."""
+    found = subprocess.run([cargo, "metadata", "--locked", "--format-version", "1"], cwd=workspace,
+                           env={k: v for k, v in env.items() if k != "CARGO_ENCODED_RUSTFLAGS"},  # the phone's, not this Mac's
+                           check=True, stdout=subprocess.PIPE).stdout
+    ring, = (p for p in json.loads(found)["packages"] if p["name"] == "ring")
+    source = Path(ring["manifest_path"]).parent
+    files = [f for f in sorted((source / "pregenerated").glob("*-linux64.S")) if "armv8" in f.name or "armx" in f.name]
+    if not files:
+        raise SystemExit(f"{source}/pregenerated has no ARM64 assembly")
+    # The names ring's Rust calls them by, as its build script gives them: some are
+    # renamed, and every one has the version in front.
+    renamed = dict(re.findall(r'\("(ecp_nistz256_\w+)", "(p256_\w+)"\)', (source / "build.rs").read_text()))
+    names = sorted({n for f in files for n in re.findall(r"^\s*\.globl\s+(\w+)", f.read_text(), re.M)})
+    library = Path(env["CARGO_TARGET_DIR"]) / f"libring-assembly-{ring['version']}.a"
+    library.parent.mkdir(parents=True, exist_ok=True)
+    # Made aside and put in place whole: another workspace, built beside this one, may be linking it.
+    with tempfile.TemporaryDirectory(dir=library.parent, prefix="ring-assembly-") as work:
+        work = Path(work)
+        header = work / "ring_core_generated/prefix_symbols_asm.h"
+        header.parent.mkdir()
+        header.write_text("".join(f"#define {n} {ring['links']}_{renamed.get(n, n)}\n" for n in names))
+        objects = [work / (f.stem + ".o") for f in files]
+        for f, o in zip(files, objects):
+            subprocess.run([cc, *flags, "-I", work, "-I", source / "include", "-c", f, "-o", o], check=True)
+        subprocess.run([ar, "crsD", work / library.name, *objects], check=True)
+        os.replace(work / library.name, library)
+    return library
 
 
-def build_native(folders):
-    """These apps for a target with no Linux in it: Rust's own standard library, compiled here
-    from the toolchain's source, on the start code and system functions of apps/lib/native.
+def native_env(workspace=ROOT / "apps"):
+    """Cargo and its environment to build this workspace with NATIVE_FLAGS, for a target with
+    no Linux in it: Rust's own standard library, compiled here from the toolchain's source,
+    on the start code and system functions of apps/lib/native.
 
     `-Z build-std` is a nightly flag of Cargo; RUSTC_BOOTSTRAP lets the pinned release take it.
     Only the standard library uses unstable features, as it does in every Rust release."""
@@ -299,16 +329,24 @@ def build_native(folders):
     for name in ("CC", "AR"):
         env[f"{name}_{new}"] = env[f"{name}_{old}"]
     # C (ring's) for the same processor, with no system headers behind it, which ring has a name for.
-    env[f"CFLAGS_{new}"] = " ".join(["--target=aarch64-unknown-none-elf", "-ffreestanding", "-DRING_CORE_NOSTDLIBINC=1", *C_FLAGS[1:],
-                                     *cas.c_remap_flags(plain(ROOT), plain(env["CARGO_TARGET_DIR"]), cargo_home=str(plain(env["CARGO_HOME"])))])
+    c_flags = ["--target=aarch64-unknown-none-elf", "-ffreestanding", "-DRING_CORE_NOSTDLIBINC=1", *C_FLAGS[1:],
+               *cas.c_remap_flags(plain(ROOT), plain(env["CARGO_TARGET_DIR"]), cargo_home=str(plain(env["CARGO_HOME"])))]
+    env[f"CFLAGS_{new}"] = " ".join(c_flags)
+    assembly = ring_assembly(workspace, cargo, env, env[f"CC_{new}"], env[f"AR_{new}"], c_flags)
     env[f"CARGO_TARGET_{new.upper()}_LINKER"] = env[f"CARGO_TARGET_{old.upper()}_LINKER"]
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(map(str, [
         *CPU_FLAGS, "-C", "link-arg=-zrelro", "-C", f"link-arg=-T{ROOT / 'tools/no-unwind.ld'}",
+        "-C", f"link-arg={assembly}",
         *cas.rust_remap_flags(ROOT, env["CARGO_TARGET_DIR"], cargo_home=env["CARGO_HOME"], sysroot=str(sysroot)),
     ]))
     env["RUSTC_BOOTSTRAP"] = "1"
-    subprocess.run([cargo, "build", "--release", "--target", NATIVE_TARGET, "-Z", "build-std=std,panic_abort",
-                    "-Z", "build-std-features=compiler-builtins-mem", "--features", "violet/image-fonts",
+    return cargo, env
+
+
+def build_native(folders, features=()):
+    """Build these apps; answers the folder their programs are in."""
+    cargo, env = native_env()
+    subprocess.run([cargo, "build", "--release", *NATIVE_FLAGS, "--features", ",".join(["violet/image-fonts", *features]),
                     *[arg for folder in sorted(folders) for arg in ("-p", cargo_package(folder))]],
                    cwd=ROOT / "apps", env=env, check=True)
     return Path(env["CARGO_TARGET_DIR"]) / NATIVE_TARGET / "release"
@@ -326,89 +364,52 @@ def speaker_aec_enabled(board, skip=()):
     return board == "play" and "agent" not in skip
 
 
-def build_cargo(board=None, skip=()):
+def build_cargo(skip=()):
+    """The Linux programs among the apps' Cargo workspace."""
     cargo, env = cargo_build_env()
-    skip = set(skip) | {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n} | native_apps()
+    skip = set(skip) | {n for n in os.environ.get("VIOLET_OPEN_SKIP", "").split(",") if n}
     listed = re.search(r"members\s*=\s*\[(.*?)\]", (ROOT / "apps/Cargo.toml").read_text(), re.S).group(1)
     members = [ROOT / "apps" / m for m in re.findall(r'"([^"]+)"', listed)]
-    chosen = [arg for folder in members if folder.name not in skip for arg in ("-p", cargo_package(folder))] if skip else ["--workspace"]
-    features = ["violet/image-fonts"]
-    if speaker_aec_enabled(board, skip):
-        features.append("agent/speaker-aec")
-    subprocess.run([cargo, "build", "--release", "--target", TARGET, "--features", ",".join(features), *chosen], cwd=ROOT / "apps", env=env, check=True)
+    chosen = [arg for folder in members if folder.name in LINUX_APPS - skip for arg in ("-p", cargo_package(folder))]
+    subprocess.run([cargo, "build", "--release", "--target", TARGET, "--features", "violet/image-fonts", *chosen], cwd=ROOT / "apps", env=env, check=True)
     return ROOT / "build/open-cargo" / TARGET / "release"
 
 
-def ladybird_toolchain(version):
-    """A rustc at least as new as Ladybird's pinned Rust, with the musl target: VIOLET_LADYBIRD_RUSTC,
-    or the first that will do of those the build looks at (violet_toolchain.py `rustc_candidates`)."""
-    wanted = tuple(int(n) for n in version.split("."))
-    for rustc in filter(None, [os.environ.get("VIOLET_LADYBIRD_RUSTC"), *tc.rustc_candidates(ROOT)]):
-        if tc.rustc_has_target(rustc, TARGET) and tc.rust_version(rustc) >= wanted:
-            return Path(rustc), tc.rust_sysroot(rustc), tc.rust_host(rustc)
-    raise SystemExit(f"Ladybird needs Rust {version} or later with the musl target: python3 targets/qemu64/toolchain.py")
+def build_wireguard(folder):
+    """The VPN: its own Cargo workspace, with BoringTun."""
+    cargo, env = native_env(folder)
+    subprocess.run([cargo, "build", "--release", "--locked", *NATIVE_FLAGS, "--bin", "wireguard",
+                    "--features", "violet/image-fonts"], cwd=folder, env=env, check=True)
+    return Path(env["CARGO_TARGET_DIR"]) / NATIVE_TARGET / "release/wireguard"
 
 
 def build_ladybird(folder):
-    """The Ladybird browser: its own Cargo workspace on Ladybird's Rust HTML
-    parser, fetched at a pinned commit, built with Ladybird's Rust version."""
-    import shutil
+    """The Ladybird browser: its own Cargo workspace on Ladybird's Rust HTML parser, fetched at
+    a pinned commit."""
     sys.path.insert(0, str(ROOT / "tools"))
     import fetch_ladybird
     checkout = fetch_ladybird.main()
     version = next(line.split('"')[1] for line in (checkout / "rust-toolchain.toml").read_text().splitlines()
                    if line.strip().startswith("channel"))
-    rustc, sysroot, host = ladybird_toolchain(version)
-    cargo = rustc.parent / "cargo"
-    if not cargo.exists():
-        cargo = Path(shutil.which("cargo") or "cargo")
-    key = TARGET.replace("-", "_")
-    env = dict(os.environ)
-    env.pop("RUSTFLAGS", None)
-    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-    lld = lld_for(sysroot, host, env=env)
-    from plain_path import plain
-    cargo_home = env.setdefault("CARGO_HOME", str(ROOT / "build/cargo-home"))
-    p_root = plain(ROOT)
-    p_lb = plain(ROOT / "build/ladybird-cargo")
-    p_ch = plain(Path(cargo_home))
-    p_sys = plain(sysroot)
-    remap_c = " ".join(cas.c_remap_flags(p_root, p_lb, cargo_home=str(p_ch)))
-    seal = relro_seal() if pie() else None
+    cargo, env = native_env(folder)
+    if tc.rust_version(env["RUSTC"]) < tuple(int(n) for n in version.split(".")):
+        raise SystemExit(f"Ladybird needs Rust {version} or later")
+    # The flags that keep this checkout's path out of the program, and names for the crates
+    # beside it, through RUSTC_WRAPPER: Cargo would hash what it is given here into
+    # `-C metadata`, and with it the order of the symbols.
+    flags = env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+    remap = [f for f in flags if f.startswith("--remap-path-prefix=")]
     env.update({
-        f"CARGO_TARGET_{key.upper()}_LINKER": str(lld),
         "CARGO_TARGET_DIR": str(ROOT / "build/ladybird-cargo"),
-        "RUSTC": str(rustc),
-        "LD_LIBRARY_PATH": str(lld.parents[3]),
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(f for f in flags if f not in remap),
+        "RUSTC_WRAPPER": str(ROOT / "tools/rustc_wrapper.py"),
+        "VIOLET_RUSTC_REMAP": "\x1f".join(remap),
+        "VIOLET_RUSTC_CANONICAL_CRATES": "ak,libweb_html_tokenizer,violet,ladybird",
     })
-    # Pass --remap-path-prefix and canonical local crate metadata through RUSTC_WRAPPER so Cargo
-    # does not fold checkout-specific paths into `-C metadata` / v0 symbol order.
-    target_remap = [f"--remap-path-prefix={s}={dst}" for s, dst in cas.prefix_mappings(p_root, p_lb, p_ch, p_sys)]
-    for raw, dst in cas.prefix_mappings(ROOT, ROOT / "build/ladybird-cargo", Path(cargo_home), sysroot):
-        flag = f"--remap-path-prefix={raw}={dst}"
-        if flag not in target_remap:
-            target_remap.append(flag)
-    env.pop(f"CARGO_TARGET_{key.upper()}_RUSTFLAGS", None)
-    env["RUSTC_WRAPPER"] = str(ROOT / "tools/rustc_wrapper.py")
-    env["VIOLET_RUSTC_REMAP"] = "\x1f".join(target_remap)
-    env["VIOLET_RUSTC_CANONICAL_CRATES"] = "ak,libweb_html_tokenizer,violet,ladybird"
     if "DYLD_FALLBACK_LIBRARY_PATH" in env:
         env["VIOLET_RUSTC_DYLD"] = env["DYLD_FALLBACK_LIBRARY_PATH"]
-    clang = tc.find_llvm_bin("clang", repo=ROOT, env=env)
-    ar = tc.find_llvm_bin("llvm-ar", repo=ROOT, env=env)
-    if clang and ar:
-        env.update({f"CC_{key}": str(clang), f"AR_{key}": str(ar),
-                    f"CFLAGS_{key}": f"{' '.join(C_FLAGS)} {remap_c}".strip()})
-    host_cc, sdk = tc.find_host_cc_linker(repo=ROOT, env=env)
-    if host_cc:
-        env.setdefault("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", str(host_cc))
-        if sdk and not env.get("SDKROOT"):
-            env["SDKROOT"] = str(sdk)
-    _cargo_dev_profile_env(env)
-    build = ["rustc", "--release", "--locked", "--target", TARGET, "--bin", "ladybird", "--", *map(str, pie_flags(rustc, seal=seal))] if pie() \
-        else ["build", "--release", "--locked", "--target", TARGET]
-    subprocess.run([cargo, *build], cwd=folder, env=env, check=True)
-    return ROOT / "build/ladybird-cargo" / TARGET / "release/ladybird"
+    subprocess.run([cargo, "build", "--release", "--locked", *NATIVE_FLAGS, "--bin", "ladybird"], cwd=folder, env=env, check=True)
+    return ROOT / "build/ladybird-cargo" / NATIVE_TARGET / "release/ladybird"
 
 
 def build_go(folder, out):
@@ -855,7 +856,7 @@ def main(out, compress=False, skip=(), board=None):
         files["etc/licenses/speexdsp.txt"] = ((ROOT / "apps/open/agent/vendor/speexdsp/COPYING").read_bytes(), 0o100444)
     standalone = {"ladybird", "wireguard"}
     crates = [a for a in active_apps if (a / "Cargo.toml").exists() and a.name not in standalone]
-    native = [a for a in crates if a.name in native_apps()]
+    native = [a for a in crates if a.name not in LINUX_APPS]
     need_cargo = len(crates) > len(native)
     if pie():
         try:
@@ -867,12 +868,7 @@ def main(out, compress=False, skip=(), board=None):
 
     def _build_one(app):
         if app.name == "wireguard":
-            cargo, env = cargo_build_env()
-            subprocess.run([cargo, "build", "--release", "--locked", "--target", TARGET,
-                            "--manifest-path", str(app / "Cargo.toml"), "--bin", "wireguard",
-                            "--features", "violet/image-fonts"], cwd=app, env=env, check=True)
-            binary = Path(env["CARGO_TARGET_DIR"]) / TARGET / "release" / "wireguard"
-            return ("bin", app.name, binary.read_bytes(), False)
+            return ("bin", app.name, build_wireguard(app).read_bytes(), False)
         if app.name == "ladybird":
             try:
                 return ("bin", app.name, build_ladybird(app).read_bytes(), False)
@@ -923,7 +919,7 @@ def main(out, compress=False, skip=(), board=None):
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
         certs_fut = pool.submit(root_certificates)
         font_futs = [pool.submit(_load_asset, asset) for asset in font_assets]
-        cargo_fut = pool.submit(build_cargo, board, skip) if need_cargo else None
+        cargo_fut = pool.submit(build_cargo, skip) if need_cargo else None
         app_futs = [(app, pool.submit(_build_one, app)) for app in active_apps if not (app / "Cargo.toml").exists() or app.name in standalone]
 
         for ff in font_futs:
@@ -962,7 +958,7 @@ def main(out, compress=False, skip=(), board=None):
                     if app not in native:
                         files[f"apps/{app.name}"] = ((cargo_out / cargo_package(app)).read_bytes(), 0o100755)
         if native:  # after the others: Cargo locks its target folder
-            native_out = build_native(native)
+            native_out = build_native(native, ["agent/speaker-aec"] if speaker_aec_enabled(board, skip) else [])
             for app in native:
                 files[f"apps/{app.name}"] = ((native_out / cargo_package(app)).read_bytes(), 0o100755)
     if board == "play" and (meter := os.environ.get("VIOLET_METER_DIR")):

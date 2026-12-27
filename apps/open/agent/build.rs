@@ -6,8 +6,8 @@ fn main() {
     }
     assert_eq!(
         env::var("TARGET").unwrap(),
-        "aarch64-unknown-linux-musl",
-        "speaker-aec is supported only by the AArch64 Fogona agent"
+        "aarch64-unknown-hermit",
+        "speaker-aec is supported only by the Agent of a Fogona image, a native app"
     );
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let tool = root.join("tools/build_speexdsp.py");
@@ -15,6 +15,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", tool.display());
     println!("cargo:rerun-if-changed={}", root.join("tools/violet_toolchain.py").display());
     println!("cargo:rerun-if-changed={}", root.join("apps/open/agent/vendor/speexdsp").display());
+    println!("cargo:rerun-if-changed={}", root.join("apps/open/agent/src/speex.h").display());
     for key in ["VIOLET_HOST_PYTHON", "VIOLET_TOOLCHAIN_DIR", "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] {
         println!("cargo:rerun-if-env-changed={key}");
     }

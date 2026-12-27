@@ -766,7 +766,7 @@ fn bin_before_pick(home: &mut bento::Home, s: &mut ui::State, installed: &[ui::A
 
 fn send_agent_cmd(seq: &mut u32, cmd: &str) -> String {
     *seq = seq.wrapping_add(1);
-    violet::sys(&format!("set agent.cmd {}-{}:{cmd}", std::process::id(), *seq))
+    violet::sys(&format!("set agent.cmd {}-{}:{cmd}", violet::os::pid(), *seq))
 }
 
 /// Snapshot of the layout geometry that the Home surface `c` was last full-drawn for.

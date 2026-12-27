@@ -15,7 +15,7 @@ class Monitor:
                 self.socket.connect(str(path))
                 break
             except (ConnectionRefusedError, FileNotFoundError):
-                if guest.poll() is not None or time.monotonic() > deadline:
+                if (guest is not None and guest.poll() is not None) or time.monotonic() > deadline:
                     raise
                 time.sleep(0.02)
         self.stream = self.socket.makefile("rb")
@@ -23,8 +23,8 @@ class Monitor:
             raise RuntimeError("missing QMP greeting")
         self.command("qmp_capabilities")
 
-    def command(self, name):
-        self.socket.sendall(json.dumps({"execute": name}).encode() + b"\n")
+    def command(self, name, **arguments):
+        self.socket.sendall(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
         while True:
             reply = json.loads(self.stream.readline())
             if "return" in reply:

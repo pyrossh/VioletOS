@@ -42,7 +42,7 @@ The look is dark layered paper with cream icons pressed into it ([paper.rs](apps
 | Command | What you get |
 | --- | --- |
 | `tools/violet_dev.py mac <app>` | Native Mac preview (~2 s incremental) via `VIOLET_MAC_HOST=1 cargo run --manifest-path apps/Cargo.toml -p <app>` in a managed `VIOLET_HOST_SESSION` (supports `--scene` and `--screenshot`). |
-| `tools/violet_dev.py push <app> [--location 0x...]` | Cross-compiles `<app>` for `aarch64-unknown-linux-musl` (`--release --features violet/image-fonts`), builds its `VMF1` envelope when `manifest.txt` exists, and hot-pushes over USB via `fogona-host` (`bundle-push` or `--mode data`) with zero reboot. Needs [USB access](targets/moto-g-play-2024/README.md#usb-access) on the phone, and says so before it builds. Warns when `manifest.txt` declares `tmp:` dot-files that require an `Origin::Image` `boot.img` flash. |
+| `tools/violet_dev.py push <app> [--location 0x...]` | Builds `<app>` as the [native app](apps/lib/native/README.md) the image has, builds its `VMF1` envelope when `manifest.txt` exists, and hot-pushes over USB via `fogona-host` (`bundle-push` or `--mode data`) with zero reboot. Needs [USB access](targets/moto-g-play-2024/README.md#usb-access) on the phone, and says so before it builds. Warns when `manifest.txt` declares `tmp:` dot-files that require an `Origin::Image` `boot.img` flash. |
 | `tools/violet_dev.py handset [--branches b1,b2] [--serial SERIAL] [--build-only]` | Merges branches in a detached integration worktree, runs a warm incremental `targets/moto-g-play-2024/build.py` (~35 s), verifies the exact `fastboot devices` serial + `fogona` / `current-slot: a`, flashes only `boot_a` (never `misc`/`xbl`/`abl`/`tz`/`userdata`/`boot_b` or `set_active`), and checks `fogona-host status` (with USB access off: the phone's own health check, and Home is not checked). |
 | `tools/violet_dev.py list-devices` | Lists connected `VioletOS Fogona` USB devices and their IOKit `location=0x...` IDs via macOS `ioreg`. |
 
@@ -62,8 +62,8 @@ The open apps in [`apps/open`](apps/open) are written in Rust. The browser, and 
 
 | For | Install |
 | --- | --- |
-| Native apps ([Calculator](apps/lib/native/README.md)) | `python3 targets/qemu64/toolchain.py`, which adds the source of Rust's standard library |
-| Rust `std` programs, the Ladybird browser | `rustup target add aarch64-unknown-linux-musl`, or `python3 targets/qemu64/toolchain.py`; the build fetches the pinned Ladybird sources |
+| The apps ([native apps](apps/lib/native/README.md)) | `python3 targets/qemu64/toolchain.py`, which adds the source of Rust's standard library |
+| Test programs in Rust, WireGuard, the Ladybird browser | `rustup target add aarch64-unknown-linux-musl`, or `python3 targets/qemu64/toolchain.py`; the build fetches the pinned Ladybird sources |
 | Go test programs | `brew install go` |
 | C test programs | `make qemu-image` builds the musl sysroot with the NDK's clang (`python3 tools/build_musl.py`) |
 

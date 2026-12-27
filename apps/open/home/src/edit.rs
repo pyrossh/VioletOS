@@ -136,7 +136,7 @@ impl LayoutSaver {
                     }
                 }
                 if !aborted_external {
-                    match fs::write(&bg_temp, &data).and_then(|()| fs::rename(&bg_temp, &bg_file)) {
+                    match fs::write(&bg_temp, &data).and_then(|()| violet::os::rename(&bg_temp, &bg_file)) {
                         Ok(()) => wrote = true,
                         Err(err) => println!("home: layout save: {err}"),
                     }

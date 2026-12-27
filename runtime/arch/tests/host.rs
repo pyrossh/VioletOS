@@ -678,6 +678,22 @@ fn a_native_call_is_the_dispatchers_own() {
     let Entry::Call { after, .. } = translate(&[word(ops::FSTAT, 3), 0, at, 0]) else { panic!() };
     assert_eq!(after, After::Stat(at));
     assert_eq!(arch::enter64::sizes(after).unwrap().2, ops::STAT_BYTES);
+    // Sockets: an address's length is known, its room is said behind it.
+    assert_eq!(call([word(ops::SOCKET, 2), 1 | u64::from(ops::OPEN_NONBLOCK), 0, 0]).1[..3], [2, 0o4001, 0]);
+    let (number, _, wide) = call([word(ops::CONNECT, 5), at, 0, 0]);
+    assert_eq!((number, wide), (283, [5, at, 28, 0, 0, 0]));
+    assert_eq!(call([word(ops::ACCEPT, 5), at, 0, 0]).2, [5, at, at + 28, 0, 0, 0]);
+    assert_eq!(call([word(ops::ACCEPT, 5), 0, 0, 0]).2, [5, 0, 0, 0, 0, 0]);
+    let (number, args, wide) = call([word(ops::SEND, 5), at, 9, at + 64]);
+    assert_eq!((number, args[2], args[5], wide[4]), (290, 9, 28, at + 64));
+    let (number, args, wide) = call([word(ops::RECEIVE, 5), at, 9, at + 64]);
+    assert_eq!((number, args[2], args[3], wide[4], wide[5]), (292, 9, 0, at + 64, at + 92));
+    assert_eq!(call([word(ops::RECEIVE, 5), at, 9, 0]).2, [5, at, 9, 0, 0, 0]);
+    assert_eq!(call([word(ops::PATIENCE, 5), at, 0, 0]).2, [5, 1, 66, at, 16, 0]);
+    // One that never leaves the phone's programs needs no permission: refused (Unix, netlink).
+    for family in [0, 1, 16, -1] {
+        assert_eq!(translate(&[word(ops::SOCKET, family), 1, 0, 0]), Entry::Answer(EINVAL));
+    }
     // Waiting for ever is a time, not a missing argument.
     assert_eq!(call([word(ops::FUTEX_WAIT, 1), at, ops::FOREVER, 0]).2[..3], [at, 1, ops::FOREVER]);
     // Nothing else is served: no signal, fork or exec, and no number of the dispatcher's.

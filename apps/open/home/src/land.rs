@@ -58,27 +58,7 @@ pub fn unpack(code: u16) -> (f32, f32) {
 /// (runtime/open/sys.rs `now_ns`, which the applications' own clock reads too). None where
 /// it is not that clock (the Mac).
 fn monotonic_us() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        #[repr(C)]
-        struct Timespec {
-            sec: i64,
-            nsec: i64,
-        }
-        extern "C" {
-            fn clock_gettime(clock: i32, at: *mut Timespec) -> i32;
-        }
-        let mut at = Timespec { sec: 0, nsec: 0 };
-        // (CLOCK_MONOTONIC is 1 on Linux)
-        if unsafe { clock_gettime(1, &mut at) } == 0 && at.sec >= 0 {
-            return Some(at.sec as u64 * 1_000_000 + at.nsec as u64 / 1000);
-        }
-        None
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
+    cfg!(not(target_os = "macos")).then(violet::device::monotonic_us)
 }
 
 /// When the app landed, on this process's clock: the event's own stamp (`t_us`, the runtime's

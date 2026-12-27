@@ -514,7 +514,7 @@ pub(super) fn restore_previous_receipt(pkg: &str) -> Result<(), String> {
 
 fn replace_receipt_bytes(path: &Path, scratch: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_synced(scratch, bytes)?;
-    fs::rename(scratch, path)?;
+    violet::os::rename(scratch, path)?;
     fs::File::open(path)?.sync_all()
 }
 

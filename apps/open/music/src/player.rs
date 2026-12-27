@@ -1,7 +1,6 @@
 //! Local MP3 decoder (symphonia) -> 48 kHz stereo PCM -> /dev/violet/audio + 16-band spectrum.
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver};
@@ -18,7 +17,6 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 pub const BANDS: usize = 16;
-const VIOLET_AUDIO_NONBLOCK: i32 = 0o4000; // Linux ARM O_NONBLOCK
 
 pub struct Player {
     audio: Arc<Mutex<File>>,
@@ -35,10 +33,7 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> io::Result<Player> {
-        let audio = File::options()
-            .write(true)
-            .custom_flags(VIOLET_AUDIO_NONBLOCK)
-            .open("/dev/violet/audio")?;
+        let audio = violet::os::open_nonblocking("/dev/violet/audio", false, true)?;
         let (_, finished) = mpsc::channel();
         Ok(Player {
             audio: Arc::new(Mutex::new(audio)),

@@ -142,8 +142,11 @@ def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,No
               "-netdev",f"socket,id=httpspeer,fd={peer}",
               "-netdev","hubport,id=httpsport,hubid=0,netdev=httpspeer"]
     if disk is not None:
-        # disk_writes: the most writes a second it takes, for a test that needs a slow disk.
+        # disk_writes: the most writes a second it takes, for a test that needs a slow disk,
+        # until the test says otherwise on this socket (`disk_at_full_speed`).
         slow = "" if disk_writes is None else f",throttling.iops-write={disk_writes}"
+        if disk_writes is not None:
+            cmd += ["-qmp", f"unix:{disk_socket(disk)},server=on,wait=off"]
         cmd += [
                 "-drive", f"if=none,id=violetdisk,format=raw,file={str(disk).replace(',', ',,')}{slow}",
                 "-device", "virtio-blk-device,drive=violetdisk,bus=virtio-mmio-bus.0"]
@@ -224,6 +227,17 @@ def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,No
                            ("0x49005000", 0)]:
         cmd += ["-device", f"loader,addr={address},data={value},data-len=4"]
     return cmd
+
+def disk_socket(disk):
+    return Path(disk).with_suffix(".qmp")
+
+def disk_at_full_speed(disk):
+    """End the limit that `machine` was given as disk_writes."""
+    from qemu_power import Monitor
+    monitor = Monitor(disk_socket(disk), None)
+    limits = ("bps", "bps_rd", "bps_wr", "iops", "iops_rd", "iops_wr")
+    monitor.command("block_set_io_throttle", device="violetdisk", **dict.fromkeys(limits, 0))
+    monitor.close()
 
 def finish(process):
     if process.poll() is None:

@@ -1,10 +1,8 @@
 //! The phone's half of a conversation: the microphone stream
 //! (/dev/violet/mic, 16 kHz mono) and the spoken replies, which arrive as
 //! 24 kHz mono and are played at 48 kHz through /dev/violet/audio.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -41,7 +39,7 @@ pub fn microphone(on: Arc<AtomicBool>, out: SyncSender<Mic>) {
         }
         // A silent device (especially Preview) may never complete a blocking read.
         // Check Mute/End even there, so the fd and its privacy indicator close together.
-        let mut f = match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open("/dev/violet/mic") {
+        let mut f = match violet::os::open_nonblocking("/dev/violet/mic", true, false) {
             Ok(f) => f,
             Err(e) => {
                 if is_permission_denied(&e) {
@@ -666,11 +664,7 @@ pub fn speaker(input: Receiver<Speech>, played: Sender<Played>, level: Arc<Atomi
 }
 
 fn open_audio() -> Option<File> {
-    let f = OpenOptions::new().write(true).open("/dev/violet/audio").ok()?;
-    // AudioConfig: 48 kHz, mono, s16le, stop in the background.
-    let config: [u32; 4] = [48_000, 1, 1, 0];
-    unsafe { libc::ioctl(f.as_raw_fd(), 0x5610, config.as_ptr()) };
-    Some(f)
+    violet::os::speaker(48_000).ok()
 }
 
 #[cfg(test)]

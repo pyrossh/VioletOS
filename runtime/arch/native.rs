@@ -86,8 +86,32 @@ pub fn translate(w: &[Word; 4]) -> Entry {
         ops::IOCTL => call(54, [n, a, b, 0, 0, 0]),
         ops::FCNTL => call(221, [n, a, b, 0, 0, 0]),
         ops::POLL => call(168, [a, b, n, 0, 0, 0]),
+        // The dispatcher also makes sockets that never leave the phone's own
+        // programs, and asks nobody for those: a native app has no use for them.
+        ops::SOCKET => match n as u32 {
+            ops::IPV4 | ops::IPV6 => call(281, [n, a, 0, 0, 0, 0]),
+            _ => Entry::Answer(EINVAL),
+        },
+        ops::BIND => call(282, [n, a, LENGTH, 0, 0, 0]),
+        ops::CONNECT => call(283, [n, a, LENGTH, 0, 0, 0]),
+        ops::LISTEN => call(284, [n, a, 0, 0, 0, 0]),
+        ops::ACCEPT => call(285, [n, a, room(a), 0, 0, 0]),
+        ops::LOCAL => call(286, [n, a, room(a), 0, 0, 0]),
+        ops::PEER => call(287, [n, a, room(a), 0, 0, 0]),
+        ops::SEND => call(290, [n, a, b, 0, c, LENGTH]),
+        ops::RECEIVE => call(292, [n, a, b, 0, c, room(c)]),
+        ops::SHUTDOWN => call(293, [n, a, 0, 0, 0, 0]),
+        // Of the socket's own options (level 1), these two.
+        ops::PATIENCE => call(294, [n, 1, 66, a, 16, 0]),
+        ops::FAILURE => call(295, [n, 1, 4, a, 0, 0]),
         _ => Entry::Answer(ENOSYS),
     }
+}
+
+/// The bytes of a socket's address, and where in one its room is said.
+const LENGTH: Word = ops::ADDRESS_LENGTH as Word;
+fn room(address: Word) -> Word {
+    if address == 0 { 0 } else { address.wrapping_add(LENGTH) }
 }
 
 /// The 16 message words of `entry`'s call as a fault would have brought them:

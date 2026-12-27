@@ -168,7 +168,7 @@ impl Saved {
         }
         let next = format!("{path}.next");
         std::fs::write(&next, t)?;
-        std::fs::rename(next, path)
+        violet::os::rename(next, path)
     }
 
     /// Commit revocation before the running agent forgets its session. A failed

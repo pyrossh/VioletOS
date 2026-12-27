@@ -61,9 +61,9 @@ pub fn request_open(name: &str) -> std::io::Result<()> {
     {
         return Err(std::io::Error::other("Invalid application name"));
     }
-    let pending = format!("{OPEN_REQUEST}.{}", std::process::id());
+    let pending = format!("{OPEN_REQUEST}.{}", crate::os::pid());
     std::fs::write(&pending, name)?;
-    std::fs::rename(pending, OPEN_REQUEST)?;
+    crate::os::rename(pending, OPEN_REQUEST)?;
     if crate::sys("home") != "ok" {
         let _ = std::fs::remove_file(OPEN_REQUEST);
         return Err(std::io::Error::other("Couldn’t reach Home"));
@@ -73,9 +73,9 @@ pub fn request_open(name: &str) -> std::io::Result<()> {
 
 /// Hand an editable request to the foreground Agent through its declared shared directory.
 pub fn write_agent_draft(request: &str) -> std::io::Result<()> {
-    let tmp = format!("/tmp/.faceplate-ask.{}", std::process::id());
+    let tmp = format!("/tmp/.faceplate-ask.{}", crate::os::pid());
     std::fs::write(&tmp, request.trim())?;
-    std::fs::rename(tmp, "/tmp/.faceplate-ask")?;
+    crate::os::rename(tmp, "/tmp/.faceplate-ask")?;
     Ok(())
 }
 
@@ -89,9 +89,9 @@ fn write_agent_send_to(path: &str, request: &str) -> std::io::Result<()> {
     if text.is_empty() {
         return Err(std::io::Error::other("Empty request"));
     }
-    let tmp = format!("{path}.{}", std::process::id());
+    let tmp = format!("{path}.{}", crate::os::pid());
     std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, path)?;
+    crate::os::rename(tmp, path)?;
     Ok(())
 }
 

@@ -1,0 +1,3 @@
+# What nativestd may use (runtime/open/policy.rs; packed into /apps/.manifests by tools/build_initfs.py):
+# the network, for its sockets.
+caps: net

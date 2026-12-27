@@ -34,7 +34,7 @@ In Ladybird, the parser calls into LibWeb's C++ DOM and AK's C++ string runtime.
 
 ## Building
 
-[`tools/fetch_ladybird.py`](../../../tools/fetch_ladybird.py) checks out only the needed paths of one pinned Ladybird commit into `build/ladybird` (about 11 MB). The crate is its own Cargo workspace, with Ladybird's dependencies in its own lock file. Ladybird asks for Rust 1.98 or later (its `rust-toolchain.toml`), so the Rust of the other apps builds it too:
+[`tools/fetch_ladybird.py`](../../../tools/fetch_ladybird.py) checks out only the needed paths of one pinned Ladybird commit into `build/ladybird` (about 11 MB). The crate is its own Cargo workspace, with Ladybird's dependencies in its own lock file. Ladybird asks for Rust 1.98 or later (its `rust-toolchain.toml`), so the Rust of the other apps builds it too, and like them it is a [native app](../../lib/native/README.md):
 
 ```sh
 make qemu-image

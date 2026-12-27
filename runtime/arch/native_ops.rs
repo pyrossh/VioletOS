@@ -90,6 +90,43 @@ pub const FCNTL: u32 = 50;
 /// `n` milliseconds (-1: no limit).
 pub const POLL: u32 = 51;
 
+/// Sockets. An address in memory is `ADDRESS_BYTES`: its family (2 bytes) and,
+/// most significant byte first, its port (2); an IPv4 address (4), or a word
+/// that means nothing (4) and an IPv6 address (16); and at `ADDRESS_LENGTH`
+/// how many of the bytes before it there is room for (4).
+///
+/// Make a socket of family `n` and kind `a`, which may have OPEN_NONBLOCK.
+pub const SOCKET: u32 = 64;
+/// Give `n` the address at `a`.
+pub const BIND: u32 = 65;
+/// Connect `n` to the address at `a`.
+pub const CONNECT: u32 = 66;
+/// Let others connect to `n`.
+pub const LISTEN: u32 = 67;
+/// A descriptor for the next that connected to `n`; its address to `a`.
+pub const ACCEPT: u32 = 68;
+/// The address of `n` itself, and of what it is connected to, to `a`.
+pub const LOCAL: u32 = 69;
+pub const PEER: u32 = 70;
+/// Send `b` bytes at `a` on `n`, to the address at `c` (0: its peer).
+pub const SEND: u32 = 71;
+/// Receive at most `b` bytes on `n` to `a`, and who sent them to `c` (0: nowhere).
+pub const RECEIVE: u32 = 72;
+/// No more is received (`a` 0), sent (1), or either (2) on `n`.
+pub const SHUTDOWN: u32 = 73;
+/// How long a receive on `n` waits: seconds and microseconds, two 64-bit words
+/// at `a`; both zero is for ever.
+pub const PATIENCE: u32 = 74;
+/// Why `n` could not connect, or 0, to the 32-bit word at `a`.
+pub const FAILURE: u32 = 75;
+
+pub const IPV4: u32 = 2;
+pub const IPV6: u32 = 10;
+pub const STREAM: u32 = 1;
+pub const DATAGRAMS: u32 = 2;
+pub const ADDRESS_LENGTH: usize = 28;
+pub const ADDRESS_BYTES: usize = 32;
+
 /// FUTEX_WAIT's time when there is no limit.
 pub const FOREVER: u64 = u64::MAX;
 

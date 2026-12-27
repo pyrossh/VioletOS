@@ -17,7 +17,7 @@ Boot 1, from slot A of a model A/B bootloader (tools/ota_boot.py):
     state on delivery, SA_RESTART, timers, fork through the fork gate, execve,
     posix_spawn, wait statuses, a dynamically linked program run by musl's
     loader, Rust std and Go;
-  - a native app's threads, files, clocks and heap (abi-test-apps/nativestd),
+  - a native app's threads, files, clocks, heap and sockets (abi-test-apps/nativestd),
     which makes no Linux call;
   - W^X on real page tables (targets/qemu/wx-test-apps/wxprobe, seven
     launches): a write to code and to a constant, running the stack and the
@@ -90,7 +90,8 @@ SYSTEM_VERSION = 2
 # dispatcher (runtime/arch/enter64.rs), shows.
 # Writes a second the disk takes. Apps' writes are with Storage as they are made, so
 # an fsync has only its commit to wait for: a few milliseconds on a Mac's disk, too
-# short for abi64 to tell whether other calls waited for it.
+# short for abi64 to tell whether other calls waited for it. It is slow only until abi64
+# has ended: at this rate the update alone would take minutes to store.
 DISK_WRITES = 200
 LAYERS = [
     ("the process manager (component 27) holds the apps' memory", "[open] memory: the process manager holds the pool"),
@@ -173,7 +174,9 @@ CHECKS = {
             "40 threads at once", "50 threads nobody joins, and a channel", "a wait that times out",
             "a folder made twice", "a file written, added to and read", "a file from its end", "a folder listed",
             "a file that is gone", "another app's files", "asleep for 50 ms", "the time of day",
-            "four threads on one heap", "8 MiB taken and given back 200 times", "a list that grows")),
+            "four threads on one heap", "8 MiB taken and given back 200 times", "a list that grows",
+            "a connection to itself", "both ends' addresses", "a listener that does not wait", "a port nobody listens on",
+            "a datagram", "a read that times out", "a host by its name, and back")),
         r"re:nativestd \(pid \d+\) exited with status 7",
     ],
     "csig": [
@@ -253,6 +256,7 @@ SCRIPT = r"""#!/usr/bin/env python3
 import json, mmap, os, re, struct, sys, time
 sys.path.insert(0, os.environ["OTA_TOOLS"])
 import ota_boot
+import run
 ram = open(sys.argv[1], "r+b")
 log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
 screen = mmap.mmap(ram.fileno(), 720 * 1600 * 4 + 4096, offset=0x79450000 - 0x40000000, prot=mmap.PROT_READ)
@@ -402,7 +406,7 @@ def program(name, timeout=120):
     time.sleep(.1)  # Home back in front
     n = home_shown()
     start = len(everything())
-    open_icon(name)
+    open_app(name)
     # The program itself, not a child it forked (children keep its name).
     started = re.compile(r"started /apps/" + re.escape(name) + r" as pid (\d+)")
     until(f"{name} starts", lambda: started.search(everything()[start:]), 30)
@@ -420,12 +424,13 @@ def program(name, timeout=120):
     return out
 
 out = program("abi64")
+run.disk_at_full_speed(os.environ["OTA_DISK"])
 for found in re.finditer(r"abi64: (a thread spinning|a signal ended|a blocked read|fork while|another app's fsync).*", out):
     print(f"SMP: {found[0]}", file=sys.stderr)
 passed("signals (handler, siginfo, a fault's handler), posix_spawn, the fault endpoint and the network bridge from a program")
 passed("an app's reads and writes of the timekeeper's timer trap, and its sleep still ends on time")
 places = []
-for launch in range(2):
+for _ in range(2):
     found = re.search(r"c64: layout main=(\S+) stack=(\S+) heap=(\S+) mmap=(\S+)", program("c64"))
     if not found:
         fail("c64 printed no layout")
@@ -443,8 +448,8 @@ for name in ("csig", "cproc", "cfault", "charden", "cdyn", "rsig", "goabi"):
 if "nativestd" in PRESENT:
     if "FAILED" in program("nativestd"):
         fail("nativestd: a check failed")
-    passed("a native app (apps/lib/native): threads, locks, thread-local storage, files, clocks and the heap of Rust's "
-           "standard library with no Linux call")
+    passed("a native app (apps/lib/native): threads, locks, thread-local storage, files, clocks, the heap and the "
+           "sockets of Rust's standard library with no Linux call")
 
 # ---- 3. W^X on real page tables ----
 PROBES = [("write-code", "Write"), ("write-constant", "Write"), ("run-stack", "Exec"),
@@ -677,7 +682,7 @@ def https_server(directory, serve_file):
 
 
 class Echo:
-    """abi64's echo through the network bridge: the relay dials this for its name."""
+    """The echo of abi64 and nativestd through the network bridge: the relay dials this for its name."""
     SENT, REPLY = b"through the bridge", b"echo received"
 
     def __init__(self):
@@ -833,7 +838,7 @@ def main():
     if lacking:
         fail(f"the image lacks {sorted(lacking)} on Home: build it with make test-system")
     abi = [p.name for p in sorted((ROOT / "targets/qemu/abi-test-apps").iterdir()) if (p / "app.txt").exists()]
-    present = [a for a in abi if f"apps/{a}" in files and a in on_home]
+    present = [a for a in abi if f"apps/{a}" in files]
     if "apps/abichild" not in files:
         fail("the image lacks /apps/abichild, which the process tests start (is the musl sysroot built?)")
     if "cdyn" in present and "lib/ld-musl-aarch64.so.1" not in files:
@@ -870,7 +875,8 @@ def main():
         disk = image / "stopwatch.disk"
         ota_boot.provision(disk, image_bytes)
         run.IMAGE = image
-        run.machine = partial(run.machine, disk_writes=DISK_WRITES)
+        machine = run.machine
+        run.machine = partial(machine, disk_writes=DISK_WRITES)
         update = f"127.0.0.1:{server.server_address[1]}"
         os.environ.update({
             "SYSTEM_LAYERS": json.dumps(LAYERS), "SYSTEM_CHECKS": json.dumps(CHECKS), "SYSTEM_PRESENT": json.dumps(present),
@@ -906,6 +912,7 @@ def main():
             want = ota_bundle.pad(image_bytes)
             if f.read(len(want)) != want:
                 fail("slot B does not hold the image that was sent")
+        run.machine = machine
         if boot("trial") != 1:
             fail("the trial did not boot from B")
         c = ota_boot.read_control(disk)

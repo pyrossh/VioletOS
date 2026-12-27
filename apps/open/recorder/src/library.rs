@@ -90,7 +90,7 @@ impl Library {
     pub fn save(&self) -> io::Result<()> {
         let temp = Path::new("/data/recorder.library.tmp");
         fs::write(temp, serde_json::to_vec(self)?)?;
-        fs::rename(temp, LIBRARY)
+        violet::os::rename(temp, LIBRARY)
     }
 }
 /// The rate at which the reference makes its stand-in for a voice (os/apps/recorder.js).

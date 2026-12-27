@@ -594,7 +594,7 @@ fn revert_overlays(sys: &mut dyn FnMut(&str) -> String, seq: u32) -> Result<(), 
     }
     sys("set agent.custom_os -");
     // (the Agent does a command once: the process's number keeps one from a later Settings new)
-    sys(&format!("set agent.cmd {}-{seq}:revert_custom_os", std::process::id()));
+    sys(&format!("set agent.cmd {}-{seq}:revert_custom_os", violet::os::pid()));
     Ok(())
 }
 

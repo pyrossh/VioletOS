@@ -36,7 +36,7 @@ impl Locomo {
         let Some(urls) = v["locomo_lan"].as_array() else { return; };
         let payload = json!({"urls": urls, "token": token}).to_string();
         if fs::write("/tmp/.locomo.endpoint.next", payload).is_ok() {
-            let _ = fs::rename("/tmp/.locomo.endpoint.next", ENDPOINT);
+            let _ = violet::os::rename("/tmp/.locomo.endpoint.next", ENDPOINT);
         }
     }
 
@@ -117,7 +117,7 @@ impl Locomo {
     fn take(path: &str) -> Option<Value> {
         // Rename first so a newly submitted request cannot be removed by this read.
         let claimed = format!("{path}.agent");
-        fs::rename(path, &claimed).ok()?;
+        violet::os::rename(path, &claimed).ok()?;
         let bytes = fs::read(&claimed).ok();
         let _ = fs::remove_file(claimed);
         let bytes = bytes?;
@@ -138,7 +138,7 @@ impl Locomo {
         }
         let data = value.to_string();
         if data.len() <= 16 * 1024 && fs::write("/tmp/.locomo.library.next", data).is_ok() {
-            let _ = fs::rename("/tmp/.locomo.library.next", LIBRARY);
+            let _ = violet::os::rename("/tmp/.locomo.library.next", LIBRARY);
         }
     }
 
@@ -151,7 +151,7 @@ impl Locomo {
     pub fn status(&self, text: &str) {
         let message: String = text.chars().take(180).collect();
         if fs::write("/tmp/.locomo.status.next", message).is_ok() {
-            let _ = fs::rename("/tmp/.locomo.status.next", STATUS);
+            let _ = violet::os::rename("/tmp/.locomo.status.next", STATUS);
         }
     }
 
@@ -242,7 +242,7 @@ impl Transfer {
             writeln!(file, "{manifest}")?;
             file.write_all(&self.audio)?;
             drop(file);
-            fs::rename(staged, TRACK)
+            violet::os::rename(staged, TRACK)
         })();
         if let Err(error) = result {
             let _ = fs::remove_file(staged);

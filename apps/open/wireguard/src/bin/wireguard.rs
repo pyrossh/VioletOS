@@ -1,9 +1,8 @@
 //! Privileged client process for the system-wide Violet VPN packet device.
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read, Write},
     net::Ipv4Addr,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -14,7 +13,6 @@ use wireguard_violet::{config::{Config, Endpoint}, engine::{Engine, PacketPort}}
 const DEFAULT_CONFIG: &str = "/data/wireguard.conf";
 const DEVICE: &str = "/dev/violet/vpn";
 
-#[cfg(feature = "ui")]
 #[path = "wireguard/ui.rs"]
 mod ui;
 
@@ -22,8 +20,7 @@ struct Device(File);
 
 impl Device {
     fn open() -> io::Result<Self> {
-        Ok(Self(OpenOptions::new().read(true).write(true)
-            .custom_flags(libc::O_NONBLOCK).open(DEVICE)?))
+        Ok(Self(violet::os::open_nonblocking(DEVICE, true, true)?))
     }
 
     fn write_record(&mut self, record: &[u8], deadline: Instant, cancelled: &AtomicBool) -> io::Result<()> {
@@ -122,10 +119,7 @@ fn run() -> io::Result<()> {
     }
     if daemon { return start_engine(&path)?.run(); }
     if custom { return Err(io::Error::new(io::ErrorKind::InvalidInput, "--config is for explicit daemon mode")); }
-    #[cfg(feature = "ui")]
-    return ui::run();
-    #[cfg(not(feature = "ui"))]
-    Err(io::Error::new(io::ErrorKind::Unsupported, "this build requires explicit --daemon"))
+    ui::run()
 }
 
 fn main() {

@@ -142,7 +142,7 @@ pub fn save_track_bytes(id: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dest = track_path(id);
     let tmp = Path::new(TRACKS_DIR).join(format!("{id}.tmp"));
     fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, &dest)?;
+    violet::os::rename(&tmp, &dest)?;
     Ok(dest)
 }
 
@@ -156,7 +156,7 @@ pub fn save_index(tracks: &[Track]) {
     if let Ok(bytes) = serde_json::to_vec(tracks) {
         let tmp = format!("{INDEX_PATH}.tmp");
         if fs::write(&tmp, bytes).is_ok() {
-            let _ = fs::rename(&tmp, INDEX_PATH);
+            let _ = violet::os::rename(&tmp, INDEX_PATH);
         }
     }
 }
@@ -171,7 +171,7 @@ pub fn save_prefs(prefs: &Prefs) {
     if let Ok(bytes) = serde_json::to_vec(prefs) {
         let tmp = format!("{PREFS_PATH}.tmp");
         if fs::write(&tmp, bytes).is_ok() {
-            let _ = fs::rename(&tmp, PREFS_PATH);
+            let _ = violet::os::rename(&tmp, PREFS_PATH);
         }
     }
 }

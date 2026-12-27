@@ -21,7 +21,7 @@ pub mod haptic;
 pub mod http;
 pub mod keyboard;
 pub mod location;
-mod os;
+pub mod os;
 pub mod paper;
 pub mod previous;
 pub mod store;
