@@ -50,7 +50,7 @@ pub fn read() -> Message {
     r
 }
 extern "C" {
-    // The supervisor's timekeeper (runtime/transport.c).
+    // The supervisor's timekeeper (runtime/transport.rs).
     fn timekeeper_command(op: u32, arg: u32);
     fn timekeeper_state() -> u32;
     fn timekeeper_reason() -> u32;
@@ -59,7 +59,7 @@ const TK_OP_SUSPEND: u32 = 1;
 const TK_OP_RESUME: u32 = 2;
 const TK_FROZEN: u32 = 1;
 /// The processes that may end a suspend to idle themselves (system_wake in
-/// runtime/transport.c), by supervisor identity: Runtime, Touch, Radio and
+/// runtime/transport.rs), by supervisor identity: Runtime, Touch, Radio and
 /// the Open Runtime. None of them calls it yet; Power's own look at the wake
 /// lines below is what wakes the emulator.
 const WAKE_PROCESSES: u32 = 1 << 3 | 1 << 4 | 1 << 7 | 1 << 24;

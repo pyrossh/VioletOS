@@ -1054,7 +1054,7 @@ fn scan_entry(scan: &passive_scan::Results, index: u32) -> Message {
 }
 
 /// The WMT handshake, with Radio above every other thread while it runs:
-/// it polls a UART that loses bytes if Radio is preempted (transport.c, hold_cpu).
+/// it polls a UART that loses bytes if Radio is preempted (transport.rs, hold_cpu).
 fn wmt_enable(patch: &[u8], profile: u32, stage: fn(u32)) -> Result<(), u32> {
     use crate::protocol::{watch, WATCH_RADIO, WATCH_STEP};
     // The watch words (watch.h), slot 31: 0x100 the handshake, 0x101 the

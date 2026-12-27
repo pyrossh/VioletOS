@@ -13,7 +13,7 @@
 
 /* A process's address space: one top-level table. */
 #define VM_VSPACE_OBJECT seL4_ARM_VSpaceObject
-/* Arguments a thread is started with (runtime/transport.c process_entry). */
+/* Arguments a thread is started with (runtime/transport.rs process_entry). */
 #define VM_ARG0 x0
 #define VM_ARG1 x1
 #define VM_ARG2 x2

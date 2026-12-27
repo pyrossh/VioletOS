@@ -1,4 +1,4 @@
-//! seL4 invocations (through sel4.c), the capability layout the supervisor
+//! seL4 invocations (through sel4.rs), the capability layout the supervisor
 //! hands the Open Runtime, and its fixed virtual memory map.
 
 extern "C" {

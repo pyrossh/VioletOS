@@ -1,6 +1,6 @@
 // The timekeeper: one thread in the supervisor that owns the user timer and
 // wakes every process that sleeps, so a delay blocks in the kernel instead of
-// spinning on seL4_Yield (runtime/transport.c delay_ms) and the CPU reaches
+// spinning on seL4_Yield (runtime/transport.rs delay_ms) and the CPU reaches
 // the kernel's idle thread when nothing is due.
 //
 // Each process shares one page with the timekeeper (TK_PAGE in the process)

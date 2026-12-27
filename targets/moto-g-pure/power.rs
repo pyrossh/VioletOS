@@ -237,7 +237,7 @@ impl Hw for Soc {
 }
 
 extern "C" {
-    /// runtime/transport.c: Power's own priority (it may go up to 200).
+    /// runtime/transport.rs: Power's own priority (it may go up to 200).
     fn set_own_priority(prio: u32) -> i32;
 }
 /// Run `f` above every other thread (the Open Runtime and Touch wake at 150,

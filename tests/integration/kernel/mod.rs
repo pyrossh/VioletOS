@@ -106,7 +106,7 @@ pub mod ipc {
     }
 }
 
-// The symbols runtime/protocol.rs declares (runtime/transport.c on the phone).
+// The symbols runtime/protocol.rs declares (runtime/transport.rs on the phone).
 #[no_mangle]
 extern "C" fn ipc_call(slot: u32, m: &mut Message) {
     *m = ipc::call(slot, *m);

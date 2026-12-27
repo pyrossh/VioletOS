@@ -8,15 +8,14 @@ What it proves, in seconds and without a kernel build or an emulator:
    handler build.py writes) compiles with one rustc for aarch64-unknown-none,
    with full code generation (staticlib), for both the QEMU and the handset
    component sets.
-2. C. Every C file linked into a package (runtime/transport.c, the touch and
-   storage shims, the board shims, BearSSL and its glue, the Sentinel's and
+2. C. Every C file linked into a package (the touch and storage shims, the board shims, BearSSL and its glue, the Sentinel's and
    the package verifier's crypto) compiles with clang for aarch64-none-elf
    against the kernel's generated libsel4, with the warnings that mark
    a word-size bug made errors: a 32-bit object handed to a seL4_Word pointer
    (an 8-byte store into 4 bytes) and a 32-bit asm operand for a 64-bit
    register. Skipped, with a note, when the kernel's build directory
    (build/sel4/qemu64, made by `make kernel`) is absent.
-3. Link (QEMU set). Each package links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
+3. Link. Each package (but the Moto's Radio, whose firmware tools are not here) links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
    the supervisor gives that identity (package_format.package_window).
 4. Supervisors. system/supervisor/supervisor.c compiles for every board, with the
    defines its image build passes and against the same headers. The Moto G Play's
@@ -290,10 +289,35 @@ def c_flags(cc):
             "-Werror=implicit-function-declaration", "-Werror=int-conversion"]
 
 
-def compile_c(cas, common, incs, out, with_open):
-    """Compile every C file the QEMU packages link; return (component objects, per-package extras, failures)."""
+def compile_glue(tool, cc, incs, out, with_open):
+    """The Rust between the packages and the kernel (platform/sel4/sel4.rs), as build.py compiles it: {name: object}, failures."""
+    sys.path.insert(0, str(REPO / "platform/sel4"))
+    import sel4_numbers
+    env = dict(os.environ, VIOLET_SEL4_RS=str(sel4_numbers.write(cc, incs, out / "sel4_numbers.rs")))
+    sources = {"transport": ("runtime/transport.rs", []), "transport-watch": ("runtime/transport.rs", ["--cfg", "watch_words"]),
+               "procmgr": ("system/procmgr/sel4.rs", [])}
+    if with_open:
+        sources["open"] = ("runtime/open/sel4.rs", [])
+
+    def job(item):
+        name, (source, extra) = item
+        obj = out / f"sel4-{name}.o"
+        run = subprocess.run(sel4_numbers.glue(tool, REPO / source, obj, out / f"sel4-{name}.d", extra), env=env, cwd=REPO,
+                             capture_output=True, text=True)
+        first = next((x for x in run.stderr.splitlines() if x.startswith("error")), "failed")
+        return name, obj, f"{source}: {first}" if run.returncode else None
+
+    with ThreadPoolExecutor(len(sources)) as pool:
+        done = list(pool.map(job, sources.items()))
+    return {name: obj for name, obj, _ in done}, [failure for _, _, failure in done if failure]
+
+
+def compile_c(cas, common, incs, out, glue, target):
+    """Compile every C file the packages link; return (component objects, per-package extras, failures)."""
     include = REPO / "platform/sel4/include"
-    defines = ["-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=1", "-DVIOLET_QEMU"]
+    defines = ["-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=1", "-DVIOLET_QEMU" if target == "qemu" else "-DVIOLET_MOTO"]
+    # What drives the board's touch controller (targets/qemu64/stack.py, targets/moto-g-pure/build64.py).
+    driver = REPO / ("targets/qemu/fixture.c" if target == "qemu" else "targets/moto-g-pure/spi_mmio.c")
     sys.path.insert(0, str(REPO / "services/touch"))
     from firmware import prepare
     prepare(out, "qemu", None)  # firmware.h, for events.c
@@ -310,9 +334,9 @@ def compile_c(cas, common, incs, out, with_open):
             return obj, f"{source.relative_to(REPO)}: {first}"
         return obj, None
 
-    base_specs = [(REPO / "runtime/transport.c", [*incs, "-I", include], None)]
+    base_specs = []
     for s in (REPO / "services/touch/events.c", REPO / "services/storage/storage_ipc.c",
-              REPO / "platform/sel4/board/watchdog.c", REPO / "targets/qemu/fixture.c",
+              REPO / "platform/sel4/board/watchdog.c", driver,
               REPO / "platform/sel4/loader/strings.c"):
         base_specs.append((s, [*incs, *defines, "-DVIOLET_COMPONENT", "-I", out, "-I", include, "-std=gnu11"], "component-" + s.name))
 
@@ -324,11 +348,8 @@ def compile_c(cas, common, incs, out, with_open):
             (REPO / "targets/qemu/tls_platform.c", free, None),
             (REPO / "services/sentinel/crypto.c", ["-I", bearssl / "inc", *free], None),
             (REPO / "system/package-manager/verify_crypto.c", ["-I", bearssl / "inc", *free], None),
-            (REPO / "system/procmgr/sel4.c", [*incs, "-DNDEBUG", "-std=gnu11", "-I", include], "procmgr-sel4.c"),
             (REPO / "services/bluetooth/crypto.c", ["-I", bearssl / "inc", *free], "bluetooth-crypto.c"),
         ])
-        if with_open:
-            base_specs.append((REPO / "runtime/open/sel4.c", [*incs, "-DNDEBUG", "-std=gnu11", "-I", include], None))
 
     failures = []
     with ThreadPoolExecutor(min(len(base_specs), os.cpu_count() or 4)) as pool:
@@ -351,20 +372,17 @@ def compile_c(cas, common, incs, out, with_open):
         except subprocess.CalledProcessError as error:
             failures.append(f"BearSSL / services/radio/tls.c: {error}")
             tls = []
-        platform_obj = objs[6]
-        crypto_obj = objs[7]
-        procmgr_obj = objs[9]
-        bt_obj = objs[10]
+        platform_obj, crypto_obj, _, bt_obj = objs[5:]
         extras = {
             "radio": [*tls, platform_obj],
-            "procmgr": [procmgr_obj],
+            "procmgr": [glue["procmgr"]],
             "bluetooth": [bt_obj, *tls[1:]],
         }
-        if with_open:
-            extras["open"] = [objs[11], crypto_obj, *tls[1:]]
+        if "open" in glue:
+            extras["open"] = [glue["open"], crypto_obj, *tls[1:]]
     else:
         print("C: BearSSL sources absent (build/sel4/bearssl-0.6): radio, the Sentinel's crypto and the verifier not compiled")
-    return objs[:6], extras, failures
+    return [glue["transport" if target == "qemu" else "transport-watch"], *objs[:5]], extras, failures
 
 
 def compile_supervisors(cas, common, incs, out):
@@ -463,19 +481,30 @@ def main():
             print(f"C: skipped, no kernel build at {KERNEL.relative_to(REPO)} (make kernel makes one)")
         else:
             cc, incs = compiler
-            objects, extras, failures = compile_c(cas, c_flags(cc), incs, out, options.open)
+            glue, glue_failures = compile_glue(tool, cc, incs, out, options.open)
+            for failure in glue_failures:
+                print("GLUE FAILED:", failure)
+            failed += glue_failures
+            sets, failures = {}, []
+            for target in target_data:
+                objects, extras, wrong = compile_c(cas, c_flags(cc), incs, target_data[target][0], glue, target)
+                sets[target] = (objects, extras)
+                failures += [f"{target} {failure}" for failure in wrong]
             supervisors = compile_supervisors(cas, c_flags(cc), incs, out)
             for failure in failures + supervisors:
                 print("C FAILED:", failure)
             failed += failures + supervisors
             print(f"supervisor: {f'{len(supervisors)} failed' if supervisors else 'ok'} ({', '.join(SUPERVISORS)})")
-            print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (transport, touch and storage shims, board shims, BearSSL and its glue, Sentinel and verifier crypto)")
-            if not options.no_link and not failures:
-                write_if_changed(out / "component.ld", LINK_SCRIPT.encode())
-                link_items = [(n, i) for n, i, _, _ in table if (out / (n + ".a")).exists()]
+            print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (touch and storage shims, board shims, BearSSL and its glue, Sentinel and verifier crypto)")
+            if not options.no_link and not failures and not glue_failures:
+                link_items = []
+                for target, (folder, crate_table) in target_data.items():
+                    write_if_changed(folder / "component.ld", LINK_SCRIPT.encode())
+                    link_items += [(target, folder, n, i) for n, i, _, _ in crate_table
+                                   if (folder / (n + ".a")).exists() and (target, n) != ("moto", "radio")]
                 with ThreadPoolExecutor(min(len(link_items), os.cpu_count() or 4)) as pool:
                     verdicts = list(pool.map(
-                        lambda item: (item[0], link(cc, out, item[0], item[1], objects, extras.get(item[0], []))),
+                        lambda item: (f"{item[0]} {item[2]}", link(cc, item[1], item[2], item[3], sets[item[0]][0], sets[item[0]][1].get(item[2], []))),
                         link_items,
                     ))
                 for name, verdict in verdicts:

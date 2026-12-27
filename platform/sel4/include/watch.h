@@ -16,8 +16,8 @@
 //
 // The live words are WATCH_SLOTS slots of four words. Slot n is component
 // n's (its identity, process_entry's first argument), written by
-// runtime/transport.c around every IPC it makes (ipc_call, ipc_receive,
-// ipc_try_receive), by the Open Runtime's receive (runtime/open/sel4.c), by
+// runtime/transport.rs around every IPC it makes (ipc_call, ipc_receive,
+// ipc_try_receive), by the Open Runtime's receive (runtime/open/sel4.rs), by
 // Touch's loop (services/touch/events.c), and by the supervisor for itself
 // in slot 0:
 //   word 0: notes made (a progress counter),
@@ -44,7 +44,7 @@
 //
 // The page is mapped only into processes the supervisor could map it into
 // (supervisor.c watch_map), which then start with WATCH_MAGIC in their
-// third argument (x2); transport.c writes nothing without it.
+// third argument (x2); transport.rs writes nothing without it.
 enum {
   WATCH_PA = 0x43ffe000,
   // In every process: in the 2 MiB that holds its IPC buffer (0x200000), so
@@ -83,7 +83,7 @@ static inline void watch_store(volatile unsigned *page, unsigned slot, unsigned 
   a[0] = n; a[1] = w1; a[2] = ms; a[3] = detail;
   b[0] = n; b[1] = w1; b[2] = ms; b[3] = detail;
 }
-// transport.c (weak, does nothing) or platform/sel4/board/watch.c (the
-// AArch64 handset): a note in this thread's slot, or in slot `slot`.
+// runtime/transport.rs: a note in this thread's slot, or in slot `slot`. They do
+// nothing but on the Moto G Pure (cfg watch_words).
 void watch_note(unsigned kind, unsigned arg, unsigned detail);
 void watch_slot(unsigned slot, unsigned kind, unsigned arg, unsigned detail);

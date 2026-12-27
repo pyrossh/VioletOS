@@ -54,7 +54,7 @@ pub mod sys {
         0x0931_0000 as *mut u8
     }
     extern "C" {
-        /// transport.c: this thread's priority (its TCB is slot 12, supervisor.c FILES_SLOT_TCB).
+        /// transport.rs: this thread's priority (its TCB is slot 12, supervisor.c FILES_SLOT_TCB).
         fn set_own_priority(priority: u32) -> i32;
     }
     /// The Open Runtime's priority, which the bridge serves it at (supervisor.c OPEN_EVENT_PRIORITY).

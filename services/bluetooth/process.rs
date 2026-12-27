@@ -60,9 +60,9 @@ static mut PROMPT_UP: bool = false;
 static STARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 extern "C" {
-    /// transport.c: give the core to another thread of the same priority.
+    /// transport.rs: give the core to another thread of the same priority.
     fn yield_cpu();
-    /// transport.c: this thread's priority (its TCB is slot 12,
+    /// transport.rs: this thread's priority (its TCB is slot 12,
     /// supervisor.c BT_SLOT_TCB, allowed up to 150). Nonzero: refused.
     fn set_own_priority(priority: u32) -> i32;
 }

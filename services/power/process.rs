@@ -180,7 +180,7 @@ const _: () = assert!(
 static mut MANAGER: Manager = Manager::new(power_backend::ZONE, 0);
 
 extern "C" {
-    /// The supervisor's timekeeper (runtime/transport.c): whether it serves
+    /// The supervisor's timekeeper (runtime/transport.rs): whether it serves
     /// this process, and a signal `ms` from now. Power's notification is
     /// bound to its thread, so the signal ends `receive` with TIMER_BADGE.
     pub fn timekeeper_live() -> u32;

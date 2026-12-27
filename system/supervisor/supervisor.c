@@ -679,7 +679,7 @@ static void start(unsigned id) {
   struct process *p = &procs[id];
   if (p->running)
     return;
-  // r1 (x1): TK_LIVE if the process may sleep on the timekeeper (runtime/transport.c).
+  // r1 (x1): TK_LIVE if the process may sleep on the timekeeper (runtime/transport.rs).
   seL4_UserContext regs = {.pc = BASE, .sp = stack_top(id), .VM_ARG0 = id, .VM_ARG1 = timekeeper_token(id)};
 #if defined(VIOLET_MOTO)
   // x2: WATCH_MAGIC if the watch page is mapped in this process (watch_map).
@@ -2466,7 +2466,7 @@ static void wire(void) {
   check(seL4_ARM_Page_Map(spm_power, procs[POWER].task.pd, 0x09004000,
                           seL4_CanRead, seL4_ARM_ExecuteNever));
   grant(&procs[RADIO].task, 7, life, RADIO, false);
-  // Radio's own thread, allowed up to 160, for its WMT handshake (transport.c, hold_cpu).
+  // Radio's own thread, allowed up to 160, for its WMT handshake (transport.rs, hold_cpu).
   check(seL4_TCB_SetMCPriority(procs[RADIO].task.thread, seL4_CapInitThreadTCB, 160));
   check(seL4_CNode_Copy(procs[RADIO].task.caps, 12, CAP_BITS, seL4_CapInitThreadCNode,
                         procs[RADIO].task.thread, SEL4_DEPTH, seL4_AllRights));
@@ -2475,7 +2475,7 @@ static void wire(void) {
   // they keep the CPU busy, or the clock could not rise when it is needed.
   // Its own thread, allowed up to 200, so a CPU clock change (the domain on
   // the crystal for about 25 us) is not preempted midway
-  // (targets/moto-g-pure/power.rs, transport.c set_own_priority).
+  // (targets/moto-g-pure/power.rs, transport.rs set_own_priority).
   check(seL4_TCB_SetMCPriority(procs[POWER].task.thread, seL4_CapInitThreadTCB, 200));
   check(seL4_TCB_SetPriority(procs[POWER].task.thread, seL4_CapInitThreadTCB, 155));
   check(seL4_CNode_Copy(procs[POWER].task.caps, 12, CAP_BITS, seL4_CapInitThreadCNode,

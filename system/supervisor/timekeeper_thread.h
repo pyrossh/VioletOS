@@ -8,7 +8,7 @@
 //
 // The timer is the nonsecure physical timer (PPI 30), the one user timer
 // both boards have. While the timekeeper runs it serves the Open Runtime's
-// deadlines too (runtime/open/sel4.c). If the timer does not fire at start,
+// deadlines too (runtime/open/sel4.rs). If the timer does not fire at start,
 // the timekeeper stays off: every process is started without TK_LIVE and
 // keeps its yield loop, and the Open Runtime gets the timer as before.
 //

@@ -358,11 +358,25 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     def run(args, env=None):
         subprocess.run([str(a) for a in args], check=True, cwd=out, env=env)
 
-    # CAS-cache runtime/transport.c -> transport.o
-    transport_src = repo / "runtime/transport.c"
+    # The kernel's numbers for platform/sel4/sel4.rs, and how the objects over it are compiled.
+    sys.path.insert(0, str(repo / "platform/sel4"))
+    import sel4_numbers
+    numbers = sel4_numbers.write(cc_path, incs, dest / "sel4_numbers.rs")
+    glue_env = {"VIOLET_SEL4_RS": str(numbers)}
+
+    def glue(source, obj, dep, extra=()):
+        return sel4_numbers.glue(rustc, source, obj, dep, [*extra, *rust_remap])
+
+    glue_hash = hashlib.sha256("\0".join([
+        numbers.read_text(), rustc_ver, *map(_norm_tok, glue("", "", "")[1:])
+    ]).encode()).hexdigest()
+
+    # CAS-cache runtime/transport.rs -> transport.o. The Moto G Pure keeps the watch words.
+    transport_src = repo / "runtime/transport.rs"
     transport = dest / "transport.o"
+    transport_cfg = ["--cfg", "watch_words"] if target == "moto" else []
     t_key = hashlib.sha256("\0".join([
-        "transport-v1", cc_ver, *map(_norm_tok, common_mapped + incs), cas.sha256_file(transport_src)
+        "transport-v2", glue_hash, *transport_cfg, cas.sha256_file(transport_src)
     ]).encode()).hexdigest()[:16]
     t_cas = cas.cas_dir(repo_res, "objs", f"transport-{t_key}")
     t_meta_p = t_cas / "meta.json"
@@ -377,7 +391,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     if not t_hit:
         with cas.cas_lock(t_cas / ".lock"):
             t_dep = dest / "transport.d"
-            run(common_mapped + incs + ["-DNDEBUG", "-I", platform_include, "-MMD", "-MF", t_dep, "-c", transport_src, "-o", transport])
+            run(glue(transport_src, transport, t_dep, transport_cfg), env={**os.environ, **glue_env})
             deps = cas.parse_dep_info(t_dep)
             closure = cas.encode_closure(deps, repo_res, out_res)
             if closure is not None:
@@ -694,6 +708,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             "ld": link_script_text,
             "env": env_kv,
             "transport": transport_hash,
+            "glue": glue_hash,
             "objs": obj_hashes,
             "extra": extra_hashes,
         }, sort_keys=True).encode()).hexdigest()[:20]
@@ -728,7 +743,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             if name == "open":
                 shim = dest / "open-sel4.o"
                 shim_d = dest / "open-sel4.d"
-                run([*common_mapped, *incs, "-DNDEBUG", "-std=gnu11", "-I", platform_include, "-MMD", "-MF", shim_d, "-c", repo / "runtime/open/sel4.c", "-o", shim], env=env_snapshot)
+                run(glue(repo / "runtime/open/sel4.rs", shim, shim_d), env={**env_snapshot, **glue_env})
                 dep_paths.extend(cas.parse_dep_info(shim_d))
                 tls_objects.append(shim)
                 sys.path.insert(0, str(repo / "services/radio"))
@@ -768,7 +783,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             if name == "procmgr":
                 shim = dest / "procmgr-sel4.o"
                 shim_d = dest / "procmgr-sel4.d"
-                run([*common_mapped, *incs, "-DNDEBUG", "-std=gnu11", "-I", platform_include, "-MMD", "-MF", shim_d, "-c", repo / "system/procmgr/sel4.c", "-o", shim], env=env_snapshot)
+                run(glue(repo / "system/procmgr/sel4.rs", shim, shim_d), env={**env_snapshot, **glue_env})
                 dep_paths.extend(cas.parse_dep_info(shim_d))
                 tls_objects.append(shim)
             if name == "radio" and target == "qemu" and radio_backend is None:

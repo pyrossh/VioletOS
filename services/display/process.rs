@@ -228,7 +228,7 @@ const UART_CR: usize = 0x030;
 const UART_IMSC: usize = 0x038;
 
 extern "C" {
-    /// The supervisor's timekeeper (runtime/transport.c): whether it serves
+    /// The supervisor's timekeeper (runtime/transport.rs): whether it serves
     /// this process, and a signal `ms` from now on the bound notification.
     fn timekeeper_live() -> u32;
     fn timekeeper_arm_ms(ms: u32);
@@ -1131,7 +1131,7 @@ fn counter() -> (u64, u64) {
     (count, freq.max(1))
 }
 
-/// Copy `n` pixels, 32 bytes a pass (as runtime/open/sel4.c `open_copy`).
+/// Copy `n` pixels, 32 bytes a pass (as runtime/open/sel4.rs `open_copy`).
 unsafe fn copy64(mut dst: *mut u32, mut src: *const u32, mut n: usize) {
     // Both surfaces start on page boundaries and use the same row offset.
     // Align the pair transfers even when a dirty rectangle starts partway

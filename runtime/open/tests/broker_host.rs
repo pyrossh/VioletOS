@@ -67,7 +67,7 @@ mod lanes {
     }
 }
 
-// What protocol.rs imports from transport.c.
+// What protocol.rs imports from transport.rs.
 #[no_mangle]
 extern "C" fn ipc_call(slot: u32, m: &mut protocol::Message) {
     harness::record(harness::Sent::Call { slot, op: m.op, key: m.key, value: m.value });

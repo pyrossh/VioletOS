@@ -231,7 +231,6 @@
     "platform/sel4/board/memory.h": "The board memory map for the loader and the supervisor (user level).",
     "platform/sel4/board/moto_pool.h": "The handset's app pool pieces, for the loader and the supervisor (user level).",
     "platform/sel4/board/watchdog.c": "The watchdog driver linked into user-level processes.",
-    "platform/sel4/board/watch.c": "The watch words (platform/sel4/include/watch.h) linked into the handset's user-level processes.",
     "platform/sel4/board/wifi/windows.h": "The connectivity window policy: when the window may be programmed and what the monitor's replies mean. Runs in the supervisor (user level).",
     "platform/sel4/board/wifi/user.h": "The supervisor's side of the kernel extension: carries each monitor call windows.h makes to the kernel as one permitted operation, and filters the random words."
   },

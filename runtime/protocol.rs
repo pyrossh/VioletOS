@@ -9,7 +9,7 @@ pub struct Message {
     pub data: [u8; 32],
     pub tail: [u8; 8],
 }
-// The wire: transport.c moves a Message as
+// The wire: transport.rs moves a Message as
 // 14 32-bit words (WORDS), one per message register, and the shared pages
 // (lanes.rs, process.rs) hold it as is. No field may take the word size.
 const _: () = assert!(core::mem::size_of::<Message>() == 14 * 4 && core::mem::align_of::<Message>() == 4);
@@ -69,7 +69,7 @@ extern "C" {
     pub fn ticks() -> u32;
     pub static ticks_per_ms: u32;
     pub fn delay_ms(ms: u32);
-    /// Radio only: run above every other thread (1) or as before (0); see transport.c.
+    /// Radio only: run above every other thread (1) or as before (0); see transport.rs.
     pub fn hold_cpu(on: u32);
 }
 /// A note in the watch words (platform/sel4/include/watch.h): slot `slot`
@@ -88,7 +88,7 @@ pub fn watch(slot: u32, kind: u32, arg: u32, detail: u32) {
 #[cfg(not(target_os = "none"))]
 pub fn watch(_slot: u32, _kind: u32, _arg: u32, _detail: u32) {}
 /// Whether the supervisor mapped the watch page into this process (at
-/// 0x3ff000; transport.c `watch_on`).
+/// 0x3ff000; transport.rs `watch_on`).
 #[cfg(target_os = "none")]
 pub fn watch_mapped() -> bool {
     extern "C" {
@@ -202,7 +202,7 @@ pub const POWER_CHARGE_COLD: u32 = 5;
 pub const POWER_CHARGE_NO_TEMPERATURE: u32 = 6;
 pub const POWER_CHARGE_FAULT: u32 = 7;
 pub const POWER_CHARGE_IDLE: u32 = 8;
-// A timekeeper deadline arriving as a receive's badge (runtime/transport.c,
+// A timekeeper deadline arriving as a receive's badge (runtime/transport.rs,
 // platform/sel4/include/timekeeper.h TK_BADGE): no message, nothing to reply to.
 pub const TIMER_BADGE: u32 = 1 << 27;
 // Why a POWER_LOCK was DENIED, in the reply's arg: the lock table is full, or

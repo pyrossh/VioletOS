@@ -1163,7 +1163,7 @@ fn the_stand_ins_match_the_shipped_glue() {
     assert!(ioctl.contains("let answer = client.borrow_mut().ioctl(self, i, cmd, ptr); return match answer {"));
     // The link is the synchronous IPC.
     assert!(include_str!("../../../runtime/open/gpu.rs").contains("m.call(sys::SLOT_GPU)"));
-    assert!(include_str!("../../../runtime/transport.c").contains("seL4_Call(ep, send_words(words))"));
+    assert!(include_str!("../../../runtime/transport.rs").contains("sel4::call(endpoint as Cap, tag, regs)"));
     // The service replies only after the dispatch returned.
     let service = flat(&between(include_str!("../../../services/gpu/process.rs"), "pub fn run() -> !", "fn dispatch_display"));
     assert!(service.find("let (badge, req) = Message::receive(SLOT_SERVER);") < service.find("turns.turn(gpu, badge, &req)"));

@@ -43,7 +43,7 @@ pub const BUDGET_MS: u64 = 200;
 
 /// The core as the seed sees it.
 pub trait Cpu {
-    /// Set this thread's priority (transport.c set_own_priority): false if refused.
+    /// Set this thread's priority (transport.rs set_own_priority): false if refused.
     fn set_priority(&mut self, priority: u32) -> bool;
     /// Give the core to another thread of this thread's priority (seL4_Yield).
     fn yield_now(&mut self);

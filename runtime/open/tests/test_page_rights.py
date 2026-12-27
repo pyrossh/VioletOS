@@ -9,14 +9,14 @@ Two properties, followed from the Rust callers down to the page-table entry:
 The chain has three links, and each is checked here against the shipped
 source, not a copy of it:
 
-1. Every seL4_ARM_Page_Map the Open Runtime makes is in runtime/open/sel4.c.
-   Each C function there that maps a page is compiled for this machine as it
-   is, with a stand-in for libsel4 whose seL4_ARM_Page_Map does what the
-   kernel does with the rights and attributes (seL4 17, aarch64:
+1. Every page the Open Runtime maps is mapped in runtime/open/sel4.rs, with
+   `map` of platform/sel4/sel4.rs. Each function there that maps a page is
+   compiled for this machine as it is, over a stand-in for the kernel that
+   does with the message what the kernel does (seL4 17, aarch64:
    maskVMRights, then the AP and UXN bits of the entry). Every combination of
    the function's flags is run; none gives a user-writable, executable entry.
    None of VioletOS's kernel patches touches that code.
-2. runtime/open/sys.rs is the only caller of those C functions; its wrappers
+2. runtime/open/sys.rs is the only caller of those functions; its wrappers
    pass the flags through unchanged.
 3. The callers of the wrappers: the runtime's own page directory (SLOT_PD)
    is only ever mapped with `exec` false, and the one caller that can ask
@@ -41,8 +41,8 @@ the same audit: the message says which link no longer matches.
 """
 import itertools
 import json
+import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,11 +50,15 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-SHIM = ROOT / "runtime/open/sel4.c"
+SHIM = ROOT / "runtime/open/sel4.rs"
 SYS = ROOT / "runtime/open/sys.rs"
 # The process manager (system/procmgr), which maps app pages since the
 # split, has its own shim and wrappers with the same shapes (pm_page_map).
-PM_SHIM = ROOT / "system/procmgr/sel4.c"
+PM_SHIM = ROOT / "system/procmgr/sel4.rs"
+# The calls both make, and the numbers they are compiled with.
+SEL4 = ROOT / "platform/sel4/sel4.rs"
+sys.path.insert(0, str(SEL4.parent))
+import sel4_numbers  # noqa: E402
 PM_SYS = ROOT / "system/procmgr/sys.rs"
 # Everything compiled into the Open Runtime or the process manager that could
 # map a page: their own sources and the ones they take by #[path].
@@ -62,78 +66,96 @@ SOURCES = ["runtime/open", "runtime/arch", "system/supervisor", "system/sentinel
 # The supervisor's C, which maps pages into every process (link 4).
 SUPERVISOR_C = ["system/supervisor", "platform/sel4/board"]
 
-# libsel4 as far as mapping goes, with the kernel's side of seL4_ARM_Page_Map.
+# The kernel as far as mapping goes, behind the shims' own entry to it (cfg sel4_traced).
 STAND_IN = r"""
-#include <stdio.h>
-typedef unsigned long seL4_Word;
-typedef struct { seL4_Word words[1]; } seL4_CapRights_t;
-/* seL4_CapRights_new(grantReply, grant, read, write) */
-#define RIGHTS(gr, g, r, w) ((seL4_CapRights_t){{(gr) << 3 | (g) << 2 | (r) << 1 | (w)}})
-#define seL4_AllRights RIGHTS(1, 1, 1, 1)
-#define seL4_ReadWrite RIGHTS(0, 0, 1, 1)
-#define seL4_CanRead RIGHTS(0, 0, 1, 0)
-#define seL4_CanWrite RIGHTS(0, 0, 0, 1)
-#define seL4_NoRights RIGHTS(0, 0, 0, 0)
-typedef enum {
-  seL4_ARM_PageCacheable = 1, seL4_ARM_ParityEnabled = 2,
-  seL4_ARM_Default_VMAttributes = 3, seL4_ARM_ExecuteNever = 4,
-} seL4_ARM_VMAttributes;
-enum { VMKernelOnly = 0, VMReadWrite = 1, VMReadOnly = 3 };
-/* The rights of the frame capability being mapped (a fresh frame is read-write). */
-static int frame_rights = VMReadWrite;
-static int ap, uxn, cached, maps;
-/* src/arch/arm/64/kernel/vspace.c, in a kernel not built as a hypervisor:
-   maskVMRights, then makeUserPagePTE. AP[2:1] is the rights (APFromVMRights),
-   UXN the ExecuteNever attribute or a frame capability without read. */
-static int seL4_ARM_Page_Map(seL4_Word frame, seL4_Word pd, seL4_Word va, seL4_CapRights_t rights, seL4_ARM_VMAttributes attributes) {
-  int read = rights.words[0] >> 1 & 1, write = rights.words[0] & 1, vm = VMKernelOnly;
-  (void)frame; (void)pd; (void)va;
-  if (frame_rights == VMReadOnly && read) vm = VMReadOnly;
-  if (frame_rights == VMReadWrite && read) vm = write ? VMReadWrite : VMReadOnly;
-  ap = vm;
-  uxn = (attributes & seL4_ARM_ExecuteNever) || frame_rights == VMKernelOnly;
-  cached = (attributes & seL4_ARM_PageCacheable) != 0;
-  maps++;
-  return 0;
+#[path = "@SHIM@"] mod open;
+#[path = "@PM_SHIM@"] mod pm;
+#[allow(dead_code)] mod numbers { include!(env!("VIOLET_SEL4_RS")); }
+const KERNEL_ONLY: u64 = 0;
+const READ_WRITE: u64 = 1;
+const READ_ONLY: u64 = 3;
+/// The rights of the frame capability being mapped (a fresh frame is read-write), and what the
+/// last mapping made: AP, UXN, cached, how many mappings.
+static mut FRAME: u64 = READ_WRITE;
+static mut MADE: (u64, bool, bool, u32) = (0, false, false, 0);
+static mut WORDS: [u64; 128] = [0; 128];
+#[no_mangle] static mut __sel4_ipc_buffer: *mut u64 = std::ptr::null_mut();
+#[no_mangle] static tk_on: u32 = 0;
+#[no_mangle] extern "C" fn timekeeper_arm_ticks(_: u32) {}
+#[no_mangle] extern "C" fn watch_note(_: u32, _: u32, _: u32) {}
+/// src/arch/arm/64/kernel/vspace.c, in a kernel not built as a hypervisor: maskVMRights, then
+/// makeUserPagePTE. AP[2:1] is the rights (APFromVMRights), UXN the ExecuteNever attribute (bit
+/// 2) or a frame capability without read.
+#[no_mangle]
+unsafe extern "C" fn sel4_traced(call: i64, _: *mut u64, tag: *mut u64, regs: *mut [u64; 4], _: *mut u64) {
+    assert_eq!((call, *tag >> 12, *tag & 0x7f), (numbers::SYS_CALL, numbers::PAGE_MAP, 3), "not one page mapping");
+    let [_, rights, attributes, _] = *regs;
+    let (read, write) = (rights >> 1 & 1 != 0, rights & 1 != 0);
+    let ap = match FRAME {
+        READ_ONLY if read => READ_ONLY,
+        READ_WRITE if read => if write { READ_WRITE } else { READ_ONLY },
+        _ => KERNEL_ONLY,
+    };
+    MADE = (ap, attributes & 4 != 0 || FRAME == KERNEL_ONLY, attributes & 1 != 0, MADE.3 + 1);
+    *tag = 0;
+}
+fn main() {
+    unsafe {
+        __sel4_ipc_buffer = std::ptr::addr_of_mut!(WORDS).cast();
+        for frame in [READ_ONLY, READ_WRITE] {
+            FRAME = frame;
+@CALLS@
+        }
+    }
 }
 """
 
 
 def mapping_functions():
-    """[(name, [parameter names], source text)] for every function in sel4.c that maps a page."""
+    """(text, [(name, [parameter names], source text)]) for every function of the shims that maps a page."""
     text = SHIM.read_text() + PM_SHIM.read_text()
     found = []
-    for m in re.finditer(r"^(?:int|unsigned|void) (\w+)\(([^)]*)\) \{\n.*?^\}\n", text, re.S | re.M):
-        if "seL4_ARM_Page_Map" in m.group(0):
-            names = [p.split()[-1].lstrip("*") for p in m.group(2).split(",")]
+    for m in re.finditer(r'^unsafe extern "C" fn (\w+)\(([^)]*)\)[^{\n]*\{\n.*?^\}\n', text, re.S | re.M):
+        if MAPS.search(m.group(0)):
+            names = [p.split(":")[0].strip() for p in m.group(2).split(",")]
             found.append((m.group(1), names, m.group(0)))
     return text, found
+
+
+# A page mapped with sel4.rs, whichever way.
+MAPS = re.compile(r"\bsel4::(?:map|page_map)\(")
 
 
 def run_shim(functions):
     """Run every mapping function with every combination of its flags (the
     parameters after frame, pd, va), for a read-write and a read-only frame.
     Returns {(name, flags..., frame rights): (ap, uxn, cached)}."""
-    calls = []
+    lines = []
     for name, names, _ in functions:
-        flags = names[3:]
-        for values in itertools.product((0, 1), repeat=len(flags)):
+        for values in itertools.product((0, 1), repeat=len(names[3:])):
             args = ", ".join(["1", "2", "0x10000", *map(str, values)])
-            label = json.dumps([name, *values])
-            calls.append(f'  maps = 0; {name}({args}); printf("%s\\t%d\\t%d\\t%d\\t%d\\t%d\\n", {json.dumps(label)}, frame_rights, maps, ap, uxn, cached);')
-    program = (STAND_IN + "".join(text for _, _, text in functions)
-               + "int main(void) {\n  for (int i = 0; i < 2; i++) {\n  frame_rights = i ? VMReadWrite : VMReadOnly;\n"
-               + "\n".join(calls) + "\n  }\n  return 0;\n}\n")
+            label = json.dumps(json.dumps([name, *values]))
+            lines.append(f'            MADE.3 = 0; assert_eq!({name.split("_")[0]}::{name}({args}), 0); let m = MADE; '
+                         f'println!("{{}}\\t{{}}\\t{{}}\\t{{}}\\t{{}}\\t{{}}", {label}, FRAME, m.3, m.0, m.1 as u8, m.2 as u8);')
+    program = STAND_IN.replace("@SHIM@", str(SHIM)).replace("@PM_SHIM@", str(PM_SHIM)).replace("@CALLS@", "\n".join(lines))
     with tempfile.TemporaryDirectory(prefix="violet-page-rights-") as work:
-        source, binary = Path(work) / "shim.c", Path(work) / "shim"
+        source, binary, numbers = Path(work) / "shim.rs", Path(work) / "shim", Path(work) / "numbers.rs"
+        # The shims' functions are private to their files; here main calls them.
+        for shim, name in ((SHIM, "open.rs"), (PM_SHIM, "pm.rs")):
+            text = re.sub(r'^unsafe extern "C" fn', 'pub unsafe extern "C" fn', shim.read_text(), flags=re.M)
+            text = re.sub(r'^#\[path = "[^"]*"\]', f'#[path = "{SEL4}"]', text, count=1, flags=re.M)
+            (Path(work) / name).write_text(text)
+            program = program.replace(str(shim), name)
         source.write_text(program)
-        subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-O0", "-Wall", "-Werror", "-Wno-unused-function",
-                        str(source), "-o", str(binary)], check=True)
+        # Any numbers do, as long as they differ: the stand-in reads the same ones.
+        numbers.write_text(sel4_numbers.constants({name: i + 1 for i, name in enumerate(sel4_numbers.NUMBERS)}))
+        subprocess.run([os.environ.get("RUSTC") or "rustc", "--edition=2021", "--cfg", "sel4_traced", "-Awarnings", str(source), "-o", str(binary)],
+                       check=True, env={**os.environ, "VIOLET_SEL4_RS": str(numbers)})
         out = subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout
     table = {}
     for line in out.splitlines():
         label, frame, maps, ap, uxn, cached = line.split("\t")
-        assert maps == "1", f"{label}: expected exactly one seL4_ARM_Page_Map, saw {maps}"
+        assert maps == "1", f"{label}: expected exactly one page mapping, saw {maps}"
         table[(*json.loads(label), int(frame))] = (int(ap), int(uxn), int(cached))
     return table
 
@@ -199,8 +221,13 @@ class PageRights(unittest.TestCase):
 
     def test_link_1_every_mapping_the_shim_can_make(self):
         # All of the shim's page mappings were found and run.
-        self.assertEqual(len(re.findall(r"seL4_ARM_Page_Map\(", self.shim_text)), len(self.functions),
-                         "sel4.c maps a page somewhere this test does not run")
+        self.assertEqual(len(MAPS.findall(self.shim_text)), len(self.functions),
+                         "sel4.rs maps a page somewhere this test does not run")
+        # And no other Rust of the phone maps one: sel4.rs is taken by these two and the transport.
+        users = [path for path in subprocess.run(["git", "grep", "-l", "--untracked", "-F", "platform/sel4/sel4.rs\"]", "--", "*.rs"],
+                                                 cwd=ROOT, capture_output=True, text=True).stdout.splitlines()]
+        self.assertEqual(sorted(users), ["runtime/open/sel4.rs", "runtime/transport.rs", "system/procmgr/sel4.rs"])
+        self.assertIsNone(MAPS.search((ROOT / "runtime/transport.rs").read_text()))
         self.assertIn("open_page_map", [name for name, _, _ in self.functions])
         self.assertIn("pm_page_map", [name for name, _, _ in self.functions])
         # The process manager's maps exactly as the runtime's did.

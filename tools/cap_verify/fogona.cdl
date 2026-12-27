@@ -3,9 +3,9 @@
  * Generated directly from C sources by tools/cap_verify/capdl.py.
  * Source SHA-256 provenance:
  *   platform/sel4/include/tasks.h: dd86e54ecd8b8d21
- *   platform/sel4/include/timekeeper.h: 529a96074339f70e
- *   system/supervisor/supervisor.c: 18e04efb40501c08
- *   system/supervisor/timekeeper_thread.h: 765ef79325ab2910
+ *   platform/sel4/include/timekeeper.h: ac5db23ef5253429
+ *   system/supervisor/supervisor.c: 93866be78159a7a2
+ *   system/supervisor/timekeeper_thread.h: 9620a1c6e98503c5
  *   targets/moto-g-play-2024/fogona_supervisor.h: 21f80ea0f6807bae
  *   targets/moto-g-play-2024/gpu_handoff.h: 2e9b1d5ccb36d980
  *   targets/moto-g-play-2024/wlan/memory.h: bcf8ac11cc57c2b4
