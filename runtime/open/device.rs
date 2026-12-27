@@ -3871,7 +3871,7 @@ impl Runtime {
                 None => String::from("error usage: open PATH\n"),
             },
             // Frame-pipeline measurements since the last `frames` (frames.rs).
-            // The serve loop's costs since the last `loop` (meter.rs; tools/loop_bench.py).
+            // The serve loop's costs since the last `loop` (meter.rs).
             Some("loop") => {
                 let now = sys::now_ns();
                 self.stats.meter_asked = now;

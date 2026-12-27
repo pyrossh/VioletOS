@@ -1,15 +1,11 @@
-"""Run unmodified Linux ARM programs under the Open Runtime in QEMU.
+"""Run the test programs of targets/qemu/open-test-apps under the Open Runtime in QEMU.
 
-A scripted viewer opens each test program in turn, by its icon on Home or, where
-Home shows none, through the emulator's shared-memory commands (they live in
-targets/qemu/open-test-apps and `make test-open` builds them into the image),
-reading what it prints from the Open Runtime's log: Rust std (hello), C on musl
-(chello) and Go (gohello), and TCP from Rust (rnet) and Go (gonet). "canvas"
-draws through /dev/violet/screen, answers taps, leaves for Home through
-/dev/violet/sys and keeps its frame when reopened. "rtone" streams PCM to
-/dev/violet/audio, checked at the emulated sound card.
-Programs whose toolchain was not available when the image was built are
-reported as skipped.
+A scripted viewer opens each in turn, by its icon on Home or, where Home shows
+none, through the emulator's shared-memory commands (`make test-open` builds
+them into the image), reading what it prints from the Open Runtime's log: TCP
+(rnet), "canvas" draws through /dev/violet/screen, answers taps, leaves for
+Home through /dev/violet/sys and keeps its frame when reopened. "rtone" streams
+PCM to /dev/violet/audio, checked at the emulated sound card.
 """
 
 from pathlib import Path
@@ -31,8 +27,6 @@ log = mmap.mmap(ram.fileno(), 0x10000, offset=0x49220000 - 0x40000000)
 card = mmap.mmap(ram.fileno(), 9 * 4096, offset=0x49204000 - 0x40000000)
 screen = mmap.mmap(ram.fileno(), 720 * 1600 * 4, offset=0x79450000 - 0x40000000, prot=mmap.PROT_READ)
 CHECKS = json.loads(os.environ["OPEN_CHECKS"])
-APPS = json.loads(os.environ["OPEN_APPS"])
-PRESENT = json.loads(os.environ["OPEN_PRESENT"])
 
 def text():
     n = struct.unpack_from("<I", log, 4)[0]
@@ -84,25 +78,22 @@ def console(name, timeout=60):
 until("Open Runtime ready", lambda: "[open] ready" in everything(), 60)
 until("Home", lambda: "home: ready" in everything(), 60)
 time.sleep(3)  # Let Home finish starting services.
-for name in ("hello", "chello", "gohello", "rnet", "gonet"):
-    if name in PRESENT:
-        console(name)
+console("rnet")
 
-if "rtone" in PRESENT:
-    n = home_shown()
-    start("rtone")
-    peak = frames = sound = 0
-    deadline = time.monotonic() + 60
-    while "rtone done" not in everything():
-        if time.monotonic() > deadline:
-            fail("rtone did not finish")
-        peak, frames, sound = max(peak, card_word(10)), max(frames, card_word(11)), max(sound, card_word(9))
-        time.sleep(0.01)
-    # 12000 at volume 8 (gain 2920/32768) is about 1069.
-    if sound != 6 or frames < 24000 or not 1000 <= peak <= 1100:
-        fail(f"PCM stream: sound {sound}, frames {frames}, peak {peak}")
-    until("Home after rtone", lambda: home_shown() > n)
-    print("rtone: passed", file=sys.stderr)
+n = home_shown()
+start("rtone")
+peak = frames = sound = 0
+deadline = time.monotonic() + 60
+while "rtone done" not in everything():
+    if time.monotonic() > deadline:
+        fail("rtone did not finish")
+    peak, frames, sound = max(peak, card_word(10)), max(frames, card_word(11)), max(sound, card_word(9))
+    time.sleep(0.01)
+# 12000 at volume 8 (gain 2920/32768) is about 1069.
+if sound != 6 or frames < 24000 or not 1000 <= peak <= 1100:
+    fail(f"PCM stream: sound {sound}, frames {frames}, peak {peak}")
+until("Home after rtone", lambda: home_shown() > n)
+print("rtone: passed", file=sys.stderr)
 
 start("canvas")
 until("canvas draws", lambda: "canvas: drew gradient" in everything())
@@ -117,34 +108,9 @@ print("canvas: passed", file=sys.stderr)
 '''
 
 CHECKS = {
-    "hello": [
-        "hello from rust std on violet",
-        "sum of squares: 2870",
-        "threads returned [0, 10, 20, 30], shared total 10",
-        "file round trip: written by hello",
-        "HOME=/data",
-        "8 MiB allocation ok: true",
-        "hello done",
-        "exited with status 0",
-    ],
-    "chello": ["pthreads summed 15005000", "libm: 1.190020", "slept at least 20 ms: yes",
-               "file round trip: written by c", "16 MiB malloc ok: 1", "c done"],
-    "gohello": ["goroutines summed: 102018000", "gc cycles at least 1: true",
-                "timer fired after at least 30ms: true ticks>0: true", "file round trip: written by go <nil>", "go done"],
     # TCP through the host relay to the test's web server, which stands in for example.com.
     "rnet": ["rnet: resolving example.com -> 198.18.", "rnet: HTTP 200, 84 bytes, title 'Violet test page'"],
-    "gonet": ["gonet: example.com -> [198.18.", "gonet: http://example.com/ -> 200 OK, 84 bytes, title \"Violet test page\"",
-              "gonet done"],
 }
-
-
-def image_files(path):
-    data, at, names = path.read_bytes(), 0, set()
-    while data[at:at + 6] == b"070701":
-        size, namesize = int(data[at + 54:at + 62], 16), int(data[at + 94:at + 102], 16)
-        names.add(data[at + 110:at + 110 + namesize - 1].decode())
-        at = (((at + 110 + namesize + 3) & ~3) + size + 3) & ~3
-    return names
 
 
 with TemporaryDirectory() as tmp:
@@ -154,13 +120,9 @@ with TemporaryDirectory() as tmp:
         raise SystemExit("Build the QEMU image first (make test-open builds it with the test programs).")
     viewer.write_text(home_grid.viewer(SCRIPT, (original / "initfs.cpio").read_bytes()))
     viewer.chmod(0o755)
-    files = image_files(original / "initfs.cpio")
-    apps = [p.name for p in sorted((ROOT / "targets/qemu/open-test-apps").iterdir()) if p.is_dir()]
-    present = [a for a in apps if f"apps/{a}" in files]
-    for name in sorted(set(apps) - set(present)):
-        print(f"skipping {name}: its toolchain was not available when the image was built", file=sys.stderr)
-    if "hello" not in present or "canvas" not in present:
-        raise SystemExit("The image lacks the Rust test programs; install the aarch64-unknown-linux-musl target.")
+    lacking = {"rnet", "rtone", "canvas"} - set(home_grid.titled((original / "initfs.cpio").read_bytes()))
+    if lacking:
+        raise SystemExit(f"The image lacks {sorted(lacking)}: build it with make test-open.")
     run.scratch_image(tmp)
     # A local web server stands in for example.com; the host relay sends connections there.
     import http.server, socketserver, threading
@@ -176,8 +138,8 @@ with TemporaryDirectory() as tmp:
     server = socketserver.TCPServer(("127.0.0.1", 0), Page)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     os.environ["VIOLET_NET_HOSTS"] = json.dumps({"example.com": f"127.0.0.1:{server.server_address[1]}"})
-    os.environ.update(OPEN_CHECKS=json.dumps(CHECKS), OPEN_APPS=json.dumps(apps), OPEN_PRESENT=json.dumps(present))
+    os.environ["OPEN_CHECKS"] = json.dumps(CHECKS)
     status = run.main(str(viewer))
     if status != 0:
         raise SystemExit(f"open runtime test failed (viewer status {status})")
-    print("Open Runtime verified:", ", ".join(present))
+    print("Open Runtime verified: rnet, rtone, canvas")

@@ -113,7 +113,6 @@ def kernel_source(parent, out):
     patches = [
         path.read_bytes()
         for path in (
-            REPO / "kernel/sel4/aarch64/linux-svc.patch",
             REPO / "kernel/sel4/aarch64/ellis-timer.patch",
             HERE / "fogona-reset.patch",
         )
@@ -139,7 +138,7 @@ def kernel_source(parent, out):
 
 
 def build_kernel(out, timeout_sec=0, cores=8):
-    """Build seL4 17.0.0 AArch64 for fogona with linux-svc + ellis-timer + fogona-reset patches."""
+    """Build seL4 17.0.0 AArch64 for fogona with the ellis-timer and fogona-reset patches."""
     refuse_release_options(os.environ, timeout_sec=timeout_sec)
     parent = module("violet_kernel_build", REPO / "kernel/sel4/build.py")
     clang_bin = tc.find_llvm_bin("clang", repo=REPO)
@@ -498,9 +497,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     out = out.resolve()
 
     rustc = find_rustc("aarch64-unknown-none")
-    host_rustc = find_rustc("aarch64-unknown-linux-musl")
     os.environ["RUSTC"] = rustc
-    os.environ["VIOLET_HOST_RUSTC"] = host_rustc
 
     bearssl = REPO / "build/sel4/bearssl-0.6"
     module("violet_kernel_build", REPO / "kernel/sel4/build.py").fetch_shared(radio=wlan_firmware is not None)
@@ -694,12 +691,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             os.environ["VIOLET_OPEN_EXTRA_APPS"] = (
                 f"{saved_extra}:{gpu_apps}" if saved_extra else gpu_apps
             )
-        # Bundles installed over USB (fogona-host bundle-push), such as
-        # upstream Ladybird, are dynamically linked: their programs start
-        # through musl's loader, which only the system image may carry.
-        saved_ldso = os.environ.get("VIOLET_OPEN_LDSO")
-        if saved_ldso is None:
-            os.environ["VIOLET_OPEN_LDSO"] = "1"
         # Every Fogona handset image points Settings › Updates at the signed
         # production feed by default; override with VIOLET_UPDATE_URL=... or
         # pass VIOLET_UPDATE_URL="" to omit the update server.
@@ -719,8 +710,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
                     os.environ.pop("VIOLET_OPEN_EXTRA_APPS", None)
                 else:
                     os.environ["VIOLET_OPEN_EXTRA_APPS"] = saved_extra
-            if saved_ldso is None:
-                os.environ.pop("VIOLET_OPEN_LDSO", None)
             if saved_update_url is None:
                 os.environ.pop("VIOLET_UPDATE_URL", None)
             elif saved_update_url == "":

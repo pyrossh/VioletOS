@@ -25,8 +25,7 @@ global_asm!(
 );
 
 /// tools/elf_check.py lets a program into the image only with this mark: it
-/// makes its RELRO read-only (`seal`), as tools/relro_seal.rs does for the
-/// programs that start with musl.
+/// makes its RELRO read-only (`seal`).
 #[no_mangle]
 #[used]
 static VIOLET_RELRO_SEAL: [u8; 20] = *b"violet:relro-seal:1\0";
@@ -151,8 +150,8 @@ unsafe fn run(sp: *const u64, base: u64) -> ! {
     }
 }
 
-/// Make the constant pointer tables read-only from here on (whole pages, as
-/// tools/relro_seal.rs `relro_range`), or stop.
+/// Make the constant pointer tables read-only from here on (whole pages:
+/// a last page that is only partly theirs stays writable), or stop.
 fn seal(from: u64, bytes: u64) {
     unsafe { ptr::read_volatile(ptr::addr_of!(VIOLET_RELRO_SEAL).cast::<u8>()) };
     let (start, end) = (from & !(PAGE - 1), (from + bytes) & !(PAGE - 1));

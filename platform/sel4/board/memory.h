@@ -67,8 +67,7 @@ static unsigned frame_size(unsigned bits,seL4_Word addresses) {
     stop(); return 0;
 }
 // Skip device untyped memory up to `pa`: plain untypeds of the largest size
-// the cursor's alignment and the gap allow (targets/qemu64/bootstrap.rs
-// `filler`), so a gap of any size costs a few capabilities, never a frame per page.
+// the cursor's alignment and the gap allow, so a gap of any size costs a few capabilities, never a frame per page.
 static void skip_to(unsigned i,seL4_Word pa) {
     while(cursor[i]<pa) {
         seL4_Word gap=pa-cursor[i];

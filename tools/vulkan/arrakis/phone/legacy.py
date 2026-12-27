@@ -12,13 +12,14 @@ shots = "--shots" in sys.argv
 out = root / ("build/arrakis-reference-shots" if shots else "build/arrakis-reference")
 out.mkdir(exist_ok=True)
 sys.path.insert(0, str(root / "tools"))
-import build_initfs
+sys.path.insert(0, str(root / "tools/vulkan"))
+import c_toolchain
 import elf_check
 import vbundle
 
 subprocess.run([sys.executable, here.parent / "game/prepare.py",
                 "--backend", "legacy", "--out", out / "source"], check=True)
-cc, flags, link, tail = build_initfs.c_toolchain()
+cc, flags, link, tail = c_toolchain.c_toolchain()
 with tempfile.TemporaryDirectory(dir=out) as tmp:
     app = Path(tmp) / "main"
     subprocess.run([cc, *flags, "-O3", "-D_GNU_SOURCE", "-DAR_BENCH=1",

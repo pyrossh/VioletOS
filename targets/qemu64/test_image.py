@@ -1,4 +1,4 @@
-"""Host tests for the QEMU image layout, the emulator command and the console check (make test-unit): milliseconds, no build."""
+"""Host tests for the QEMU image layout, the emulator command and the apps' build (make test-unit): milliseconds, no build."""
 import json
 from pathlib import Path
 import struct
@@ -10,7 +10,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[0] / "board"))
 import image
-import run
 
 KVA, KPA = 0xffffffffc0000000, 0x40000000
 
@@ -81,20 +80,6 @@ class Layout(unittest.TestCase):
             image.assemble([(0x40000000, b"kernel"), (0x40000004, b"root")], 0x40000000)
 
 
-class Console(unittest.TestCase):
-    def test_expected_lines_must_all_appear_in_order(self):
-        good = ["noise"] + [line + " tail" for line in run.EXPECTED]
-        self.assertIsNone(run.missing(good))
-        # One check failing, a line missing, and lines out of order are all reported.
-        failed = [line.replace("x7 never selects a kernel call: ok", "x7 never selects a kernel call: FAILED") for line in good]
-        self.assertEqual(run.missing(failed), "x7 never selects a kernel call: ok")
-        self.assertEqual(run.missing(good[:-1]), "qemu64: done")
-        swapped = good[:]
-        swapped[2], swapped[3] = swapped[3], swapped[2]
-        self.assertIsNotNone(run.missing(swapped))
-        self.assertEqual(run.missing([]), run.EXPECTED[0])
-
-
 class Emulator(unittest.TestCase):
     """tools/run.py boots an image directory as its plan (qemu64.json) says."""
 
@@ -154,28 +139,21 @@ class Emulator(unittest.TestCase):
 
 
 class AppBuild(unittest.TestCase):
-    """The open apps' build (tools/build_initfs.py, tools/build_musl.py)."""
+    """The open apps' build (tools/build_initfs.py)."""
 
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(HERE.parents[1] / "tools"))
         import build_initfs
-        import build_musl
-        cls.initfs, cls.musl = build_initfs, build_musl
+        cls.initfs = build_initfs
 
     def test_apps_are_built_for_the_armv8_0_baseline(self):
         import board
-        initfs, musl = self.initfs, self.musl
-        self.assertEqual(initfs.TARGET, board.APP_RUST_TARGET)
-        # One set of C flags for the apps' C and their library, without the
-        # LSE atomics a Cortex-A53 lacks, or the probe for them, in C and Rust alike.
-        self.assertEqual(initfs.C_FLAGS, musl.FLAGS.split())
-        self.assertIn("-mno-outline-atomics", initfs.C_FLAGS)
-        self.assertIn("-march=armv8-a", initfs.C_FLAGS)
-        self.assertIn("target-feature=-outline-atomics", initfs.CPU_FLAGS)
-        self.assertEqual(initfs.GO_ENV, {"GOOS": "linux", "GOARCH": "arm64"})
-        self.assertEqual(initfs.LOADER, "lib/ld-musl-aarch64.so.1")
-        self.assertEqual(initfs.SEAL.parent, musl.WORK)
+        self.assertEqual(self.initfs.NATIVE_TARGET, board.APP_RUST_TARGET)
+        # Without the LSE atomics a Cortex-A53 lacks, or the probe for them, in C and Rust alike.
+        self.assertIn("-mno-outline-atomics", self.initfs.C_FLAGS)
+        self.assertIn("-march=armv8-a", self.initfs.C_FLAGS)
+        self.assertIn("target-feature=-outline-atomics", self.initfs.CPU_FLAGS)
 
     def test_another_architecture_is_refused(self):
         import os
@@ -200,17 +178,7 @@ class AppBuild(unittest.TestCase):
         self.assertIn("not a little-endian AArch64", out[1])
         self.assertEqual(self.initfs.refused_by_class({"apps/a": files["apps/a"]}, lambda data: {}), [])
         with self.assertRaises(SystemExit):
-            self.initfs.release_gate({"apps/a": (files["apps/a"], 0o100755)}, set(), False)
-
-    def test_a_seal_object_must_have_an_init_array_entry(self):
-        sys.path.insert(0, str(HERE.parents[1] / "image/packages"))
-        from test_arch import elf
-        with_entry = elf([(".text", 1, 6, 0, b"code"), (".init_array", 14, 3, 0, bytes(8))])
-        empty = elf([(".text", 1, 6, 0, b"code"), (".init_array", 14, 3, 0, b"")])
-        none = elf([(".text", 1, 6, 0, b"code")])
-        self.assertTrue(self.initfs.seals(with_entry))
-        self.assertFalse(self.initfs.seals(empty))
-        self.assertFalse(self.initfs.seals(none))
+            self.initfs.release_gate({"apps/a": (files["apps/a"], 0o100755)})
 
 
 class Protections(unittest.TestCase):

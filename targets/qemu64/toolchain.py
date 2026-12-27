@@ -4,9 +4,8 @@
     python3 targets/qemu64/toolchain.py              add what is missing
 
 The components (supervisor libraries, services, Open Runtime) need
-aarch64-unknown-none; the open apps, Ladybird among them, need
-aarch64-unknown-linux-musl; the native apps (apps/lib/native) need the standard
-library's source, which their build compiles. All come with the pinned Rust
+aarch64-unknown-none; the open apps need the standard library's source, which
+their build compiles (apps/lib/native). Both come with the pinned Rust
 (tools/violet_toolchain.py PINNED_RUST) in build/rust-aarch64/rustup: copied
 from the main checkout when this tree is a worktree of one that has it (an APFS
 clone, so it costs no space), otherwise installed there by rustup from
@@ -26,7 +25,7 @@ sys.path.insert(0, str(REPO / "tools"))
 from violet_toolchain import PINNED_RUST  # noqa: E402
 
 TOOLCHAIN = f"{PINNED_RUST}-aarch64-apple-darwin"
-TARGETS = ["aarch64-unknown-none", "aarch64-unknown-linux-musl"]
+TARGETS = ["aarch64-unknown-none"]
 SOURCE = "rust-src"
 HOME = Path("build/rust-aarch64/rustup")
 

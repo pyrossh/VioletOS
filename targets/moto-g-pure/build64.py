@@ -318,8 +318,8 @@ def build(out, stock_path, probe_stage=None):
     (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc), "verified": verified}) + "\n")
 
     # The open apps (the handset's set), gzip in the ramdisk.
-    from build_initfs import main as build_initfs, HANDSET_SKIP
-    build_initfs(out / "initfs.cpio", compress=True, skip=HANDSET_SKIP, board="pure")
+    from build_initfs import main as build_initfs
+    build_initfs(out / "initfs.cpio", compress=True, board="pure")
     sys.path.insert(0, str(HERE))
     from wifi_firmware import prepare_wifi
     prepare_wifi(Path(stock_path).parent, out / "wifi-firmware.bin")

@@ -42,7 +42,7 @@ def static_pie(relocations, textrel=False, relr=None, relro=(0x30000, 0x1000), s
     default 64 KiB max-page-size: constants at 0 (the relocation table at
     0x1000, RELR at 0x1800), code at `code_at`, data at `data_at` holding the
     dynamic section, its first page RELRO (`relro`: vaddr, size; None for no
-    PT_GNU_RELRO), with relro_seal.o's mark unless `sealed` is false. Each is in
+    PT_GNU_RELRO), with the start code's mark unless `sealed` is false. Each is in
     its own 64 KiB window, as the loader requires. `relocations` are
     (address, type); `relr` is a DT_RELR table."""
     table = b"".join(struct.pack("<QQq", address, kind, 0) for address, kind in relocations)
@@ -77,44 +77,39 @@ def static_pie(relocations, textrel=False, relr=None, relro=(0x30000, 0x1000), s
 
 # Constants, code, RELRO and data, 64 KiB apart as lld lays them out.
 SHIPPED = [(0x10000, 0xd8c, 4), (0x20d90, 0x8f60, 5), (0x39cf0, 0x310, 6), (0x49d30, 0x80c, 6)]
+FIXED = "not position-independent (ET_EXEC): its code would be at the same address on every start"
+
+
+def layout(segments):
+    """What is wrong with these segments of a program that has nothing else."""
+    return [why for why in elf_check.problems(elf_check.inspect(elf(2, segments))) if why != FIXED]
 
 
 class ElfCheck(unittest.TestCase):
     def test_layout_like_the_shipped_apps_loads(self):
-        info = elf_check.inspect(elf(2, SHIPPED))
-        self.assertEqual(elf_check.problems(info), [])
-        self.assertFalse(info["pie"])
+        self.assertEqual(layout(SHIPPED), [])
+        self.assertFalse(elf_check.inspect(elf(2, SHIPPED))["pie"])
         self.assertTrue(elf_check.inspect(elf(3, SHIPPED))["pie"])
 
     def test_wx_segment(self):
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 64, 7)]))),
-                         ["a segment is writable and executable"])
+        self.assertEqual(layout([(0x10000, 64, 7)]), ["a segment is writable and executable"])
 
     def test_code_and_data_in_one_hardware_page(self):
         why = ["code shares a 64 KiB page with data"]
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 64, 5), (0x11000, 64, 6)]))), why)
+        self.assertEqual(layout([(0x10000, 64, 5), (0x11000, 64, 6)]), why)
         # Constants in a page of code would be executable: refused like writable data.
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 64, 5), (0x1f000, 64, 4)]))), why)
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 0x800, 4), (0x10800, 64, 5)]))), why)
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 64, 5), (0x10800, 64, 5)]))), [])
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 64, 5), (0x20000, 64, 4)]))), [])
+        self.assertEqual(layout([(0x10000, 64, 5), (0x1f000, 64, 4)]), why)
+        self.assertEqual(layout([(0x10000, 0x800, 4), (0x10800, 64, 5)]), why)
+        self.assertEqual(layout([(0x10000, 64, 5), (0x10800, 64, 5)]), [])
+        self.assertEqual(layout([(0x10000, 64, 5), (0x20000, 64, 4)]), [])
         # Rounded out to 4 KiB as the loader does: data ending at 0x1fff0 reaches 0x20000, not beyond.
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 0xfff0, 6), (0x20000, 64, 5)]))), [])
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(2, [(0x10000, 0x10001, 6), (0x21000, 64, 5)]))), why)
+        self.assertEqual(layout([(0x10000, 0xfff0, 6), (0x20000, 64, 5)]), [])
+        self.assertEqual(layout([(0x10000, 0x10001, 6), (0x21000, 64, 5)]), why)
 
-    def test_interpreter(self):
-        # Only musl's loader, and only when the image ships it.
-        self.assertEqual(elf_check.LOADER, "/lib/ld-musl-aarch64.so.1")
-        self.assertEqual(elf_check.problems(elf_check.inspect(elf(3, SHIPPED, interp=elf_check.LOADER))), [])
-        for other in ("/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-armhf.so.1"):
-            self.assertEqual(elf_check.problems(elf_check.inspect(elf(3, SHIPPED, interp=other))),
-                             [f"dynamically linked against {other} (only /lib/ld-musl-aarch64.so.1 is supported)"])
-        dynamic = {"apps/d": elf(3, SHIPPED, interp=elf_check.LOADER)}
-        with self.assertRaises(SystemExit) as refused:
-            elf_check.check(dynamic)
-        self.assertIn("the image has no /lib/ld-musl-aarch64.so.1", str(refused.exception))
-        dynamic["lib/ld-musl-aarch64.so.1"] = elf(3, SHIPPED)
-        self.assertEqual(elf_check.check(dynamic), [])
+    def test_a_dynamically_linked_program_is_refused(self):
+        for loader in ("/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-aarch64.so.1"):
+            self.assertEqual(elf_check.problems(elf_check.inspect(elf(3, SHIPPED, interp=loader))),
+                             [f"dynamically linked against {loader} (there is no dynamic loader)"])
 
     def test_not_a_program(self):
         # Not ELF, cut short, a relocatable object, an empty header, x86-64, a 32-bit ARM program.
@@ -122,26 +117,14 @@ class ElfCheck(unittest.TestCase):
                      elf(3, SHIPPED, machine=62), elf32()]:
             self.assertIsNone(elf_check.inspect(data))
 
-    def test_check_refuses_a_fixed_base_unless_it_is_a_named_test_program(self):
+    def test_check_refuses_a_fixed_base(self):
         files = {"apps/a": elf(2, SHIPPED), "apps/b": static_pie([]), "apps/notes.txt": b"hello"}
-        # The release gate: a program that is not position-independent fails the build.
         with self.assertRaises(SystemExit) as refused:
             elf_check.check(files)
-        self.assertIn("apps/a: not position-independent", str(refused.exception))
+        self.assertIn(f"apps/a: {FIXED}", str(refused.exception))
         self.assertNotIn("apps/b", str(refused.exception))
-        # Only a name the build lists (a Go test program) gets through, and is reported.
-        self.assertEqual(elf_check.check(files, fixed_ok={"apps/a"}), ["apps/a"])
-        with self.assertRaises(SystemExit):
-            elf_check.check(files, fixed_ok={"apps/other"})
-        # A development build (VIOLET_OPEN_PIE=0) lists them all instead.
-        self.assertEqual(elf_check.check(files, allow_fixed=True), ["apps/a"])
-        # Being let through for a fixed base excuses nothing else.
-        files["apps/bad"] = elf(2, [(0x10000, 64, 7)])
-        for allowances in ({"fixed_ok": {"apps/a", "apps/bad"}}, {"allow_fixed": True}):
-            with self.assertRaises(SystemExit) as refused:
-                elf_check.check(files, **allowances)
-            self.assertIn("apps/bad: a segment is writable and executable", str(refused.exception))
-        self.assertEqual(elf_check.check({"apps/b": static_pie([])}), [])
+        del files["apps/a"]
+        elf_check.check(files)
 
     def test_a_static_pie_must_be_able_to_relocate_itself(self):
         ok = static_pie([(0x30010, RELATIVE), (0x30ff8, RELATIVE), (0, NONE)])
@@ -149,14 +132,14 @@ class ElfCheck(unittest.TestCase):
         self.assertTrue(info["pie"])
         self.assertEqual(info["relocations"], [(0x30010, RELATIVE), (0x30ff8, RELATIVE), (0, NONE)])
         self.assertEqual(elf_check.problems(info), [])
-        self.assertEqual(elf_check.check({"apps/ok": ok}), [])
+        elf_check.check({"apps/ok": ok})
         # A relative relocation in code or constants: the start code's write
         # would hit a read-only page and end the program before main. So would an
         # 8-byte patch that straddles the end of the writable segment.
         for address in (0x10040, 0x40, 0x30ffc, 0x30ffe, 0x31000, 0xffff_ffff_ffff_fff8):
             why = elf_check.problems(elf_check.inspect(static_pie([(0x30010, RELATIVE), (address, RELATIVE)])))
             self.assertEqual(why, ["1 relocation(s) patch memory that is not writable (it would fault as it starts)"], hex(address))
-        # Anything that needs a symbol: rcrt1 applies relative relocations only.
+        # Anything that needs a symbol: the start code applies relative relocations only.
         why = elf_check.problems(elf_check.inspect(static_pie([(0x30010, ABS64), (0x30018, GLOB_DAT)])))
         self.assertEqual(why, ["relocations its start code cannot apply (types 257, 1025; only relative ones)"])
         self.assertEqual(elf_check.problems(elf_check.inspect(static_pie([], textrel=True))),
@@ -173,13 +156,8 @@ class ElfCheck(unittest.TestCase):
         self.assertEqual(elf_check.problems(elf_check.inspect(bytes(broken))), ["its relocations cannot be read"])
         with self.assertRaises(SystemExit):
             elf_check.check({"apps/broken": bytes(broken)})
-        # musl's dynamic loader binds its own symbols: the rule is not for it,
-        # nor for a program it will relocate.
-        symbolic = static_pie([(0x30010, GLOB_DAT)])
-        self.assertEqual(elf_check.problems(elf_check.inspect(symbolic), loader=True), [])
-        self.assertEqual(elf_check.check({"lib/ld-musl-aarch64.so.1": symbolic}), [])
         with self.assertRaises(SystemExit):
-            elf_check.check({"apps/symbolic": symbolic})
+            elf_check.check({"apps/symbolic": static_pie([(0x30010, GLOB_DAT)])})
 
     def test_code_and_data_of_a_static_pie_keep_their_own_windows(self):
         # The Open Runtime's W^X unit (vma.rs WINDOW, procmgr.rs load's
@@ -193,12 +171,12 @@ class ElfCheck(unittest.TestCase):
         self.assertIn("a segment is writable and executable", elf_check.problems(elf_check.inspect(static_pie([], wx=True))))
 
     def test_a_static_pie_seals_its_relro(self):
-        # What lld makes with -z relro, plus tools/relro_seal.rs: loads.
+        # What lld makes with -z relro, with the start code that seals it: loads.
         self.assertEqual(elf_check.problems(elf_check.inspect(static_pie([(0x30010, RELATIVE)]))), [])
         cases = [
             (dict(relro=None), "no PT_GNU_RELRO: its vtables and GOT would stay writable (link with -z relro)"),
-            (dict(sealed=False), "it does not seal its RELRO read-only after relocating (link tools/relro_seal.rs; needs PT_PHDR)"),
-            (dict(phdr=False), "it does not seal its RELRO read-only after relocating (link tools/relro_seal.rs; needs PT_PHDR)"),
+            (dict(sealed=False), "it does not seal its RELRO read-only after relocating (start.rs's mark is missing, or PT_PHDR)"),
+            (dict(phdr=False), "it does not seal its RELRO read-only after relocating (start.rs's mark is missing, or PT_PHDR)"),
             (dict(relro=(0x30000, 0x800)), "PT_GNU_RELRO does not end on a 4 KiB page: its last page would stay writable"),
             (dict(relro=(0x10000, 0x1000)), "PT_GNU_RELRO is not inside one writable segment"),
         ]
@@ -206,82 +184,28 @@ class ElfCheck(unittest.TestCase):
             self.assertEqual(elf_check.problems(elf_check.inspect(static_pie([(0x30010, RELATIVE)], **kwargs))), [why], kwargs)
             with self.assertRaises(SystemExit):
                 elf_check.check({"apps/x": static_pie([], **kwargs)})
-        # A dynamically linked program is sealed by musl's loader, and the loader itself is exempt.
-        self.assertEqual(elf_check.problems(elf_check.inspect(static_pie([], relro=None)), loader=True), [])
 
-    def test_the_seal_source_carries_the_mark(self):
-        source = (Path(__file__).resolve().parent / "relro_seal.rs").read_text()
+    def test_the_start_code_carries_the_mark(self):
+        source = (Path(__file__).resolve().parents[1] / "apps/lib/native/src/start.rs").read_text()
         self.assertIn('*b"' + elf_check.SEAL_MARK[:-1].decode() + '\\0"', source)
-
-    def test_only_a_development_build_keeps_fixed_programs(self):
-        self.assertFalse(elf_check.fixed_allowed({}))
-        self.assertFalse(elf_check.fixed_allowed({"VIOLET_OPEN_PIE": "1"}))
-        self.assertTrue(elf_check.fixed_allowed({"VIOLET_OPEN_PIE": "0"}))
-        self.assertTrue(elf_check.fixed_allowed({"VIOLET_OPEN_PIE": "0", "VIOLET_RELEASE": "0"}))
-        with self.assertRaises(SystemExit):
-            elf_check.fixed_allowed({"VIOLET_OPEN_PIE": "0", "VIOLET_RELEASE": "1"})
-        root = Path(__file__).resolve().parents[1]
-        for name in elf_check.FIXED_TEST_PROGRAMS:
-            self.assertTrue((root / name / "main.go").exists(), name)
-            self.assertTrue(elf_check.fixed_test_program(root, root / name, {}))
-            self.assertFalse(elf_check.fixed_test_program(root, root / name, {"VIOLET_RELEASE": "1"}))
-        # Any other Go folder (VIOLET_OPEN_EXTRA_APPS=/vendor/apps, say) is a shipped program.
-        self.assertFalse(elf_check.fixed_test_program(root, root / "apps/examples/music_go", {}))
-        self.assertFalse(elf_check.fixed_test_program(root, "/elsewhere/gohello", {}))
-
-    def test_seal_object_and_a_real_static_pie(self):
-        # Builds tools/relro_seal.rs and links a Rust program with the apps'
-        # flags, when the host has the musl target (a few seconds); then the
-        # gate passes it, and refuses the same link without the seal.
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import build_initfs
-        import subprocess
-        import tempfile
-        try:
-            rustc, lld = build_initfs.toolchain()
-        except SystemExit:
-            self.skipTest("no Rust musl target on this host")
-        with tempfile.TemporaryDirectory(prefix="violet-relro-") as work:
-            seal = build_initfs.relro_seal(Path(work) / "seal.o")
-            self.assertIn(elf_check.SEAL_MARK, seal.read_bytes())
-            self.assertIn(b".init_array", seal.read_bytes())
-            program = Path(work) / "main.rs"
-            program.write_text('trait T { fn f(&self) -> u32; }\nstruct A; impl T for A { fn f(&self) -> u32 { 7 } }\n'
-                               'fn main() { let t: Box<dyn T> = Box::new(A); std::process::exit(t.f() as i32); }\n')
-            if not build_initfs.pie():
-                self.skipTest("VIOLET_OPEN_PIE=0")
-            flags = list(map(str, build_initfs.pie_flags(rustc, seal)))
-            out = Path(work) / "main"
-            base = [rustc, "--edition=2021", "-O", "--target", build_initfs.TARGET, *build_initfs.CPU_FLAGS, "-C", f"linker={lld}",
-                    "-C", "linker-flavor=ld.lld", program, "-o", out]
-            subprocess.run([*base, *flags], check=True, capture_output=True)
-            info = elf_check.inspect(out.read_bytes())
-            self.assertEqual(elf_check.problems(info), [])
-            self.assertTrue(info["sealed"] and info["relro"] and info["phdr"])
-            at = flags.index(f"link-arg={seal}")
-            unsealed = flags[:at - 1] + flags[at + 1:]
-            subprocess.run([*base, *unsealed], check=True, capture_output=True)
-            self.assertIn("it does not seal its RELRO read-only after relocating (link tools/relro_seal.rs; needs PT_PHDR)",
-                          elf_check.problems(elf_check.inspect(out.read_bytes())))
 
     def test_the_image_gate_reads_every_elf_file(self):
         import build_initfs
         fixed = elf(2, SHIPPED)
         for name in ("apps/x", "bin/x", "usr/bin/helper", "lib/x", "sbin/x", "apps/folder/tool"):
             with self.assertRaises(SystemExit, msg=name) as refused:
-                build_initfs.release_gate({name: (fixed, 0o100755), "etc/hosts": (b"x", 0o100644)}, set(), False)
+                build_initfs.release_gate({name: (fixed, 0o100755), "etc/hosts": (b"x", 0o100644)})
             self.assertIn(f"{name}: not position-independent", str(refused.exception))
-        self.assertEqual(build_initfs.release_gate({"usr/bin/helper": (static_pie([]), 0o100755)}, set(), False), [])
-        self.assertEqual(build_initfs.release_gate({"usr/bin/helper": (fixed, 0o100755)}, set(), True), ["usr/bin/helper"])
+        build_initfs.release_gate({"usr/bin/helper": (static_pie([]), 0o100755)})
         # A file the checker cannot read is refused, not skipped: a 32-bit program,
         # another machine's, an object, and one whose headers lie outside it.
         for name, data in (("apps/old", elf32()), ("apps/pc", elf(3, SHIPPED, machine=62))):
             with self.assertRaises(SystemExit) as refused:
-                build_initfs.release_gate({name: (data, 0o100755)}, {name}, True)
+                build_initfs.release_gate({name: (data, 0o100755)})
             self.assertIn(f"{name}: not a little-endian AArch64 ELF file", str(refused.exception))
         for name, data in (("apps/object", elf(1, SHIPPED)), ("apps/cut", elf(3, SHIPPED)[:100])):
             with self.assertRaises(SystemExit) as refused:
-                build_initfs.release_gate({name: (data, 0o100755)}, {name}, True)
+                build_initfs.release_gate({name: (data, 0o100755)})
             self.assertIn(f"{name}: tools/elf_check.py does not read it", str(refused.exception))
 
 

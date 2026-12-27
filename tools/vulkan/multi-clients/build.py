@@ -9,8 +9,8 @@ lab=ROOT.parent/'VioletOS-vulkan-lab'
 sys.path.insert(0,str(ROOT/'tools/vulkan'))
 import repo_paths
 repo_paths.add_tools_path(ROOT)
-import build_initfs,vbundle,elf_check
-cc,flags,link,tail=build_initfs.c_toolchain()
+import c_toolchain,vbundle,elf_check
+cc,flags,link,tail=c_toolchain.c_toolchain()
 include=ROOT/'apps/lib/violet/include'
 template=ROOT/'tools/vulkan/play-phone/main.c'
 original=template.read_bytes()

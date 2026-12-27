@@ -8,8 +8,8 @@ LAB=ROOT.parent/'VioletOS-vulkan-lab'
 sys.path.insert(0,str(ROOT/'tools/vulkan'))
 import repo_paths
 repo_paths.add_tools_path(ROOT)
-import build_initfs,vbundle,elf_check
-cc,flags,link,tail=build_initfs.c_toolchain()
+import c_toolchain,vbundle,elf_check
+cc,flags,link,tail=c_toolchain.c_toolchain()
 INC=ROOT/'apps/lib/violet/include';PLAY=ROOT/'tools/vulkan/play';PHONE=ROOT/'tools/vulkan/play-phone'
 NDK=Path.home()/'Library/Android/sdk/ndk/28.2.13676358/shader-tools/darwin-x86_64'
 MVK=LAB/'.tools/MoltenVK/MoltenVK/include'

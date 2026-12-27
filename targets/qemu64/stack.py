@@ -22,8 +22,7 @@ and the supervisor, and the rollback floor. The user timer is the timekeeper's
 alone (kernel/sel4/aarch64/ellis-timer.patch); a kernel without the grant has
 none, and missing-protections.json, which test_system.py prints and checks,
 then says so. The release gate (tools/elf_check.py) refuses any app the Open
-Runtime would not load. Apps whose toolchain is missing (musl from
-tools/build_musl.py, Rust's aarch64-unknown-linux-musl) are skipped and named.
+Runtime would not load.
 """
 import argparse
 import hashlib
@@ -95,10 +94,9 @@ def build(out):
     if not bearssl.is_dir():
         sys.exit(f"{bearssl} is missing: make qemu-image fetches it (pinned, kernel/sel4/build.py)")
     # Branch B (`initfs.cpio`) is completely independent of kernel/packages/root: run in an isolated subprocess!
-    extra_apps = [str(HERE / "test-apps")] + [d for d in os.environ.get("VIOLET_OPEN_EXTRA_APPS", "").split(":") if d]
     initfs_proc = None if package_alone or isolation else subprocess.Popen(
         [sys.executable, str(REPO / "tools/build_initfs.py"), str(out / "initfs.cpio")],
-        cwd=REPO, env=dict(os.environ, VIOLET_OPEN_EXTRA_APPS=":".join(extra_apps)),
+        cwd=REPO,
     )
     kernel = None
     try:

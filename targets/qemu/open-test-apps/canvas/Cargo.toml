@@ -1,0 +1,8 @@
+[package]
+name = "canvas"
+version = "0.1.0"
+edition = "2021"
+workspace = "../../../../apps"
+
+[dependencies]
+violet = { workspace = true }

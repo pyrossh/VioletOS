@@ -2,8 +2,8 @@ from pathlib import Path
 import sys,subprocess,json,os,shlex,argparse
 ROOT=Path(__file__).resolve().parents[3];parser=argparse.ArgumentParser();parser.add_argument('--source',type=Path,default=ROOT/'build/turnip-native/mesa-24.3.4');parser.add_argument('--out',type=Path,default=ROOT/'build/vulkan-cross');parser.add_argument('--wipe',action='store_true');options=parser.parse_args();out=options.out.resolve();out.mkdir(parents=True,exist_ok=True)
 sys.path.insert(0,str(ROOT/'tools/vulkan'));import repo_paths
-repo_paths.add_tools_path(ROOT);import build_initfs
-cc,flags,link,tail=build_initfs.c_toolchain();ndk=Path.home()/'Library/Android/sdk/ndk/28.2.13676358';llvm=ndk/'toolchains/llvm/prebuilt/darwin-x86_64';src=options.source.resolve();tools=ROOT/'build/turnip-tools';meson=tools/'.venv/bin/meson';ninja=tools/'.venv/bin/ninja';sysroot=repo_paths.musl_sysroot('aarch64',ROOT)
+repo_paths.add_tools_path(ROOT);import c_toolchain
+cc,flags,link,tail=c_toolchain.c_toolchain();ndk=Path.home()/'Library/Android/sdk/ndk/28.2.13676358';llvm=ndk/'toolchains/llvm/prebuilt/darwin-x86_64';src=options.source.resolve();tools=ROOT/'build/turnip-tools';meson=tools/'.venv/bin/meson';ninja=tools/'.venv/bin/ninja';sysroot=repo_paths.musl_sysroot('aarch64',ROOT)
 uapi=out/'uapi';uapi.mkdir(exist_ok=True)
 for name,rel in [('linux','linux'),('asm-generic','asm-generic'),('asm','aarch64-linux-android/asm')]:
  path=uapi/name

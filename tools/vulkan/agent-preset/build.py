@@ -25,8 +25,8 @@ def build(preset,output,game=None):
  vulkan=repo_paths.vulkan_include_dir(ROOT)
  required=[archive,generated/'shaders.h',runtime/'libc++.a',runtime/'libc++abi.a',runtime/'libunwind.a']
  if any(not p.is_file() for p in required):raise ValueError('Prepared developer preset archives are missing; run the reviewed play-phone build first')
- repo_paths.add_tools_path(ROOT);import build_initfs,vbundle,elf_check
- start=time.monotonic();clang,flags,link,tail=build_initfs.c_toolchain();output.parent.mkdir(parents=True,exist_ok=True)
+ repo_paths.add_tools_path(ROOT);import c_toolchain,vbundle,elf_check
+ start=time.monotonic();clang,flags,link,tail=c_toolchain.c_toolchain();output.parent.mkdir(parents=True,exist_ok=True)
  with tempfile.TemporaryDirectory(dir=output.parent,prefix='.native-preset-') as tmp:
   stage=Path(tmp);binary=stage/app_id
   cmd=[str(clang),*map(str,flags),'-O2','-std=c11','-DFULL_TURNIP','-DPLAY_LIBRARY','-DPIPELINE_ID='+str(pipeline),'-I'+str(ROOT/'apps/lib/violet/include'),'-I'+str(vulkan),'-I'+str(play),'-I'+str(generated),*map(str,link),str(source/'main.c'),str(play/'main.c'),str(game),str(ROOT/'tools/vulkan/cross/entry.c'),'-Wl,--build-id=sha1','-Wl,--gc-sections','-Wl,--start-group','-Wl,--whole-archive',str(archive),'-Wl,--no-whole-archive',str(runtime/'libc++.a'),str(runtime/'libc++abi.a'),str(runtime/'libunwind.a'),*map(str,tail),'-lz','-Wl,--end-group','-o',str(binary)]

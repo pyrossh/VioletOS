@@ -62,8 +62,7 @@ def _parent():
 
 def _source(parent, out):
     """The patched source, under a key of the pinned archive and the patches in their order."""
-    patches = [p.read_bytes() for p in (REPO / "kernel/sel4/aarch64/linux-svc.patch",
-                                        REPO / "kernel/sel4/aarch64/ellis-timer.patch", HERE / "kernel.patch")]
+    patches = [p.read_bytes() for p in (REPO / "kernel/sel4/aarch64/ellis-timer.patch", HERE / "kernel.patch")]
     key = hashlib.sha256(parent.KERNEL[2].encode("ascii"))
     for patch in patches:
         key.update(hashlib.sha256(patch).digest())

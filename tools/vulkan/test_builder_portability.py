@@ -189,7 +189,7 @@ shutil.copy2({str(elf_fixture)!r}, out)
 """,
         )
 
-        (checkout / "tools/build_initfs.py").write_text(
+        (checkout / "tools/vulkan/c_toolchain.py").write_text(
             f"""from pathlib import Path
 MARKER = "repo-tools"
 def c_toolchain():
@@ -303,7 +303,7 @@ a.out.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / "tools/vbundle.py", override_tools / "vbundle.py")
             shutil.copy2(ROOT / "tools/elf_check.py", override_tools / "elf_check.py")
             override_flag = parent / "override-tools-used.txt"
-            (override_tools / "build_initfs.py").write_text(
+            (override_tools / "c_toolchain.py").write_text(
                 f"""from pathlib import Path
 def c_toolchain():
     Path({str(override_flag)!r}).write_text("yes")

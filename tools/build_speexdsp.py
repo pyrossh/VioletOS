@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the vendored R4 SpeexDSP echo canceller for the Agent, a native app: ARM64 with no C library.
 
-The musl headers only declare what the sources include; apps/open/agent/src/speex.h and echo.rs
-have the memory, and Rust's compiler-builtins the arithmetic."""
+apps/open/agent/src/speex.h declares what the sources use of one, in place of its headers; echo.rs
+has the memory, and Rust's compiler-builtins the arithmetic."""
 from pathlib import Path
 import argparse
 import json
@@ -24,14 +24,11 @@ def build(out):
     ar = tc.find_llvm_bin("llvm-ar", repo=ROOT)
     if clang is None or ar is None:
         raise SystemExit("speaker-aec needs the hermetic LLVM toolchain or Android NDK (clang and llvm-ar)")
-    sysroot = tc.find_musl_sysroot(repo=ROOT)
-    if sysroot is None:
-        import build_musl
-        build_musl.build_musl()
-        sysroot = build_musl.Tree().sysroot
-    if not (Path(sysroot) / "include/stdlib.h").is_file():
-        raise SystemExit("speaker-aec needs the musl headers: python3 tools/build_musl.py")
-    flags = ["--target=aarch64-unknown-none-elf", "-isystem", str(Path(sysroot) / "include"),
+    empty = out / "include"
+    empty.mkdir(exist_ok=True)
+    for name in ("math.h", "stdio.h", "stdlib.h", "string.h"):
+        (empty / name).write_text("")
+    flags = ["--target=aarch64-unknown-none-elf", "-isystem", str(empty),
              "-include", str(ROOT / "apps/open/agent/src/speex.h"),
              "-march=armv8-a", "-mno-outline-atomics", "-O3", "-fPIC",
              "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-DEXPORT=",

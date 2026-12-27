@@ -1,3 +1,5 @@
+**Nothing here is part of the system.** The games these tools build for the phone are Linux programs in C, and VioletOS runs only [native Rust apps](../../apps/lib/native/README.md): they no longer start on it. What the tools record, check and sign for the GPU service still holds, and a game would need its client written in Rust on `violet::gpu`.
+
 For the current phone prototype, see [Vulkan games on the G Play](../../docs/vulkan/phone-games.md) and the [agent build command](agent-preset/README.md). The early compiler adapter below remains a separate experiment.
 
 # Mesa A610 offline compilation experiment

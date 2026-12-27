@@ -15,7 +15,7 @@ What it proves, in seconds and without a kernel build or an emulator:
    a word-size bug made errors: a 32-bit object handed to a seL4_Word pointer
    (an 8-byte store into 4 bytes) and a 32-bit asm operand for a 64-bit
    register. Skipped, with a note, when the kernel's build directory
-   (build/sel4/qemu64, made by `make qemu64-image`) is absent.
+   (build/sel4/qemu64, made by `make kernel`) is absent.
 3. Link (QEMU set). Each package links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
    the supervisor gives that identity (package_format.package_window).
 4. Supervisors. system/supervisor/supervisor.c compiles for every board, with the
@@ -460,7 +460,7 @@ def main():
         out, table = target_data["qemu"]
         compiler = kernel_compiler()
         if compiler is None:
-            print(f"C: skipped, no kernel build at {KERNEL.relative_to(REPO)} (make qemu64-image makes one)")
+            print(f"C: skipped, no kernel build at {KERNEL.relative_to(REPO)} (make kernel makes one)")
         else:
             cc, incs = compiler
             objects, extras, failures = compile_c(cas, c_flags(cc), incs, out, options.open)

@@ -55,10 +55,11 @@ PINNED_RUST = "1.100.0"
 OK_X20_HOST_TOOLS = Path.home() / "Documents/Codex/2026-11-23/ok-x20/work/host-tools"
 UV_PYTHON_ROOT = Path.home() / ".local/share/uv/python"
 
-# The phone's programs: Rust's musl target, the names its C library's folder
-# may have in a toolchain, and compiler-rt's builtins as the NDK names them.
-MUSL_TARGET = "aarch64-unknown-linux-musl"
-MUSL_DIRS = (MUSL_TARGET, "aarch64-linux-musl")
+# What the system's own Rust is built for (apps: tools/build_initfs.py NATIVE_TARGET).
+RUST_TARGET = "aarch64-unknown-none"
+# The Vulkan experiment's C library (tools/vulkan/c_toolchain.py), the names its folder may have
+# in a toolchain, and compiler-rt's builtins as the NDK names them.
+MUSL_DIRS = ("aarch64-unknown-linux-musl", "aarch64-linux-musl")
 BUILTINS = "libclang_rt.builtins-aarch64-android.a"
 
 # Apple SDK locations that mean "Xcode or the Command Line Tools are really installed".
@@ -232,7 +233,7 @@ def llvm_bin_dir(repo=ROOT, env=None):
 
 
 def find_builtins(clang_bin=None, repo=ROOT, env=None):
-    """compiler-rt's builtins archive for the phone's programs (musl needs its soft-fp128 helpers)."""
+    """compiler-rt's builtins archive for ARM64 (musl needs its soft-fp128 helpers)."""
     names = (BUILTINS, "libclang_rt.builtins-aarch64.a", "libclang_rt.builtins-aarch64*.a")
     bases = []
     if clang_bin:
@@ -255,7 +256,7 @@ def find_builtins(clang_bin=None, repo=ROOT, env=None):
 
 
 def find_musl_sysroot(repo=ROOT, env=None):
-    """The hermetic toolchain's prebuilt static musl sysroot for the phone's programs, or None."""
+    """The hermetic toolchain's prebuilt static musl sysroot, or None."""
     root = find_toolchain_root(repo, env)
     if not root:
         return None
@@ -386,7 +387,7 @@ def _needs_llvm_dylib(lib_dir) -> bool:
 
 
 def find_lld(rustc=None, repo=ROOT, env=None):
-    """(ELF linker for the musl targets, folder its dylibs need on DYLD_FALLBACK_LIBRARY_PATH or None).
+    """(ELF linker, folder its dylibs need on DYLD_FALLBACK_LIBRARY_PATH or None).
     A hermetic rustc links with the toolchain's ld.lld; any other rustc with the rust-lld that ships
     with it (newer ones link it against <sysroot>/lib/libLLVM.dylib, which only rustc itself finds)."""
     root = find_toolchain_root(repo, env)
@@ -628,7 +629,7 @@ def _append_unique(env, key, value):
     env[key] = os.pathsep.join(parts)
 
 
-def apply_build_env(env=None, *, rust_target=MUSL_TARGET, repo=ROOT, cargo_home=None) -> dict:
+def apply_build_env(env=None, *, rust_target=RUST_TARGET, repo=ROOT, cargo_home=None) -> dict:
     """A copy of `env` (os.environ by default) set up to cross-build Rust and C for `rust_target`:
     PATH, RUSTC/VIOLET_HOST_RUSTC, CC_<key>/AR_<key>, CARGO_TARGET_<KEY>_LINKER, the macOS-side linker
     and SDKROOT when the hermetic host-cc is needed, DYLD_FALLBACK_LIBRARY_PATH when rust-lld needs
@@ -692,7 +693,7 @@ def apply_build_env(env=None, *, rust_target=MUSL_TARGET, repo=ROOT, cargo_home=
 
 def describe(repo=ROOT, env=None) -> dict:
     root = find_toolchain_root(repo, env)
-    rustc = find_rustc(MUSL_TARGET, repo, env)
+    rustc = find_rustc(RUST_TARGET, repo, env)
     lld, dyld = find_lld(rustc, repo, env)
     host_cc, sdk = find_host_cc_linker(repo, env)
 
@@ -718,7 +719,7 @@ def describe(repo=ROOT, env=None) -> dict:
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == "env":
-        target = args[1] if len(args) > 1 else MUSL_TARGET
+        target = args[1] if len(args) > 1 else RUST_TARGET
         base = dict(os.environ)
         built = apply_build_env(base, rust_target=target)
         for k in sorted(built):

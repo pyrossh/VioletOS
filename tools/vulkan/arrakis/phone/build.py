@@ -180,11 +180,12 @@ def build():
     msg = prepare_program(out, driver, generated / "arrakis-record", 1528,
                           [src / "game/build/steer.frame"])
     sys.path.insert(0, str(root / "tools"))
-    import build_initfs
+    sys.path.insert(0, str(root / "tools/vulkan"))
+    import c_toolchain
     import elf_check
     import vbundle
 
-    clang, flags, link, tail = build_initfs.c_toolchain()
+    clang, flags, link, tail = c_toolchain.c_toolchain()
     runtime = root / "build/vulkan-cross/runtime/mbuild/lib"
     binary = out / "main"
     cmd = [

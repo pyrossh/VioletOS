@@ -1,6 +1,6 @@
 """Resolve repository tool and toolchain paths for Mac Vulkan tools.
 
-Shipped helper modules (build_initfs, vbundle, elf_check, violet_toolchain)
+Shipped helper modules (vbundle, elf_check, violet_toolchain)
 live in this repository's `tools/` directory rather than a private sibling
 checkout. Explicit environment overrides are preserved when set.
 """

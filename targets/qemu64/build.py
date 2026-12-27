@@ -1,10 +1,11 @@
-"""Build the qemu64 bring-up image: the kernel, the bootstrap task with its test program, and the entry stub.
+"""The QEMU kernel, and the image a system is started from.
 
     python3 targets/qemu64/build.py [--out DIR]     default build/sel4/qemu64
 
-Writes DIR/qemu64.bin (one file QEMU loads at the start of RAM) and
-DIR/qemu64.json (where to load it and where to start). The system itself is
-stack.py's, which links its image with boot_image() here.
+builds the kernel alone, which services/check_aarch64.py compiles the
+supervisor's C against. The system is stack.py's, which links its image with
+boot_image() here: qemu64.bin (one file QEMU loads at the start of RAM) and
+qemu64.json (where to load it and where to start).
 """
 import argparse
 import importlib.util
@@ -197,79 +198,10 @@ def boot_image(out, board, kernel, root, root_entry, common, run, verify=None):
     return len(kernel_image)
 
 
-def build(out):
-    board = boards.load("qemu64")
-    regions = board["memory"]["regions"]
-    address = lambda name, key="pa": boards.number(regions[name][key], name)
-    kernel = build_kernel(board, out)
-    out = out.resolve()
-
-    def run(command, **kwargs):
-        subprocess.run([str(c) for c in command], cwd=out, check=True, **kwargs)
-
-    # The C compiler and libsel4 include paths the kernel build itself uses.
-    cc, incs = kernel_tools(kernel)
-    ld, objcopy, nm = (_llvm_sibling(cc, n) for n in ("ld.lld", "llvm-objcopy", "llvm-nm"))
-    common = c_flags(cc, board)
-    rustc = find_rustc()
-    rust = [rustc, "--edition=2021", "--target=" + boards.RUST_TARGET, "-Cpanic=abort", "-Copt-level=s", "-Ccodegen-units=1",
-            "-Crelocation-model=static", "-Ctarget-cpu=" + board["cpu"],
-            *cas.rust_remap_flags(REPO, out, sysroot=cas.rust_sysroot(rustc))]
-
-    # The test program: a static ELF64 with its code, constants and data on separate pages.
-    (out / "app.ld").write_text("""ENTRY(_start)
-PHDRS { headers PT_PHDR PHDRS; text PT_LOAD FILEHDR PHDRS FLAGS(5); rodata PT_LOAD FLAGS(4); data PT_LOAD FLAGS(6); }
-SECTIONS {
- . = 0x400000 + SIZEOF_HEADERS;
- .text : { KEEP(*(.text.start)) *(.text*) } :text
- . = ALIGN(4096);
- .rodata : { *(.rodata*) } :rodata
- . = ALIGN(4096);
- .data : { *(.data*) *(.got*) } :data
- .bss : { *(.bss*) *(COMMON) } :data
- /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
-}""")
-    run(rust + ["--crate-type=staticlib", HERE / "app/hello.rs", "-o", "hello.a"])
-    run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "app.ld", "hello.a", "-o", "hello.elf"])
-
-    # The C test program: the same checks from an ordinary musl program.
-    import musl
-    musl_cc, musl_link = musl.build(out)
-    run(musl_cc + ["-c", HERE / "app/hello.c", "-o", "hello-c.o"])
-    musl_link([out / "hello-c.o"], out / "hello-c.elf")
-
-    # The bootstrap task.
-    (out / "board.rs").write_text(boards.rust(board))
-    # The generator and SHA-256 are the Open Runtime's and Storage's own sources, unchanged.
-    modules = {"arch": REPO / "runtime/arch/mod.rs", "bootstrap": HERE / "bootstrap.rs", "linux": HERE / "linux.rs",
-               "space": HERE / "space.rs", "entropy": REPO / "runtime/open/entropy.rs", "sha": REPO / "services/storage/crypt/sha.rs",
-               "board": out / "board.rs", "root": HERE / "root.rs"}
-    (out / "root-crate.rs").write_text("#![no_std]\n#![allow(dead_code)]\n" + "".join(
-        f"#[path={json.dumps(cas.rel_module_path(path, out, REPO))}] mod {name};\n" for name, path in modules.items()))
-    run(rust + ["--crate-type=staticlib", "root-crate.rs", "-o", "root.a"], env={**os.environ, "VIOLET_QEMU64_APP": str(out / "hello.elf"), "VIOLET_QEMU64_C_APP": str(out / "hello-c.elf")})
-    run(common + incs + ["-DNDEBUG", "-std=gnu11", "-c", HERE / "sel4.c", "-o", "root-sel4.o"])
-    root_va = address("root", "va")
-    (out / "root.ld").write_text(f"""ENTRY(_start)
-SECTIONS {{
- . = {root_va:#x};
- .image : {{ KEEP(*(.entry)) *(.text*) *(.rodata*) . = ALIGN(4096); *(.data*) *(.got*) *(.bss*) *(COMMON)
-            . = ALIGN(16); . += 0x10000; root_stack_top = .; . = ALIGN(4096); image_end = .; }}
- /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
-}}""")
-    run([ld, "--gc-sections", "-T", "root.ld", "--start-group", "root-sel4.o", "root.a", "--end-group", "-o", "root.elf"])
-    run([objcopy, "-O", "binary", "root.elf", "root.bin"])
-    root_symbols = symbols(nm, out / "root.elf")
-    root = (out / "root.bin").read_bytes().ljust(root_symbols["image_end"] - root_va, b"\0")
-    kernel_bytes = boot_image(out, board, kernel, root, root_symbols["_start"], common, run)
-    print(f"qemu64: kernel {kernel_bytes} bytes, bootstrap task {len(root)} bytes "
-          f"with both test programs ({(out / 'hello.elf').stat().st_size} and {(out / 'hello-c.elf').stat().st_size} bytes)")
-    return out
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO / "build/sel4/qemu64")
-    build(parser.parse_args().out)
+    build_kernel(boards.load("qemu64"), parser.parse_args().out)
 
 
 if __name__ == "__main__":

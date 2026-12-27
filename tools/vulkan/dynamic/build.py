@@ -45,8 +45,8 @@ for case in ('lower','cpu','no-feature'):
 sys.path.insert(0,str(ROOT/'tools/vulkan'))
 import repo_paths
 repo_paths.add_tools_path(ROOT)
-import build_initfs,vbundle
-cc,flags,link,tail=build_initfs.c_toolchain()
+import c_toolchain,vbundle
+cc,flags,link,tail=c_toolchain.c_toolchain()
 sp.run([str(cc),*map(str,flags),'-O2','-std=c99','-Wall','-Wextra','-I'+str(mvk/'include'),'-I'+str(out),
     *map(str,link),src/'main.c',*map(str,tail),'-o',out/'triangle-phone'],check=True)
 bundle=out/'bundle';bundle.mkdir(exist_ok=True)

@@ -1,0 +1,8 @@
+[package]
+name = "rnet"
+version = "0.1.0"
+edition = "2021"
+workspace = "../../../../apps"
+
+[target.'cfg(target_os = "hermit")'.dependencies]
+violet-native = { path = "../../../../apps/lib/native" }

@@ -3242,7 +3242,7 @@ pub fn sample_state() -> AppState {
             criteria: vec![
                 "Renders cleanly in both Elfenbein Light and Dark Faceplate looks".into(),
                 "Includes tactile 25m focus / 5m break presets with live countdown".into(),
-                "Ships with unit tests and compiles for aarch64-unknown-linux-musl".into(),
+                "Ships with unit tests and compiles for aarch64-unknown-hermit".into(),
             ],
             hints: vec![
                 "Inspect apps/open/recorder/src/faceplate.rs for timer layout tokens".into(),

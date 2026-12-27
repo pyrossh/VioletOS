@@ -141,8 +141,8 @@ def prepare(src, base=None):
     parent.update(src / "include/arch/arm/arch/object/ellis_timer.h", (HERE / "ellis_timer.h").read_bytes())
     # The remote call that parks a core for a sleep (ellis-park.patch, power_invoke.h).
     # HVF compatibility on QEMU: 8-bit HW-ASID rotation and dynamic CNTFRQ_EL0 reload.
-    for patch in (HERE / "linux-svc.patch", HERE / "ellis-wifi.patch", HERE / "ellis-timer.patch",
-                  HERE / "ellis-park.patch", HERE / "aarch64-8bit-asid.patch", HERE / "ellis-dynamic-timer.patch"):
+    for patch in (HERE / "ellis-wifi.patch", HERE / "ellis-timer.patch", HERE / "ellis-park.patch",
+                  HERE / "aarch64-8bit-asid.patch", HERE / "ellis-dynamic-timer.patch"):
         if subprocess.run(["git", "apply", "--reverse", "--check", patch], cwd=src,
                           stderr=subprocess.DEVNULL, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(src.parent)}).returncode:
             subprocess.run(["git", "apply", patch], cwd=src, check=True,

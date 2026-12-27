@@ -1,5 +1,7 @@
 # Vulkan games on the Moto G Play 2024
 
+**These games no longer start.** They are Linux programs in C, and VioletOS runs only [native Rust apps](../../apps/lib/native/README.md). This page records the experiment as it ran on VioletOS 21 and 22.
+
 This is a private Vulkan 1.3 experiment based on VioletOS 21. Three games running on the Adreno 610 recorded dynamic rendering commands and submitted them with Mesa Turnip 26.3.3. Each full client contains a static driver. A separate small client for each game bypasses Mesa and calls the very same restricted GPU service directly.
 
 ## App-supplied shaders on one developer boot

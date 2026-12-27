@@ -12,8 +12,6 @@ This is seL4's code and **not a verified seL4 configuration**: the `ellis` platf
 
 | File | Changed by | What changes |
 | --- | --- | --- |
-| `src/arch/arm/64/traps.S` | [linux-svc.patch](linux-svc.patch) | Seven instructions at the system call entry: `svc #0` is dispatched on x8 instead of x7, and an x8 outside 0..2^31-1 is reported as 0x10000. |
-| `libsel4/sel4_arch_include/aarch64/sel4/sel4_arch/syscalls.h` | [linux-svc.patch](linux-svc.patch) | libsel4's seven system call stubs issue `svc #1`. |
 | `src/arch/arm/machine/gic_v3.c` | [gic-v3-mmio.py](gic-v3-mmio.py) | On ellis, one redistributor frame per booted core (it runs `gic-single-core.py`), and non-writeback MMIO writes so HVF MMIO traps preserve `ISV=1`. |
 | `tools/hardware.yml` | [gic-single-core.py](../../../platform/sel4/board/gic-single-core.py) | Adds the `violet,ellis-boot-gic` device rule: the kernel maps the distributor and one redistributor frame per core, for up to eight cores. |
 | `include/arch/arm/arch/64/mode/object/structures.bf` | [ellis-wifi.patch](ellis-wifi.patch) | Adds `ellis_wifi_cap` (arch cap tag 29) on ellis. |
@@ -76,14 +74,6 @@ This is seL4's code and **not a verified seL4 configuration**: the `ellis` platf
 | `VioletHandsetMemory` | ON for the handset, OFF for QEMU | Selects the handset's RAM. Also ON in the QEMU kernel that runs the handset's supervisor ([test_boot.py](../../../targets/moto-g-pure/test_boot.py)). |
 | `VioletHandsetBoard` | ON for the handset, OFF for QEMU | Selects the handset's 13 MHz timer. |
 | `KernelRootCNodeSizeBits` | 16 | The supervisor's root CNode: 65536 slots, for its device windows in 4 KiB frames (seL4 has no 64 KiB or 1 MiB pages here). |
-
-## Why the system call entry is patched
-
-Open apps are Linux programs and make system calls with `svc #0`. Linux puts the number in x8 and leaves x7 as an ordinary scratch register, while seL4 dispatches on x7. Whenever x7 happened to hold one of seL4's numbers (-1 to -8), an unpatched kernel would run its own call instead of delivering the Linux one; three of them (Yield, Reply, NBSend) return without any error, so the Linux call would be lost silently.
-
-The patch separates the two by the instruction's immediate, which the kernel already has in ESR_EL1: `svc #0` is dispatched on x8, so any Linux number (0 to 2^31-1) is an unknown-syscall fault whose message carries x8 as the number; native seL4 calls use `svc #1` and are dispatched on x7 as before. The kernel's C entry takes the number as an `int`, and its own numbers are negative, so an x8 that is negative or has a negative low half (0x1_ffff_ffff, say) would otherwise run a native call: the patch passes every x8 of 2^31 or more as 0x10000, which is neither a Linux nor a kernel number, so `svc #0` never runs a native call whatever x7 and x8 hold. The bootstrap task answers that number (and any other it does not know) with ENOSYS, as Linux does.
-
-It is unverified code in the kernel's trap path: seven instructions. The qemu64 test program makes a Linux call with each of the eight native numbers in x7 on the built kernel and they all return correctly; it has not been run against an unpatched kernel to show the failure.
 
 ## Why the physical timer is given per thread
 

@@ -421,7 +421,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
     if selected is not None:
         manifest = [item for item in manifest if item["name"] in selected]
     # Components a measurement image leaves out to make room in QEMU's 1 MiB
-    # catalog (tools/loop_bench.py: Camera, which QEMU has no camera for).
+    # catalog (Camera, which QEMU has no camera for).
     left_out = {n for n in os.environ.get("VIOLET_CATALOG_SKIP", "").split(",") if n}
     manifest = [item for item in manifest if item["name"] not in left_out]
     names = [item["name"] for item in manifest]

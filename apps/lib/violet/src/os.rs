@@ -79,7 +79,7 @@ pub fn speaker(rate: u32) -> io::Result<File> {
 ///
 /// # Safety
 /// `argument` points to what the request takes: the device writes there.
-pub(crate) unsafe fn ioctl(file: &impl AsRawFd, request: u32, argument: *mut c_void) -> io::Result<i32> {
+pub unsafe fn ioctl(file: &impl AsRawFd, request: u32, argument: *mut c_void) -> io::Result<i32> {
     #[cfg(target_os = "hermit")]
     return violet_native::os::ioctl(file.as_raw_fd(), request, argument).map_err(io::Error::from_raw_os_error);
     #[cfg(not(target_os = "hermit"))]
@@ -91,7 +91,7 @@ pub(crate) unsafe fn ioctl(file: &impl AsRawFd, request: u32, argument: *mut c_v
 
 /// `bytes` of the device `file` is, shared with it: this lasts as long as the process.
 #[cfg(not(all(target_os = "macos", violet_mac_host)))]
-pub(crate) fn map_shared(file: &impl AsRawFd, bytes: usize) -> io::Result<*mut u8> {
+pub fn map_shared(file: &impl AsRawFd, bytes: usize) -> io::Result<*mut u8> {
     #[cfg(target_os = "hermit")]
     return violet_native::os::map_shared(file.as_raw_fd(), bytes).map_err(io::Error::from_raw_os_error);
     #[cfg(not(target_os = "hermit"))]

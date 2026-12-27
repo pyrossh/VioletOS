@@ -1590,7 +1590,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("ota_staging", "runtime/open/tests/ota_staging_host.rs", "build/tests/ota/staging_test", [], [], None, 15),
         ("eap", "targets/moto-g-pure/test_eap.rs", "build/tests/frontier/eap/eap", [], [], None, 12),
         ("arch_host", "runtime/arch/tests/host.rs", "build/tests/aarch64/arch_host", ["-A", "dead_code"], ["-q"], None, 15),
-        ("qemu64_host", "targets/qemu64/tests/host.rs", "build/tests/aarch64/qemu64_host", ["-A", "dead_code"], ["-q"], None, 15),
         ("policy_host", "runtime/open/tests/policy_host.rs", "build/tests/policy/host", [], [], None, 10),
         ("hotswap_host", "runtime/open/tests/hotswap_host.rs", "build/tests/hotswap/hotswap_host", [], [], None, 10),
         ("overlay_host", "runtime/open/tests/overlay_host.rs", "build/tests/overlay/overlay_host", [], [], None, 10),
@@ -1704,7 +1703,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     # Checks that are a mode of a tool, not a test file.
     python_checks: list[tuple[str, list[str]]] = [
         ("pairing_selftest", ["tools/shield-trainer/pairing.py", "selftest"]),
-        ("gen_linux_check", ["runtime/arch/gen_linux.py", "--check"]),
         ("board_check", ["targets/board/board.py", "check"]),
     ]
     for name, argv in python_checks:

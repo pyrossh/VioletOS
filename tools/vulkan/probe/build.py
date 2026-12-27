@@ -17,7 +17,7 @@ sp.run(['clang','-shared','-O2','-std=c99','-Wall','-Wextra','-Werror','-I'+str(
 cpu=sp.run([out/'probe-mac'],env={**env,'VIOLET_VULKAN_LIBRARY':str(fake)},capture_output=True,text=True,timeout=10)
 (out/'cpu-rejected.log').write_text(cpu.stdout+cpu.stderr)
 assert cpu.returncode==77 and ('CPU' in cpu.stdout or 'No hardware' in cpu.stdout),(cpu.returncode,cpu.stdout,cpu.stderr)
-sys.path.insert(0,str(ROOT/'tools/vulkan'));import repo_paths;repo_paths.add_tools_path(ROOT);import build_initfs,vbundle
-cc,flags,link,tail=build_initfs.c_toolchain();subprocess.run([str(cc),*map(str,flags),'-O2','-std=c99','-Wall','-Wextra','-I'+str(include),'-I'+str(out),*map(str,link),src/'main.c',*map(str,tail),'-o',out/'probe-phone'],check=True)
+sys.path.insert(0,str(ROOT/'tools/vulkan'));import repo_paths;repo_paths.add_tools_path(ROOT);import c_toolchain,vbundle
+cc,flags,link,tail=c_toolchain.c_toolchain();subprocess.run([str(cc),*map(str,flags),'-O2','-std=c99','-Wall','-Wextra','-I'+str(include),'-I'+str(out),*map(str,link),src/'main.c',*map(str,tail),'-o',out/'probe-phone'],check=True)
 dist=out/'bundle';dist.mkdir(exist_ok=True);(dist/'main').write_bytes((out/'probe-phone').read_bytes());(dist/'main').chmod(0o755);(out/'probe.vbdl').write_bytes(vbundle.pack_bundle(dist,'main',''))
 record={'mac':'passed hardware compute readback','missing_driver':'exit 77 confirmed on Mac','cpu_driver':'exit 77 with legacy Vulkan 1.0 loader confirmed','phone':'AArch64 cross-compiled; not run','elapsed_seconds':time.monotonic()-start,'phone_bytes':(out/'probe-phone').stat().st_size,'bundle_bytes':(out/'probe.vbdl').stat().st_size};(out/'results.json').write_text(json.dumps(record,indent=2)+'\n');print(json.dumps(record))

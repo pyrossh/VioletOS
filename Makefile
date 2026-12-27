@@ -7,20 +7,14 @@ VENV := build/sel4/venv
 build: moto
 moto: setup
 	$(PYTHON) tools/build_sel4.py moto
-# The open apps' C library for C programs.
-MUSL := build/open-toolchain/aarch64/sysroot/lib/libc.a
-$(MUSL):
-	$(PYTHON) tools/build_musl.py
 # The VioletOS system for QEMU (targets/qemu64/stack.py): its kernel,
 # supervisor, services and apps, with verified boot, in build/sel4/qemu-aarch64.
-qemu-image: setup $(MUSL)
+qemu-image: setup
 	$(PYTHON) tools/build_sel4.py qemu
-# The bring-up image alone (targets/qemu64/README.md): kernel and entry stub.
-.PHONY: qemu64-image qemu64
-qemu64-image: setup
-	$(PYTHON) tools/build_sel4.py qemu64
-qemu64: qemu64-image
-	$(PYTHON) targets/qemu64/run.py --expect
+# The QEMU kernel alone, which the host tests compile the supervisor's C against.
+.PHONY: kernel
+kernel: setup
+	$(PYTHON) tools/build_sel4.py kernel
 setup: $(VENV)/.deps
 $(VENV)/.deps: tools/requirements-sel4.txt
 	@PY=$$( $(PYTHON) -c 'import glob, os, shutil, subprocess, sys; cands = [sys.executable] + [shutil.which(n) for n in ("python3.13","python3.12","python3.11","python3.10")] + sorted(glob.glob("/opt/homebrew/opt/python@3.*/bin/python3.*")) + sorted(glob.glob(os.path.expanduser("~/.local/share/uv/python/cpython-3.1*/bin/python3.*"))); \
@@ -72,7 +66,7 @@ sim: build/simulator
 	./build/simulator
 
 .PHONY: test-isolation component
-test-isolation: setup $(MUSL)
+test-isolation: setup
 	VIOLET_TEST_ISOLATION=1 $(PYTHON) tools/build_sel4.py qemu
 	@set -e; for region in touch storage dma scanout peer radio radio-dma; do \
 	  $(PYTHON) targets/qemu/test_guest.py --probe $$region; \
@@ -83,19 +77,18 @@ component: setup
 	VIOLET_COMPONENT_ONLY="$(NAME)" $(PYTHON) tools/build_sel4.py qemu
 
 .PHONY: test-audio
-test-audio: setup $(MUSL)
+test-audio: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_audio.py
 
-# The test programs (Rust, C, Go) live in targets/qemu/open-test-apps
-# and go into this image only; they show up on Home as extra icons.
+# The test programs live in targets/qemu/open-test-apps and go into this image only; they show up on Home as extra icons.
 .PHONY: test-open
-test-open: setup $(MUSL)
+test-open: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/open-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_open.py
 
 .PHONY: test-memory
-test-memory: setup $(MUSL)
+test-memory: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/memory-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_memory.py
 
@@ -167,31 +160,26 @@ test-packages: qemu-image
 # (local, not in CI): build an image whose Radio is version 2, run the same
 # suite against it, then build the normal image again.
 .PHONY: test-packages-floor
-test-packages-floor: setup $(MUSL)
+test-packages-floor: setup
 	VIOLET_PACKAGE_VERSIONS=radio=2 $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) system/package-manager/test_signed_boot.py; status=$$?; $(PYTHON) tools/build_sel4.py qemu && exit $$status
 
 # The one QEMU end-to-end test of the local loop (not in CI): what needs the
 # real kernel, MMU or boot path. One image (system version 2, a test CA for
-# its update server, musl's loader and the ABI, W^X and policy test apps):
+# its update server and the test apps in targets/qemu/system-test-apps):
 # verified boot refusing a changed kernel, a changed root task and an old
 # version (four short boots), then two boots through tools/ota_boot.py's model
-# bootloader: the kernel, supervisor, services, /data and Home, the Linux ABI,
-# W^X on real page tables and the policy through the real dispatch, a signed
+# bootloader: the kernel, supervisor, services, /data and Home, a native app's
+# system functions, W^X on real page tables and the policy through the real dispatch, a signed
 # update staged in slot B; then B as a trial, marked successful. The normal
 # image is built again afterwards. See targets/qemu/test_system.py and
 # docs/test-map.md.
-SYSTEM_TEST_APPS = $(abspath targets/qemu/abi-test-apps):$(abspath targets/qemu/wx-test-apps):$(abspath targets/qemu/policy-test-apps)
-SYSTEM_TEST_ENV = VIOLET_SYSTEM_VERSION=2 VIOLET_UPDATE_URL=https://updates.violet.test/latest.vota VIOLET_OPEN_LDSO=1 VIOLET_OPEN_EXTRA_APPS=$(SYSTEM_TEST_APPS)
+SYSTEM_TEST_ENV = VIOLET_SYSTEM_VERSION=2 VIOLET_UPDATE_URL=https://updates.violet.test/latest.vota VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/system-test-apps)
 .PHONY: test-system
-test-system: setup $(MUSL)
-	@mkdir -p build/tests/abi
-	# One shell line: whatever step fails (the image build, the loader check
-	# or QEMU), the normal image is built again, so no later run boots the
+test-system: setup
+	# One shell line: whatever step fails (the image build or QEMU), the normal image is built again, so no later run boots the
 	# image that trusts the test update CA.
 	$(SYSTEM_TEST_ENV) VIOLET_UPDATE_TEST_ROOT=$$($(PYTHON) targets/qemu/test_system.py --prepare) $(PYTHON) tools/build_sel4.py qemu \
-	  && "$(HOST_RUSTC)" --edition=2021 --test -O runtime/open/tests/abi_host.rs -o build/tests/abi/host \
-	  && VIOLET_ABI_REQUIRE_LIBC=1 build/tests/abi/host the_shipped_loader \
 	  && $(PYTHON) targets/qemu/test_system.py; \
 	  status=$$?; $(PYTHON) tools/build_sel4.py qemu && exit $$status
 

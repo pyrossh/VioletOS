@@ -81,12 +81,12 @@ installs, and a disk that keeps what is on it.
  endif()
 --- a/targets/pixel-10a/kernel.py
 +++ b/targets/pixel-10a/kernel.py
-@@ -63,7 +63,8 @@ def _parent():
+@@ -62,7 +62,8 @@ def _parent():
+ 
  def _source(parent, out):
      """The patched source, under a key of the pinned archive and the patches in their order."""
-     patches = [p.read_bytes() for p in (REPO / "kernel/sel4/aarch64/linux-svc.patch",
--                                        REPO / "kernel/sel4/aarch64/ellis-timer.patch", HERE / "kernel.patch")]
-+                                        REPO / "kernel/sel4/aarch64/ellis-timer.patch", HERE / "kernel.patch",
+-    patches = [p.read_bytes() for p in (REPO / "kernel/sel4/aarch64/ellis-timer.patch", HERE / "kernel.patch")]
++    patches = [p.read_bytes() for p in (REPO / "kernel/sel4/aarch64/ellis-timer.patch", HERE / "kernel.patch",
 +                                        REPO / "kernel/sel4/aarch64/aarch64-8bit-asid.patch", HERE / "emulator/broadcast.patch")]
      key = hashlib.sha256(parent.KERNEL[2].encode("ascii"))
      for patch in patches:

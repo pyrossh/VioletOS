@@ -43,7 +43,7 @@ pub unsafe fn on(endpoint: u64, op: u32, n: u32, a: u64, b: u64, c: u64) -> i64 
         let (result, again): (i64, u64);
         unsafe {
             asm!(
-                "svc #1",
+                "svc #0",
                 inout("x0") endpoint => _,
                 inout("x1") INFO => _,
                 inout("x2") u64::from(op) | u64::from(n) << 32 => result,

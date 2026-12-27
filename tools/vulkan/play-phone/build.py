@@ -2,8 +2,8 @@ from pathlib import Path
 import subprocess,sys,json,time
 from config import selection
 slug,pipeline,small,full_id,out,capture,generated=selection()
-ROOT=Path(__file__).resolve().parents[3];out.mkdir(parents=True,exist_ok=True);source=ROOT/'tools/vulkan/play-phone';lab=ROOT.parent/'VioletOS-vulkan-lab';sys.path.insert(0,str(ROOT/'tools/vulkan'));import repo_paths;repo_paths.add_tools_path(ROOT);import build_initfs,vbundle,elf_check
-start=time.monotonic();clang,flags,link,tail=build_initfs.c_toolchain();include=ROOT/'apps/lib/violet/include';game=lab/'examples'/slug/'game.c'
+ROOT=Path(__file__).resolve().parents[3];out.mkdir(parents=True,exist_ok=True);source=ROOT/'tools/vulkan/play-phone';lab=ROOT.parent/'VioletOS-vulkan-lab';sys.path.insert(0,str(ROOT/'tools/vulkan'));import repo_paths;repo_paths.add_tools_path(ROOT);import c_toolchain,vbundle,elf_check
+start=time.monotonic();clang,flags,link,tail=c_toolchain.c_toolchain();include=ROOT/'apps/lib/violet/include';game=lab/'examples'/slug/'game.c'
 subprocess.run([str(clang),*map(str,flags),'-O2','-std=c11','-DPIPELINE_ID='+str(pipeline),'-I'+str(include),*map(str,link),str(source/'main.c'),str(game),*map(str,tail),'-o',str(out/small)],check=True)
 b=(out/small).read_bytes();assert not elf_check.problems(elf_check.inspect(b));dist=out/'bundle';dist.mkdir(exist_ok=True);(dist/'main').write_bytes(b);(dist/'main').chmod(0o755);(out/(small+'.vbdl')).write_bytes(vbundle.pack_bundle(dist,'main',''))
 subprocess.run(['clang','-O2','-std=c11','-Wall','-Wextra','-I'+str(include),str(source/'main.c'),str(game),'-o',str(out/'host-test')],check=True)

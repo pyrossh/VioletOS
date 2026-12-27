@@ -73,7 +73,6 @@ def build(out, skip_apps=False):
     out = out.resolve()
     rustc = stack.find_rustc("aarch64-unknown-none")
     os.environ["RUSTC"] = rustc
-    os.environ["VIOLET_HOST_RUSTC"] = stack.find_rustc("aarch64-unknown-linux-musl")
     parent.fetch_shared(radio=False)
     kernel = kernel_build.build(out)
     cc, incs = qemu64.kernel_tools(kernel)
@@ -151,7 +150,6 @@ def build_apps(path):
         # The apps as a release has them, smaller and faster than a development build's.
         "VIOLET_RELEASE_PARITY": "1",
         "VIOLET_OPEN_SKIP": ",".join(APPS_LEFT_OUT),
-        "VIOLET_OPEN_LDSO": "1",
     }
     # What the caller set stays; nothing is left behind for a second image in the same process.
     added = {k: v for k, v in ours.items() if k not in os.environ}

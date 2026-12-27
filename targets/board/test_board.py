@@ -83,7 +83,7 @@ class Descriptions(unittest.TestCase):
 
     def test_there_is_one_architecture(self):
         self.assertEqual((boards.ARCH, boards.CLANG_TRIPLE, boards.RUST_TARGET, boards.APP_RUST_TARGET),
-                         ("aarch64", "aarch64-none-elf", "aarch64-unknown-none", "aarch64-unknown-linux-musl"))
+                         ("aarch64", "aarch64-none-elf", "aarch64-unknown-none", "aarch64-unknown-hermit"))
         for name in boards.names():
             self.assertEqual(boards.load(name)["arch"], boards.ARCH)
 

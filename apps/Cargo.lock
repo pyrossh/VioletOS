@@ -72,7 +72,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
+name = "cache"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
+]
+
+[[package]]
 name = "calculator"
+version = "0.1.0"
+dependencies = [
+ "violet",
+]
+
+[[package]]
+name = "canvas"
 version = "0.1.0"
 dependencies = [
  "violet",
@@ -280,6 +294,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gputest"
+version = "0.1.0"
+dependencies = [
+ "violet",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -474,6 +495,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pressure"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
+]
+
+[[package]]
+name = "probe"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -528,6 +563,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rnet"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
+]
+
+[[package]]
 name = "rqrr"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -535,6 +577,13 @@ checksum = "8d084c50c5cfa397a081850da329566c8667b0b6c4e81da16abff1fef27de93b"
 dependencies = [
  "g2p",
  "lru",
+]
+
+[[package]]
+name = "rtone"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
 ]
 
 [[package]]
@@ -757,8 +806,8 @@ dependencies = [
 name = "themes"
 version = "0.1.0"
 dependencies = [
- "libc",
  "violet",
+ "violet-native",
 ]
 
 [[package]]
@@ -781,6 +830,13 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "victim"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
+]
 
 [[package]]
 name = "violet"
@@ -905,6 +961,13 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "wxprobe"
+version = "0.1.0"
+dependencies = [
+ "violet-native",
+]
 
 [[package]]
 name = "x25519-dalek"

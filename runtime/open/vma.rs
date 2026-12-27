@@ -25,7 +25,7 @@
 //!   range against the regions. A file write or ftruncate grows the file's
 //!   contents only through `resize_file` (bounded, fallible).
 //! - mprotect may drop write from a program's PT_GNU_RELRO (it is never near
-//!   code): every static PIE does so before main (tools/relro_seal.rs).
+//!   code): every static PIE does so before main (apps/lib/native/src/start.rs).
 use alloc::vec::Vec;
 
 /// An address in an app: 64 bits wide everywhere in the runtime (regions,

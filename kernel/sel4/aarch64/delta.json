@@ -55,14 +55,6 @@
     }
   },
   "changed": {
-    "src/arch/arm/64/traps.S": {
-      "from": "kernel/sel4/aarch64/linux-svc.patch",
-      "why": "svc #0 (the Linux AArch64 system call instruction) is dispatched on x8, so a Linux call is always an unknown-syscall fault for the thread's fault handler whatever x7 holds; an x8 outside 0..2^31-1 is reported as 0x10000, so no x8 selects one of seL4's own (negative) numbers either. Native seL4 calls use svc #1."
-    },
-    "libsel4/sel4_arch_include/aarch64/sel4/sel4_arch/syscalls.h": {
-      "from": "kernel/sel4/aarch64/linux-svc.patch",
-      "why": "libsel4's seven system call stubs issue svc #1 to match."
-    },
     "src/arch/arm/machine/gic_v3.c": {
       "from": "kernel/sel4/aarch64/gic-v3-mmio.py",
       "why": "On ellis the redistributor region is one 128 KiB frame per booted core instead of a fixed 1 MiB, and distributor/redistributor setup loops emit non-writeback str instructions so Apple HVF MMIO traps always set ESR_EL2.ISV=1."
@@ -216,7 +208,6 @@
   },
   "sources": {
     "kernel/sel4/aarch64/config.cmake": "66fdf4be8333a1f71909d4819046d56f3477b242c762450668158919581b2333",
-    "kernel/sel4/aarch64/linux-svc.patch": "0e8fc3de8d2fc133d482fbb9e276804532f5bd7413bdcd99566d068cccaa4f6d",
     "platform/sel4/board/kernel-overlay.dts": "92985622c2f40f2f3f394924b562587f3bb2f8e6df30a4559005b91a10ca6c66",
     "platform/sel4/board/moto-radio-memory.dts": "fe0698553abf41566b9f186408025a9b12b1929868ccc965bc5187e2c575d1f3",
     "platform/sel4/board/qemu.dts": "fb6cf6a27ccc662c056d895531c623103ea1bd5d9754ea5e4a1d1660c9c07b28",

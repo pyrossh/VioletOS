@@ -4,70 +4,33 @@
 `problems` lists what makes the loader refuse it, or what would end it as it
 starts: a segment both writable and executable, or code sharing a 64 KiB
 window with any other segment (the Open Runtime's W^X unit, WINDOW below), or
-a dynamic interpreter other than musl's (LOADER, which the image must then hold; the loader checks it by the
-same rules), or, in a static position-independent program, a relocation its
-own start code (musl's rcrt1) cannot apply: anything but a relative one, or
+a dynamic interpreter (there is none), or a fixed address (ET_EXEC), at which
+its code would sit on every start, or a relocation its own start code
+(apps/lib/native/src/start.rs) cannot apply: anything but a relative one, or
 one that patches memory the program may not write (code and constants are
 mapped read-only, so the patch would be the program's first and last fault),
-or a static PIE that would leave its constant pointer tables writable: those
-(vtables, function-pointer tables, the GOT) sit in PT_GNU_RELRO, writable
-while rcrt1 relocates them, and only tools/relro_seal.rs, linked into every
-static PIE, makes that range read-only afterwards. So a static PIE needs
-PT_GNU_RELRO ending on a 4 KiB page boundary, PT_PHDR (how the seal finds
-its load address) and the seal's mark (SEAL_MARK).
+or constant pointer tables left writable: those (vtables, function-pointer
+tables, the GOT) sit in PT_GNU_RELRO, writable while the start code relocates
+them, which then makes that range read-only. So a program needs PT_GNU_RELRO
+ending on a 4 KiB page boundary, PT_PHDR (how the start code finds its load
+address) and the start code's mark (SEAL_MARK).
 
 `check` is the release gate tools/build_initfs.py runs over every program in
-the image: besides the above it refuses a program that is not
-position-independent (ET_EXEC), whose code would sit at the same address on
-every start while only its stack, heap and mappings move. Names in
-`fixed_ok` are let through and returned (test programs the toolchain cannot
-link as PIE: Go, see build_initfs.py, and only the folders FIXED_TEST_PROGRAMS
-names); nothing shipped may be among them. `fixed_allowed` is the one switch
-for a development build with fixed-address programs (VIOLET_OPEN_PIE=0); a
-release (VIOLET_RELEASE=1) refuses both.
+the image.
 """
-import os
 import struct
-from pathlib import Path
 
 # The unit of the code/data rule: the Open Runtime's W^X window (runtime/open/
 # vma.rs WINDOW, which procmgr.rs load checks with vma::mixed), though the
 # hardware's pages are 4 KiB. So a program whose code and data sit on
 # different 4 KiB pages of one window is refused here, as the loader refuses it.
 WINDOW = 0x10000
-# The one dynamic loader the Open Runtime runs (runtime/open/elf.rs).
-LOADER = "/lib/ld-musl-aarch64.so.1"
-# The relocation types a static PIE's start code applies.
+# The relocation types the start code applies.
 R_NONE, R_RELATIVE = 0, 1027
 WORD = 8
 PT_PHDR, PT_GNU_RELRO = 6, 0x6474E552
-# tools/relro_seal.rs's VIOLET_RELRO_SEAL: the program seals its RELRO.
+# start.rs's VIOLET_RELRO_SEAL: the program seals its RELRO.
 SEAL_MARK = b"violet:relro-seal:1\0"
-# The Go test programs (tools/build_initfs.py build_go links them at a fixed address), by folder
-# under the repository: the only programs a test image may carry at a fixed address.
-FIXED_TEST_PROGRAMS = ("targets/qemu/abi-test-apps/goabi", "targets/qemu/open-test-apps/gohello",
-                       "targets/qemu/open-test-apps/gonet")
-
-
-def release(environ=os.environ):
-    """VIOLET_RELEASE=1 (image/packages/sign.py checks the value itself)."""
-    return environ.get("VIOLET_RELEASE") == "1"
-
-
-def fixed_allowed(environ=os.environ):
-    """Whether this is a development build whose programs may all keep a
-    fixed code address (VIOLET_OPEN_PIE=0). Refused for a release."""
-    if environ.get("VIOLET_OPEN_PIE") != "0":
-        return False
-    if release(environ):
-        raise SystemExit("VIOLET_OPEN_PIE=0 builds fixed-address programs: not with VIOLET_RELEASE=1")
-    return True
-
-
-def fixed_test_program(root, folder, environ=os.environ):
-    """Whether the app in `folder` is one of FIXED_TEST_PROGRAMS (never in a release)."""
-    folder = Path(folder).resolve()
-    return not release(environ) and any(folder == (Path(root) / name).resolve() for name in FIXED_TEST_PROGRAMS)
 # The most relocations looked at (a large program has tens of thousands).
 MAX_RELOCATIONS = 1 << 22
 
@@ -164,13 +127,14 @@ def _dynamic(data, dynamic, files):
     return textrel, out
 
 
-def problems(info, loader=False):
+def problems(info):
     """Why the loader would refuse this program, or why it would end as it
-    starts (empty: it loads and its start code can relocate it). `loader`:
-    this is musl's dynamic loader itself, which binds its own symbols."""
+    starts (empty: it loads and its start code can relocate it)."""
     found = []
-    if info["interp"] is not None and info["interp"] != LOADER:
-        found.append(f"dynamically linked against {info['interp']} (only {LOADER} is supported)")
+    if info["interp"] is not None:
+        found.append(f"dynamically linked against {info['interp']} (there is no dynamic loader)")
+    if not info["pie"]:
+        found.append("not position-independent (ET_EXEC): its code would be at the same address on every start")
     if any(flags & 3 == 3 for _, _, flags in info["segments"]):
         found.append("a segment is writable and executable")
     code, data = set(), set()
@@ -182,8 +146,8 @@ def problems(info, loader=False):
         found.append(f"code shares a {WINDOW // 1024} KiB page with data")
     if info.get("textrel"):
         found.append("it has text relocations (code is never writable)")
-    if info["pie"] and info["interp"] is None and not loader:
-        # A static PIE relocates itself before main, with no loader's help.
+    if info["pie"] and info["interp"] is None:
+        # It relocates itself before main, with no loader's help.
         relocations = info.get("relocations")
         if relocations is None:
             found.append("its relocations cannot be read")
@@ -207,34 +171,20 @@ def problems(info, loader=False):
             if end % 0x1000:
                 found.append("PT_GNU_RELRO does not end on a 4 KiB page: its last page would stay writable")
             if not info.get("sealed") or not info.get("phdr"):
-                found.append("it does not seal its RELRO read-only after relocating (link tools/relro_seal.rs; needs PT_PHDR)")
+                found.append("it does not seal its RELRO read-only after relocating (start.rs's mark is missing, or PT_PHDR)")
     return found
 
 
-def check(files, fixed_ok=(), allow_fixed=False):
+def check(files):
     """`files` maps a name to a program's bytes. Raises SystemExit naming
-    every program the loader would refuse and every program that is not
-    position-independent, unless its name is in `fixed_ok` (or `allow_fixed`:
-    a development build, not a release). Returns the names with a fixed base
-    that were let through."""
-    refused, fixed = [], []
+    every program the loader would refuse."""
+    refused = []
     for name, data in sorted(files.items()):
         info = inspect(data)
-        if info is None:
-            continue
-        why = problems(info, loader=name == LOADER.lstrip("/"))
-        if info["interp"] == LOADER and LOADER.lstrip("/") not in files:
-            why.append(f"dynamically linked, and the image has no {LOADER}")
-        if not info["pie"]:
-            if allow_fixed or name in fixed_ok:
-                fixed.append(name)
-            else:
-                why.append("not position-independent (ET_EXEC): its code would be at the same address on every start")
-        if why:
+        if info is not None and (why := problems(info)):
             refused.append(f"{name}: {'; '.join(why)}")
     if refused:
-        raise SystemExit("the Open Runtime would refuse to load, or this is not a release build:\n  " + "\n  ".join(refused))
-    return fixed
+        raise SystemExit("the Open Runtime would refuse to load:\n  " + "\n  ".join(refused))
 
 
 if __name__ == "__main__":
@@ -247,7 +197,7 @@ if __name__ == "__main__":
         if info is None:
             print(f"{path}: not an AArch64 executable")
             continue
-        why = problems(info) + ([] if info["pie"] else ["not position-independent (ET_EXEC)"])
+        why = problems(info)
         bad += bool(why)
         print(f"{path}: {'; '.join(why) if why else 'PIE, loads'}")
     sys.exit(1 if bad else 0)

@@ -77,8 +77,8 @@ def build(source, output, tamper=False):
         sys.path.insert(0, str(ROOT / 'tools/vulkan'))
         import repo_paths
         repo_paths.add_tools_path(ROOT)
-        import build_initfs, vbundle, elf_check
-        clang, flags, link, tail = build_initfs.c_toolchain()
+        import c_toolchain, vbundle, elf_check
+        clang, flags, link, tail = c_toolchain.c_toolchain()
         app_id = ('vkbad' if tamper else 'vkapp') + sha(str(source).encode())[:12]
         binary = stage / app_id
         play = ROOT / 'tools/vulkan/play'

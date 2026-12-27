@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           # The ARM64 machine has no Android NDK: Ubuntu's clang 18, its lld and LLVM tools, and
-          # compiler-rt's builtins build the kernel and musl (tools/violet_toolchain.py finds them).
+          # compiler-rt's builtins build the kernel (tools/violet_toolchain.py finds them).
           sudo apt-get install -y device-tree-compiler libxml2-utils ninja-build python3-venv clang-18 lld-18 llvm-18 libclang-rt-18-dev
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           rustup toolchain install 1.100.0 --profile minimal --target aarch64-unknown-none
@@ -68,11 +68,11 @@ jobs:
             build/tests/tla/said
           key: tla-${{ hashFiles('tests/tla/*.tla', 'tests/tla/*.py') }}
           restore-keys: tla-
-      # The kernel and its bring-up image: the unit tests compile the supervisor's C
+      # The kernel: the unit tests compile the supervisor's C
       # against its headers (services/check_aarch64.py). The mac job builds and boots
       # the whole system.
       - name: Build the seL4 kernel
-        run: make qemu64-image
+        run: make kernel
       - name: Unit tests
         run: make test-unit
 
@@ -99,7 +99,7 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          rustup toolchain install 1.100.0 --profile minimal --target aarch64-unknown-none --target aarch64-unknown-linux-musl --component rust-src
+          rustup toolchain install 1.100.0 --profile minimal --target aarch64-unknown-none --component rust-src
           rustup override set 1.100.0
       - name: Fingerprint Mac toolchain and build env
         id: envkey
@@ -112,10 +112,9 @@ jobs:
               h.update(f"{k}={os.environ[k]}\n".encode())
           print("id=" + h.hexdigest()[:16])
           ' >> "$GITHUB_OUTPUT"
-      # The build's Python packages and the apps' musl C library come from
-      # pinned sources (tools/requirements-sel4.txt, tools/build_musl.py),
-      # so they are kept between runs instead of rebuilt (up to a minute each
-      # on a slow runner).
+      # The build's Python packages come from pinned sources
+      # (tools/requirements-sel4.txt), so they are kept between runs instead of
+      # rebuilt (up to a minute on a slow runner).
       - name: Name the host Python
         id: python
         run: echo "id=$(python3 -c 'import sys; print(sys.executable, sys.version)' | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -124,11 +123,6 @@ jobs:
         with:
           path: build/sel4/venv
           key: sel4-venv-${{ runner.os }}-${{ steps.python.outputs.id }}-${{ hashFiles('tools/requirements-sel4.txt') }}
-      - name: Cache the apps' musl C library
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/open-toolchain/aarch64/sysroot
-          key: musl64-${{ runner.os }}-${{ env.NDK_VERSION }}-${{ hashFiles('tools/build_musl.py', 'targets/qemu64/musl.py') }}
       - name: Cache the Rust apps' build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -143,7 +137,7 @@ jobs:
           path: |
             build/sel4/downloads
             build/downloads
-          key: downloads-${{ hashFiles('kernel/sel4/build.py', 'tools/build_musl.py') }}
+          key: downloads-${{ hashFiles('kernel/sel4/build.py') }}
       - name: Cache the kernel and guest component CAS
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

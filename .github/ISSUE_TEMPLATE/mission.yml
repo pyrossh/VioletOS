@@ -58,7 +58,7 @@ body:
       label: Acceptance Criteria
       description: Bulleted checklist of concrete, verifiable completion criteria.
       placeholder: |
-        - [ ] Builds cleanly for aarch64-unknown-linux-musl with zero warnings
+        - [ ] Builds cleanly for aarch64-unknown-hermit with zero warnings
         - [ ] Uses VioletOS Faceplate Round 5 tokens in both light and dark themes
         - [ ] Includes host unit tests covering core behavior
     validations:

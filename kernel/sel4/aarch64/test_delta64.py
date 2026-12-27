@@ -58,22 +58,6 @@ class Manifest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "not the one"):
             build.handset_base("0" * 64, b"dts")
 
-    def test_the_patch_changes_only_the_system_call_instruction(self):
-        patch = (HERE / "linux-svc.patch").read_text()
-        self.assertEqual(build.delta.patch_targets(patch),
-                         ["libsel4/sel4_arch_include/aarch64/sel4/sel4_arch/syscalls.h", "src/arch/arm/64/traps.S"])
-        added = [l[1:].strip() for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++")]
-        removed = [l[1:].strip() for l in patch.splitlines() if l.startswith("-") and not l.startswith("---")]
-        # libsel4: seven stubs, each "svc #0" becoming "svc #1" and nothing else.
-        self.assertEqual(removed, ['"svc #0"'] * 7)
-        self.assertEqual(added.count('"svc #1"'), 7)
-        # traps.S: seven instructions and two labels, the rest comment. An x8
-        # the kernel's int would see as negative becomes 0x10000, never one of
-        # seL4's own (negative) numbers.
-        code = [l for l in added if l and l != '"svc #1"' and not l.startswith(("/*", "*"))]
-        self.assertEqual(code, ["tst     x25, #0xffff", "b.ne    1f", "mov     x2, x8", "lsr     x9, x8, #31", "cbz     x9, 2f",
-                                "mov     x2, #0x10000", "2:", "b       c_handle_syscall", "1:"])
-
     def test_the_timer_patch_gives_the_physical_timer_to_flagged_threads_only(self):
         # ellis-timer.patch: CNTKCTL_EL1.EL0PTEN follows the running thread's
         # seL4_TCBFlag_ellisTimer on every switch (the slow path and the IPC
@@ -119,7 +103,7 @@ class Manifest(unittest.TestCase):
             script = repo / "build.py"
             shutil.copyfile(HERE / "build.py", script)
             self.assertEqual(build.source_errors(manifest, repo, script), [])
-            patch = repo / "kernel/sel4/aarch64/linux-svc.patch"
+            patch = repo / "kernel/sel4/aarch64/ellis-park.patch"
             original = patch.read_text()
             patch.write_text(original + "--- a/src/kernel/thread.c\n+++ b/src/kernel/thread.c\n@@ -1,1 +1,2 @@\n+// x\n")
             errors = build.source_errors(manifest, repo, script)
@@ -158,8 +142,8 @@ class Manifest(unittest.TestCase):
             self.assertTrue(any("does not pin the upstream" in e for e in build.source_errors(wrong, repo, script)))
             wrong["added"]["src/plat/ellis/factory-base.dts"]["handset"]["factory_boot_sha256"] = "0" * 64
             self.assertTrue(any("does not pin the factory" in e for e in build.source_errors(wrong, repo, script)))
-            del wrong["changed"]["src/arch/arm/64/traps.S"]
-            self.assertTrue(any("linux-svc.patch touches" in e for e in build.source_errors(wrong, repo, script)))
+            del wrong["changed"]["src/arch/arm/smp/ipi.c"]
+            self.assertTrue(any("ellis-park.patch touches" in e for e in build.source_errors(wrong, repo, script)))
             (repo / "platform/sel4/board/wifi/table.h").unlink()
             self.assertIn("kernel source missing: platform/sel4/board/wifi/table.h", build.source_errors(manifest, repo, script))
 

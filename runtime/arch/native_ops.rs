@@ -1,7 +1,7 @@
 //! What a native app asks VioletOS for, and the message that carries it.
 //!
 //! A native app is a Rust program that knows no Linux: it calls the Open
-//! Runtime with an ordinary seL4_Call (`svc #1`) on its thread's own endpoint
+//! Runtime with an ordinary seL4_Call on its thread's own endpoint
 //! capability. This file is the whole protocol. The runtime reads it
 //! (native.rs) and the app's side is apps/lib/native, which includes the same
 //! file, so the two cannot disagree.

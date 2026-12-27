@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host tests for the architecture module, the bring-up target and the board descriptions (make test-unit):
+# Host tests for the architecture module and the board descriptions (make test-unit):
 # seconds, no kernel build, no emulator. Each binary and scratch file goes
 # under build/tests/aarch64, so this can run beside any other test.
 set -eu
@@ -33,11 +33,6 @@ if [ -d "$SYSROOT/lib/rustlib/aarch64-unknown-none" ]; then
 else
   echo "runtime/arch: skipping the Open Runtime type-check (no aarch64-unknown-none in $SYSROOT)"
 fi
-# The bootstrap task's memory planning and Linux calls, against fakes.
-"$RUSTC" --edition=2021 --test -O -A dead_code targets/qemu64/tests/host.rs -o "$OUT/qemu64_host"
-"$OUT/qemu64_host" -q
-# The Linux call numbers are what the kernel headers say (skipped without the NDK).
-python3 runtime/arch/gen_linux.py --check
 # Board descriptions: valid, and in step with the code that still repeats their facts.
 python3 targets/board/test_board.py
 python3 targets/board/board.py check

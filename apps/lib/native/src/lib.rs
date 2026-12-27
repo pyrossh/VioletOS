@@ -18,14 +18,15 @@
 //! - os.rs: what the standard library has no name for (rename, a mapped
 //!   screen), for lib/violet.
 //!
-//! On any other target (the Linux build of the apps, a preview on the Mac) the
-//! crate is empty.
+//! On any other target (a preview or a test on the Mac) the crate is only the
+//! numbers.
 #![cfg_attr(target_os = "hermit", no_std)]
 
 #[cfg(target_os = "hermit")]
 mod abi;
+/// The call itself, for the test programs that try what no app should.
 #[cfg(target_os = "hermit")]
-mod call;
+pub mod call;
 #[cfg(target_os = "hermit")]
 mod heap;
 #[cfg(target_os = "hermit")]
@@ -35,10 +36,9 @@ mod start;
 #[cfg(target_os = "hermit")]
 mod thread;
 
-#[cfg(any(target_os = "hermit", test))]
+/// What an app can ask for, by number.
 #[path = "../../../../runtime/arch/native_ops.rs"]
-#[allow(dead_code)]
-mod ops;
+pub mod ops;
 #[cfg(any(target_os = "hermit", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod wire;

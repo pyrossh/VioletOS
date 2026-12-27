@@ -30,7 +30,7 @@ REPO = HERE.parents[1]
 ARCH = "aarch64"
 CLANG_TRIPLE = "aarch64-none-elf"               # freestanding C
 RUST_TARGET = "aarch64-unknown-none"            # freestanding Rust
-APP_RUST_TARGET = "aarch64-unknown-linux-musl"  # open apps
+APP_RUST_TARGET = "aarch64-unknown-hermit"      # open apps
 
 
 class BoardError(ValueError):

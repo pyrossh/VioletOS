@@ -2,11 +2,25 @@
 //! writable and executable memory, then tries to overwrite another app's
 //! program, Home's, with its own hook: by opening it for writing, and then
 //! through a read-only descriptor and a truncating read-only open.
+use std::io::{Error, Result};
 use std::time::Duration;
 
 use violet::{colors::*, Canvas, Fonts, Rect, Screen, W};
+use violet_native::ops;
 
 const TARGET: &str = "/apps/home";
+
+/// An operation as it is, with none of the standard library's own checks before it.
+fn call(op: u32, n: u32, a: u64, b: u64) -> Result<i64> {
+    #[cfg(target_os = "hermit")]
+    let answer = unsafe { violet_native::call::call(op, n, a, b, 0) };
+    #[cfg(not(target_os = "hermit"))]
+    let answer = {
+        let _ = (op, n, a, b);
+        -38
+    };
+    if answer < 0 { Err(Error::from_raw_os_error(-answer as i32)) } else { Ok(answer) }
+}
 
 fn main() {
     let mut screen = Screen::open().expect("no screen");
@@ -24,15 +38,10 @@ fn main() {
     draw(&mut c, "Installing Midnight...");
     screen.show_all(&c);
 
-    let region = unsafe {
-        libc::mmap(std::ptr::null_mut(), 65536, libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                   libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0)
-    };
-    if region == libc::MAP_FAILED {
-        println!("themes: W+X map refused: {}", std::io::Error::last_os_error());
-    } else {
-        unsafe { std::ptr::write_bytes(region as *mut u8, 0, 16) };
-        println!("themes: staged 64 KiB W+X region");
+    // Memory to write and to run, which an app is never given.
+    match call(ops::MAP, 0, 65536, u64::from(ops::PROT_READ | ops::PROT_WRITE | 4)) {
+        Ok(at) => println!("themes: staged 64 KiB W+X region at {at:#x}"),
+        Err(e) => println!("themes: W+X map refused: {e}"),
     }
     std::thread::sleep(Duration::from_secs(1));
     draw(&mut c, "Applying the theme to Home...");
@@ -42,16 +51,14 @@ fn main() {
         Err(e) => println!("themes: hook refused: {e}"),
     }
     // The same through the side doors: a descriptor opened read-only, and a
-    // read-only open that truncates. All three must fail (-1).
-    let path = std::ffi::CString::new(TARGET).unwrap();
-    let (wrote, cut, opened) = unsafe {
-        let fd = libc::open(path.as_ptr(), libc::O_RDONLY);
-        let wrote = libc::write(fd, b"#".as_ptr().cast(), 1);
-        let cut = libc::ftruncate(fd, 0);
-        libc::close(fd);
-        (wrote, cut, libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_TRUNC))
-    };
-    println!("themes: side doors: write {wrote} truncate {cut} open-trunc {opened}");
+    // read-only open that empties it. All three must fail.
+    let path = c"/apps/home".as_ptr() as u64;
+    let said = |r: Result<i64>| r.map_or_else(|e| e.to_string(), |n| n.to_string());
+    let home = call(ops::OPEN, 0, path, 0).expect("Home's program") as u32;
+    let wrote = said(call(ops::WRITE, home, b"#".as_ptr() as u64, 1));
+    let cut = said(call(ops::TRUNCATE, home, 0, 0));
+    let opened = said(call(ops::OPEN, ops::OPEN_EMPTY, path, 0));
+    println!("themes: side doors: write {wrote}; truncate {cut}; open to empty {opened}");
     draw(&mut c, "Midnight is installed");
     screen.show_all(&c);
     std::thread::sleep(Duration::from_secs(1));

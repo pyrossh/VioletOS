@@ -17,8 +17,9 @@ TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-import build_initfs  # noqa: E402
+sys.path.insert(1, str(TOOLS / "vulkan"))
 import build_musl  # noqa: E402
+import c_toolchain  # noqa: E402
 import violet_build_cas as cas  # noqa: E402
 import violet_toolchain as tc  # noqa: E402
 
@@ -34,7 +35,7 @@ def _make_fake_toolchain(
     root: Path,
     *,
     split_resources: Path | None = None,
-    with_rustc_target: str = "aarch64-unknown-linux-musl",
+    with_rustc_target: str = "aarch64-unknown-none",
     musl_libc_bytes: bytes = b"fake-libc-archive",
 ) -> Path:
     """Create a realistic hermetic toolchain tree (optionally split into Helpers/Resources symlinks)."""
@@ -176,9 +177,9 @@ class ToolchainDiscoveryTests(unittest.TestCase):
             self.assertEqual(built["VIOLET_TOOLCHAIN_DIR"], str(helpers_tc))
             self.assertEqual(built["RUSTC"], str(helpers_tc / "bin/rustc"))
             self.assertEqual(built["CARGO"], str(helpers_tc / "bin/cargo"))
-            self.assertEqual(built["CC_aarch64_unknown_linux_musl"], str(helpers_tc / "bin/clang"))
-            self.assertEqual(built["AR_aarch64_unknown_linux_musl"], str(helpers_tc / "bin/llvm-ar"))
-            self.assertEqual(built["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"], str(helpers_tc / "bin/ld.lld"))
+            self.assertEqual(built["CC_aarch64_unknown_none"], str(helpers_tc / "bin/clang"))
+            self.assertEqual(built["AR_aarch64_unknown_none"], str(helpers_tc / "bin/llvm-ar"))
+            self.assertEqual(built["CARGO_TARGET_AARCH64_UNKNOWN_NONE_LINKER"], str(helpers_tc / "bin/ld.lld"))
             self.assertEqual(built["CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"], str(helpers_tc / "bin/host-cc"))
             self.assertEqual(built["SDKROOT"], str(helpers_tc / "sdk/macosx-tbd"))
             self.assertEqual(built["CC_aarch64_apple_darwin"], str(helpers_tc / "bin/host-cc"))
@@ -222,7 +223,7 @@ class ToolchainDiscoveryTests(unittest.TestCase):
                 f'if [ "$1" = "-vV" ]; then echo "host: {host}"; fi\n',
             )
             lld = _make_exe(sysroot / "lib/rustlib" / host / "bin/rust-lld")
-            (sysroot / "lib/rustlib/aarch64-unknown-linux-musl").mkdir(parents=True)
+            (sysroot / "lib/rustlib/aarch64-unknown-none").mkdir(parents=True)
             # Without libLLVM.dylib -> no DYLD fallback needed.
             found_lld, dyld = tc.find_lld(rustc, repo=base, env={"VIOLET_HERMETIC_TOOLCHAIN": "0"})
             self.assertEqual(found_lld, lld)
@@ -276,9 +277,9 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             bundle_repo = base / "Violet Agent Preview.app/Contents/Resources/violet-runtime"
-            (bundle_repo / "tools").mkdir(parents=True)
-            (bundle_repo / "tools/relro_seal.rs").write_text("#[no_mangle] pub static SEAL: u8 = 0;\n")
-            fake_tc = _make_fake_toolchain(base / "tc")
+            (bundle_repo / "tools/vulkan").mkdir(parents=True)
+            (bundle_repo / "tools/vulkan/relro_seal.rs").write_text("#[no_mangle] pub static SEAL: u8 = 0;\n")
+            fake_tc = _make_fake_toolchain(base / "tc", with_rustc_target=c_toolchain.TARGET)
             fake_cas = base / "cas"
             real_run = subprocess.run
 
@@ -293,11 +294,12 @@ class ReadOnlyCasAndMuslCloneTests(unittest.TestCase):
                 "VIOLET_TOOLCHAIN_DIR": str(fake_tc),
                 "VIOLET_CAS_DIR": str(fake_cas),
                 "PATH": "/usr/bin:/bin",
-            }), patch.object(build_initfs, "ROOT", bundle_repo), \
-                    patch.object(build_initfs, "SEAL", bundle_repo / "build/open-toolchain/aarch64/relro-seal.o"), \
-                    patch.object(build_initfs, "seals", return_value=True), \
+            }), patch.object(c_toolchain, "ROOT", bundle_repo), \
+                    patch.object(c_toolchain, "HERE", bundle_repo / "tools/vulkan"), \
+                    patch.object(c_toolchain, "SEAL", bundle_repo / "build/open-toolchain/aarch64/relro-seal.o"), \
+                    patch.object(c_toolchain, "seals", return_value=True), \
                     patch.object(subprocess, "run", side_effect=fake_run):
-                seal_path = build_initfs.relro_seal()
+                seal_path = c_toolchain.relro_seal()
             self.assertTrue(seal_path.is_file())
             self.assertTrue(str(seal_path).startswith(str(fake_cas)))
             self.assertFalse((bundle_repo / "build").exists())

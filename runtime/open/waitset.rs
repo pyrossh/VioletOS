@@ -3,7 +3,7 @@
 //!
 //! Before this, every pass looked at every waiting thread of every app, so
 //! a pass cost as much as there were threads waiting (82 under a
-//! browser-shaped load, tools/loop_bench.py). Now a thread is looked at only
+//! browser-shaped load). Now a thread is looked at only
 //! when something it waits on may have changed:
 //!
 //!   - *Keys.* A waiting thread is filed under the objects its wait depends

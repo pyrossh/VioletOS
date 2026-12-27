@@ -1,9 +1,9 @@
 //! What the serve loop spends its time on, since the last `loop` command in
-//! /dev/violet/sys (tools/loop_bench.py reads it). Plain arithmetic: the
+//! /dev/violet/sys. Plain arithmetic: the
 //! host tests below run it (`make test-unit`).
 //!
 //! Only images built with VIOLET_LOOP_METER=1 (`--cfg loop_meter`,
-//! image/packages/build.py; tools/loop_bench.py --build sets it) keep the
+//! image/packages/build.py) keep the
 //! per-call table, the hop timing and the report: the others keep plain
 //! counters and answer `loop` with a line saying so, which leaves the
 //! runtime's code as small as its package window needs.
