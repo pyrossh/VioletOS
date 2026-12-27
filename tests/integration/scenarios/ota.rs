@@ -247,24 +247,50 @@ fn a_power_cut_before_the_switch_leaves_the_running_system() {
     assert_eq!(blind.write(&mut disk, 0, &mut [[0u8; 512]]), Err(Error::Unavailable));
 }
 
-extern "C" {
-    /// system/package-manager/verify.rs, the entry supervisor.c's
-    /// `ota_request` calls on "update check" (digest null) and "update
-    /// apply" (the digest Storage read back). Built by run.sh with
-    /// VIOLET_SYSTEM_VERSION=4, the image's own rollback floor.
-    fn ota_verify(manifest: *const u8, slot_sectors: u32, digest: *const u8, sectors: *mut u32, why: *mut u32) -> u32;
-    /// The same for a manifest that carries its owner's key (supervisor.c `ota_checked`).
-    fn ota_verify_owner(manifest: *const u8, slot_sectors: u32, digest: *const u8, approved: *const u8, sectors: *mut u32, why: *mut u32) -> u32;
-}
-/// (version, sectors, why) from the shipped entry.
+/// The supervisor's side of an update as the image builds it: ota.rs, with the keys, target and
+/// floor of system/package-manager/verify.rs. Built by run.sh with VIOLET_SYSTEM_VERSION=4, the
+/// image's own rollback floor.
+pub use violet_verify::{ota as shipped, system_rules};
+
+/// (version, sectors, why) of a manifest.
 fn shipped_verify(manifest: &[u8], digest: Option<[u8; 32]>) -> (u32, u32, u32) {
-    let mut m = vec![0u8; ota::MANIFEST.max(manifest.len())];
+    let mut m = [0; 512];
     m[..manifest.len()].copy_from_slice(manifest);
-    let (mut sectors, mut why) = (u32::MAX, u32::MAX);
-    let d = digest.as_ref().map_or(core::ptr::null(), |d| d.as_ptr());
-    let version = unsafe { ota_verify(m.as_ptr(), GEO.sectors, d, &mut sectors, &mut why) };
-    (version, sectors, why)
+    match system_rules().judge(&m, GEO.sectors, digest.as_ref(), None) {
+        Ok(m) => (m.version, m.sectors(), 0),
+        Err(why) => (0, 0, why.number()),
+    }
 }
+
+/// Storage's answer to one request of the supervisor (storage.rs `ota::supervisor`), from a disk
+/// and its slot writer of either kind.
+macro_rules! storage_answers {
+    ($disk:expr, $writer:expr, $medium:ty, $op:expr, $value:expr, $data:expr) => {{
+        use crate::scenarios::ota::shipped;
+        let (disk, u) = ($disk, $writer);
+        let digest = |d: [u8; 32]| {
+            let mut out = [0; 40];
+            out[..32].copy_from_slice(&d);
+            out
+        };
+        match $op {
+            shipped::INFO => Some((u.capacity(), [0; 40])),
+            shipped::STAGED => u.manifest(disk).ok().map(|m| {
+                let at = $value as usize;
+                if at == 0 {
+                    u.judge();
+                }
+                (0, m[at..at + 40].try_into().unwrap())
+            }),
+            shipped::DIGEST => u.digest($value).ok().map(|d| ($value, digest(d))),
+            shipped::APPROVED => Approvals::<$medium>::staged(u).approved().map(|d| (0, digest(d))),
+            shipped::SWITCH => u.switch(disk, $value, $data).ok().map(|_| (0, [0; 40])),
+            shipped::BACK => u.go_back(disk).ok().map(|_| (0, [0; 40])),
+            other => panic!("the supervisor asks {other:#x}"),
+        }
+    }};
+}
+pub(crate) use storage_answers;
 
 #[test]
 fn the_supervisors_own_check_applies_the_builds_floor_and_the_read_back_digest() {
@@ -293,36 +319,6 @@ fn the_supervisors_own_check_applies_the_builds_floor_and_the_read_back_digest()
     }
 }
 
-fn shipped_owner_verify(manifest: &Sector, digest: Option<[u8; 32]>, approved: Option<[u8; 32]>) -> (u32, u32, u32) {
-    let (mut sectors, mut why) = (u32::MAX, u32::MAX);
-    let at = |d: &Option<[u8; 32]>| d.as_ref().map_or(core::ptr::null(), |d| d.as_ptr());
-    let version = unsafe { ota_verify_owner(manifest.as_ptr(), GEO.sectors, at(&digest), at(&approved), &mut sectors, &mut why) };
-    (version, sectors, why)
-}
-
-/// supervisor.c `ota_request`: the version, or the refusal; the image's
-/// sectors and the manifest's key ID beside it.
-fn ota_request(disk: &mut Disk, updater: &mut Updater, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32> {
-    *sectors = 0;
-    updater.judge();
-    let m = updater.manifest(disk).map_err(|_| 8u32)?;
-    *key = u32::from_le_bytes(m[4..8].try_into().unwrap());
-    let approved = Approvals::<Disk>::staged(updater).approved();
-    let mut checked = |digest| {
-        let (version, n, why) = if *key == 3 { shipped_owner_verify(&m, digest, approved) } else { shipped_verify(&m, digest) };
-        *sectors = n;
-        if version == 0 { Err(why) } else { Ok((version, n)) }
-    };
-    let (version, n) = checked(None)?;
-    if !apply {
-        return Ok(version);
-    }
-    let digest = updater.digest(n).map_err(|_| 8u32)?;
-    checked(Some(digest))?;
-    updater.switch(disk, n, &digest).map_err(|_| 9u32)?;
-    Ok(version)
-}
-
 /// One boot where the supervisor is the shipped check (its floor is 4, run.sh)
 /// and the person answers on Display.
 struct Phone {
@@ -347,8 +343,8 @@ impl Phone {
         self.write(GEO.sectors - 1, &fixture(name)).unwrap();
     }
     fn request(&mut self, apply: bool) -> Result<u32, u32> {
-        let (mut sectors, mut key) = (0, 0);
-        ota_request(&mut self.disk, &mut self.updater, apply, &mut sectors, &mut key)
+        let a = shipped::request(&mut |op, value, data| storage_answers!(&mut self.disk, &mut self.updater, Disk, op, value, data), &system_rules(), apply);
+        if a.version == 0 { Err(a.why) } else { Ok(a.version) }
     }
     /// The person's yes to what Display read from Storage.
     fn approve(&mut self) {
@@ -481,8 +477,12 @@ pub trait Slots: Sized + 'static {
     fn flush(&mut self) -> Result<(), ()>;
     fn write(&mut self, first: u32, sectors: &mut [Sector]) -> Result<(), Error>;
     fn read(&mut self, first: u32, sectors: &mut [Sector]) -> Result<(), Error>;
-    /// supervisor.c `ota_request`.
-    fn request(&mut self, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32>;
+    /// Storage's answer to the supervisor.
+    fn storage(&mut self, op: u32, value: u32, data: &[u8; 32]) -> Option<(u32, [u8; 40])>;
+    /// Whose systems this phone's supervisor lets in.
+    fn rules(&self) -> shipped::Rules<'static> {
+        system_rules()
+    }
     fn can_go_back(&mut self) -> Result<bool, Error>;
     fn approve_back(&mut self) -> Result<(), Error>;
     fn go_back(&mut self) -> Result<(), Error>;
@@ -510,8 +510,8 @@ impl Slots for (Disk, Updater) {
     fn read(&mut self, first: u32, sectors: &mut [Sector]) -> Result<(), Error> {
         self.1.read(&mut self.0, first, sectors)
     }
-    fn request(&mut self, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32> {
-        ota_request(&mut self.0, &mut self.1, apply, sectors, key)
+    fn storage(&mut self, op: u32, value: u32, data: &[u8; 32]) -> Option<(u32, [u8; 40])> {
+        storage_answers!(&mut self.0, &mut self.1, Disk, op, value, data)
     }
     fn can_go_back(&mut self) -> Result<bool, Error> {
         self.1.can_go_back(&mut self.0)
@@ -635,7 +635,7 @@ fn aarch64_file_bridge_stages_verifies_switches_and_marks_update() {
     assert_eq!(info.value >> 31, 0, "running slot A");
     assert_eq!((info.value >> 30) & 1, 0, "slot A is proven");
 
-    // Stage signed release v7 manifest via Settings' staging file and verify via supervisor `ota_verify` (floor 4).
+    // Stage signed release v7 manifest via Settings' staging file and verify it by the supervisor's rules (floor 4).
     let manifest = fixture("release.manifest");
     let image = fixture("image.bin");
     let (r, written) = bridge_stage_write(&mut rt, &who_settings, GEO.sectors - 1, 512, &manifest).unwrap();
@@ -666,7 +666,7 @@ fn aarch64_file_bridge_stages_verifies_switches_and_marks_update() {
     let (h2, _) = fb::data::update(proto::UPDATE_HASH, "", &[5, expected_sectors - 5]).unwrap();
     assert_eq!((h2.op, h2.value), (OK, expected_sectors));
 
-    // Supervisor `ota_verify` checks read-back digest and switches to slot B.
+    // The supervisor checks the read-back digest and switches to slot B.
     {
         let mut s = slot_state.borrow_mut();
         let (d, u) = &mut *s;
@@ -1023,11 +1023,11 @@ fn cross_board_and_layout_refusal_matrix() {
         assert_eq!(ota::check(bytes, ota::TARGET_FOGONA, KEYS, floor, GEO.sectors, crate::open::sha256, p256), Err(why));
     }
 
-    // 3. QEMU refuses Fogona bundles (Target) and LAYOUT_ANDROID_V4 on QEMU (Format), both in ota::check and shipped ota_verify.
+    // 3. QEMU refuses Fogona bundles (Target) and LAYOUT_ANDROID_V4 on QEMU (Format), both in ota::check and by the shipped rules.
     assert_eq!(ota::check(&fogo_dev, TARGET, KEYS, 1, GEO.sectors, crate::open::sha256, p256), Err(Refusal::Target));
     assert_eq!(ota::check(&fixture("layout.manifest"), TARGET, KEYS, 1, GEO.sectors, crate::open::sha256, p256), Err(Refusal::Format));
-    assert_eq!(shipped_verify(&fogo_rel, None).2, 2, "ota_verify rejects FOGO target on QEMU build");
-    assert_eq!(shipped_verify(&fixture("layout.manifest"), None).2, 1, "ota_verify rejects LAYOUT_ANDROID_V4 on QEMU build");
+    assert_eq!(shipped_verify(&fogo_rel, None).2, 2, "the QEMU build refuses the FOGO target");
+    assert_eq!(shipped_verify(&fixture("layout.manifest"), None).2, 1, "the QEMU build refuses LAYOUT_ANDROID_V4");
 
     // 4. Ellis (MOTO) refuses Fogona bundles (Target), QEMU bundles (Target), and LAYOUT_ANDROID_V4 on MOTO (Format).
     assert_eq!(ota::check(&fogo_dev, TARGET_MOTO, KEYS, 1, GEO.sectors, crate::open::sha256, p256), Err(Refusal::Target));
@@ -1037,12 +1037,11 @@ fn cross_board_and_layout_refusal_matrix() {
 
 #[test]
 fn the_supervisor_and_storage_number_their_requests_alike() {
-    let supervisor = include_str!("../../../system/supervisor/supervisor.c");
     let storage = include_str!("../../../services/storage/storage.rs");
-    for (name, number) in [("INFO", "4149"), ("MANIFEST", "414d"), ("DIGEST", "4144"), ("SWITCH", "4153"), ("APPROVED", "4150"), ("BACK", "4142")] {
-        assert!(supervisor.contains(&format!("ota_storage(0x4f54{number}, ")), "{name}");
+    use shipped::{APPROVED, BACK, DIGEST, INFO, STAGED, SWITCH};
+    for (name, number) in [("INFO", INFO), ("MANIFEST", STAGED), ("DIGEST", DIGEST), ("SWITCH", SWITCH), ("APPROVED", APPROVED), ("BACK", BACK)] {
         // Once for each slot writer.
-        assert_eq!(storage.matches(&format!("pub const {name}: u32 = 0x4f54_{number};")).count(), 2, "{name}");
+        assert_eq!(storage.matches(&format!("pub const {name}: u32 = 0x{:04x}_{:04x};", number >> 16, number & 0xffff)).count(), 2, "{name}");
     }
     assert_eq!(crate::storage::slotwrite::OWNER_KEY_ID, ota::OWNER_KEY_ID);
     assert_eq!(crate::storage::slotwrite::OWNER_BLOCK, ota::OWNER_BLOCK);
@@ -1051,7 +1050,7 @@ fn the_supervisor_and_storage_number_their_requests_alike() {
 /// A phone with its screen: the shipped `update` commands (runtime/open/update.rs), Display's
 /// prompts and pad, the file bridge's steps into the slot, Storage's slot writer and the
 /// supervisor's check. What joins them is stood in for: supervisor.c's answer to INSTALL and
-/// storage.rs `ota::display`.
+/// storage.rs `ota::supervisor` and `ota::display`.
 pub struct Handset<S: Slots = (Disk, Updater)> {
     pub w: crate::world::World,
     files: crate::filebridge::Runtime,
@@ -1091,19 +1090,20 @@ impl<S: Slots> Handset<S> {
         let supervisor = slots.clone();
         serve_through_runtime(move |m| {
             let slots = &mut *supervisor.borrow_mut();
-            let (mut sectors, mut key) = (0, 0);
-            let r = match (m.key, m.value) {
-                (INSTALL, 0x3141_544f) => slots.request(false, &mut sectors, &mut key),
-                (INSTALL, 0x3241_544f) => slots.request(true, &mut sectors, &mut key),
-                (INSTALL, 0x3441_544f) => slots.go_back().map(|_| 1).map_err(|_| 9),
+            let rules = slots.rules();
+            let ask = &mut |op, value, data: &[u8; 32]| slots.storage(op, value, data);
+            let update = match (m.key, m.value) {
+                (INSTALL, 0x3141_544f) => shipped::request(ask, &rules, false),
+                (INSTALL, 0x3241_544f) => shipped::request(ask, &rules, true),
+                (INSTALL, 0x3441_544f) => shipped::go_back(ask),
                 _ => return Message::error(DENIED),
             };
-            let mut a = match r {
-                Ok(v) => Message::result(v),
-                Err(why) => Message::new(DENIED, 0, why),
+            let mut a = match update.version {
+                0 => Message::new(DENIED, 0, update.why),
+                version => Message::result(version),
             }.with_arg(4);
-            a.data[..4].copy_from_slice(&sectors.to_le_bytes());
-            a.data[4..8].copy_from_slice(&key.to_le_bytes());
+            a.data[..4].copy_from_slice(&update.sectors.to_le_bytes());
+            a.data[4..8].copy_from_slice(&update.key.to_le_bytes());
             a
         });
         let storage = slots.clone();

@@ -367,3 +367,148 @@ pub fn matches(m: &Manifest, read_back: &[u8; 32]) -> Result<(), Refusal> {
         Err(Refusal::Digest)
     }
 }
+
+/// Whose systems this one lets in: its target, the keys it pins, and its own version.
+pub struct Rules<'a> {
+    pub target: u32,
+    pub keys: &'a [(u32, [u8; 65])],
+    pub floor: u32,
+    pub sha256: fn(&[u8]) -> [u8; 32],
+    pub p256: fn(&[u8; 65], &[u8; 32], &[u8; 64]) -> bool,
+}
+
+impl Rules<'_> {
+    /// May the system of this manifest (a slot's last sector) be installed? By the rules of its
+    /// key: an owner's needs the person's yes as well, `held`, and that is looked at last.
+    /// `read_back`, once it is known: the digest of what the slot holds.
+    pub fn judge(&self, manifest: &[u8; 512], slot_sectors: u32, read_back: Option<&[u8; 32]>, held: Option<&[u8; 32]>) -> Result<Manifest, Refusal> {
+        let owners = word(manifest, 4) == OWNER_KEY_ID;
+        let m = if owners {
+            check_owner(manifest, self.target, self.floor, slot_sectors, self.sha256, self.p256)?
+        } else {
+            check(manifest, self.target, self.keys, self.floor, slot_sectors, self.sha256, self.p256)?
+        };
+        if let Some(digest) = read_back {
+            matches(&m, digest)?;
+        }
+        if owners {
+            approved(manifest, held, self.sha256)?;
+        }
+        Ok(m)
+    }
+}
+
+// What the supervisor asks of Storage, which holds the slots (services/storage/storage.rs `ota`).
+/// The inactive slot's size in sectors.
+pub const INFO: u32 = 0x4f54_4149; // "OTAI"
+/// 40 bytes of the manifest that waits, from this one on.
+pub const STAGED: u32 = 0x4f54_414d; // "OTAM"
+/// The digest of so many sectors, as they read back.
+pub const DIGEST: u32 = 0x4f54_4144; // "OTAD"
+/// What the person approved.
+pub const APPROVED: u32 = 0x4f54_4150; // "OTAP"
+/// Start the image of so many sectors and this digest next.
+pub const SWITCH: u32 = 0x4f54_4153; // "OTAS"
+/// Start the proven system of the other slot again, which the person approved.
+pub const BACK: u32 = 0x4f54_4142; // "OTAB"
+
+/// One request to Storage: its number, a value and 32 bytes. The answer is a value and 40 bytes,
+/// or None when Storage refuses or is not there.
+pub type Ask<'a> = dyn FnMut(u32, u32, &[u8; 32]) -> Option<(u32, [u8; 40])> + 'a;
+
+/// What an app hears about its update (runtime/open/update.rs).
+#[repr(C)]
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+pub struct Answer {
+    /// The update's version, or 0: it is refused.
+    pub version: u32,
+    /// Why: `Refusal::number`, `NO_SLOT` or `NO_SWITCH`.
+    pub why: u32,
+    /// The image's sectors, unless the manifest is refused. An owner's system that only waits
+    /// for the person's yes says them too.
+    pub sectors: u32,
+    /// The manifest's key.
+    pub key: u32,
+}
+/// Storage refused, or has no inactive slot.
+pub const NO_SLOT: u32 = 8;
+/// The switch itself failed. Going back: it was not approved, or there is nothing to go back to.
+pub const NO_SWITCH: u32 = 9;
+
+impl Refusal {
+    /// Its number in an `Answer`.
+    pub fn number(self) -> u32 {
+        match self {
+            Refusal::Format => 1,
+            Refusal::Target => 2,
+            Refusal::Key => 3,
+            Refusal::Signature => 4,
+            Refusal::Version => 5,
+            Refusal::Size => 6,
+            Refusal::Digest => 7,
+            Refusal::Approval => 10,
+        }
+    }
+}
+
+const NOTHING: &[u8; 32] = &[0; 32];
+fn first_32(data: &[u8; 40]) -> [u8; 32] {
+    let mut out = [0; 32];
+    out.copy_from_slice(&data[..32]);
+    out
+}
+fn slot(ask: &mut Ask) -> Result<u32, u32> {
+    ask(INFO, 0, NOTHING).map(|r| r.0).filter(|&sectors| sectors >= 2).ok_or(NO_SLOT)
+}
+fn answer(done: Result<u32, u32>, sectors: u32, key: u32) -> Answer {
+    Answer { version: done.unwrap_or(0), why: done.err().unwrap_or(0), sectors, key }
+}
+
+/// The update that Storage has waiting: may it be installed? With `apply` its image must be what
+/// was signed, and then it is what starts next.
+pub fn request(ask: &mut Ask, rules: &Rules, apply: bool) -> Answer {
+    let (mut sectors, mut key) = (0, 0);
+    let done = install(ask, rules, apply, &mut sectors, &mut key);
+    answer(done, sectors, key)
+}
+fn install(ask: &mut Ask, rules: &Rules, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32> {
+    let slot = slot(ask)?;
+    let mut manifest = [0; 512];
+    let mut have = 0;
+    // An owner's manifest takes the whole sector.
+    while have < if *key == OWNER_KEY_ID { manifest.len() } else { MANIFEST } {
+        let from = have.min(manifest.len() - 40);
+        manifest[from..from + 40].copy_from_slice(&ask(STAGED, from as u32, NOTHING).ok_or(NO_SLOT)?.1);
+        have = from + 40;
+        *key = word(&manifest, 4);
+    }
+    // What the person approved is asked for each time: they may have changed their mind.
+    let mut judge = |ask: &mut Ask, read_back: Option<&[u8; 32]>| {
+        let held = if *key == OWNER_KEY_ID { ask(APPROVED, 0, NOTHING).map(|r| first_32(&r.1)) } else { None };
+        let verdict = rules.judge(&manifest, slot, read_back, held.as_ref());
+        *sectors = match verdict {
+            Ok(m) => m.sectors(),
+            Err(Refusal::Approval) => word(&manifest, 20).div_ceil(512),
+            Err(_) => 0,
+        };
+        verdict.map_err(Refusal::number)
+    };
+    let m = judge(ask, None)?;
+    if apply {
+        let (read, digest) = ask(DIGEST, m.sectors(), NOTHING).ok_or(NO_SLOT)?;
+        if read != m.sectors() {
+            return Err(NO_SLOT);
+        }
+        let digest = first_32(&digest);
+        judge(ask, Some(&digest))?;
+        ask(SWITCH, m.sectors(), &digest).ok_or(NO_SWITCH)?;
+    }
+    Ok(m.version)
+}
+
+/// Start the proven system of the other slot again, as it is. Storage does it only once the
+/// person has approved that. The answer's version is then 1.
+pub fn go_back(ask: &mut Ask) -> Answer {
+    let done = slot(ask).and_then(|_| ask(BACK, 0, NOTHING).map(|_| 1).ok_or(NO_SWITCH));
+    answer(done, 0, 0)
+}

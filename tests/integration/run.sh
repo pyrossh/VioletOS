@@ -33,8 +33,8 @@ case "$out" in
   /*) abs_out="$out" ;;
   *) abs_out="$PWD/$out" ;;
 esac
-# The supervisor's own update check (verify.rs `ota_verify`, the C entry
-# supervisor.c calls) as the image builds it, with a rollback floor of 4:
+# The supervisor's own update rules (verify.rs `system_rules`) as the image
+# builds them, with a rollback floor of 4:
 # not a test build, so its `root` module and the build-time floor are there.
 VIOLET_SYSTEM_VERSION=4 VIOLET_PACKAGE_KEYS_RS="$abs_out/fixtures/package_keys.rs" \
   HOST_RUSTC="$RUSTC" "$PYTHON" tools/run_unit_tests.py --cas-rustc "$out/libviolet_verify.rlib" -- \

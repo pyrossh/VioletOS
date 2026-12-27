@@ -222,7 +222,7 @@ DoSayYes(z, m, kind) ==
   ELSE IF z.ram.put # m THEN Refuse(z, "approval")
   ELSE [fx |-> <<>>, out |-> "ok", ram |-> [z.ram EXCEPT !.yes = kind]]
 
-\* The supervisor asks three times (supervisor.c ota_request), and the app side's requests may
+\* The supervisor asks three times (ota.rs `request`), and the app side's requests may
 \* be served before each. It reads the manifest that waits, or the one on the disk, and judges it.
 Waiting(z) == IF z.ram.put # None THEN z.ram.put ELSE z.cell[Other(z)][3]
 Judgement(z, m) ==

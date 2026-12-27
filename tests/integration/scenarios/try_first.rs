@@ -4,7 +4,7 @@
 //! request to mark a healthy slot, and the AP watchdog's decision. What the slots' records say at
 //! each write is storage/fogona_slot.rs's.
 use super::corewait::fogona_start;
-use super::ota::{fixture, p256, Handset, Slots};
+use super::ota::{fixture, p256, shipped, storage_answers, system_rules, Handset, Slots};
 use super::usb_access::{turn_on, word, Cable};
 use crate::open::sysui::Mode;
 use crate::ota::{self, Mark, Refusal};
@@ -39,29 +39,12 @@ impl Slots for Phone {
     fn read(&mut self, first: u32, sectors: &mut [Sector]) -> Result<(), Error> {
         self.1.read_bytes(&mut self.0, first, sectors.as_flattened_mut())
     }
-    fn request(&mut self, apply: bool, sectors: &mut u32, key: &mut u32) -> Result<u32, u32> {
-        self.1.judge();
-        let m = self.1.manifest(&mut self.0).map_err(|_| 8u32)?;
-        *key = u32::from_le_bytes(m[4..8].try_into().unwrap());
-        // verify.rs's numbers.
-        let why = |r| match r {
-            Refusal::Format => 1u32,
-            Refusal::Signature => 4,
-            Refusal::Version => 5,
-            Refusal::Digest => 7,
-            Refusal::Approval => 10,
-            other => panic!("{other:?}"),
-        };
-        let sha = crate::open::sha256;
-        let checked = ota::check_owner(&m, ota::TARGET_FOGONA, 4, self.1.capacity(), sha, p256).map_err(why)?;
-        *sectors = checked.sectors();
-        ota::approved(&m, Approvals::<FogonaUfs>::staged(&mut self.1).approved().as_ref(), sha).map_err(why)?;
-        if apply {
-            let digest = self.1.digest(*sectors).map_err(|_| 8u32)?;
-            ota::matches(&checked, &digest).map_err(why)?;
-            self.1.switch(&mut self.0, *sectors, &digest).map_err(|_| 9u32)?;
-        }
-        Ok(checked.version)
+    fn storage(&mut self, op: u32, value: u32, data: &[u8; 32]) -> Option<(u32, [u8; 40])> {
+        storage_answers!(&mut self.0, &mut self.1, FogonaUfs, op, value, data)
+    }
+    /// No key is pinned here: the owner's manifests bring theirs.
+    fn rules(&self) -> shipped::Rules<'static> {
+        shipped::Rules { target: shipped::TARGET_FOGONA, keys: &[], ..system_rules() }
     }
     fn can_go_back(&mut self) -> Result<bool, Error> {
         self.1.can_go_back(&mut self.0)

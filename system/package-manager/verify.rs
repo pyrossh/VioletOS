@@ -330,6 +330,8 @@ pub fn der_signature(der: &[u8]) -> Option<[u8; 64]> {
 }
 
 #[cfg(not(test))]
+pub use root::system_rules;
+#[cfg(not(test))]
 mod root {
     use super::*;
     extern "C" {
@@ -467,73 +469,36 @@ mod root {
     }
     /// This boot image's own system version (VIOLET_SYSTEM_VERSION at build time).
     const SYSTEM_VERSION: u32 = super::ota::system_version();
-    /// A full-system update's manifest, the first ota::MANIFEST bytes at
-    /// `manifest`, for an inactive slot of `slot_sectors` sectors. Returns
-    /// its version (never 0) when it is signed by a pinned key for this
-    /// target and is not older than this system; then `*sectors` is the
-    /// image's length in sectors. When `digest` is not null it must also be
-    /// the manifest's digest (what Storage read back). Otherwise returns 0
-    /// and `*why` is the refusal (1 format, 2 target, 3 key, 4 signature,
-    /// 5 version, 6 size, 7 digest; `ota_verify_owner` adds 10).
-    #[no_mangle]
-    unsafe extern "C" fn ota_verify(manifest: *const u8, slot_sectors: u32, digest: *const u8, sectors: *mut u32, why: *mut u32) -> u32 {
-        use super::ota::{check, MANIFEST};
-        if manifest.is_null() || sectors.is_null() || why.is_null() {
-            return 0;
-        }
-        let checked = check(bytes(manifest, MANIFEST as u32), TARGET, KEYS, SYSTEM_VERSION, slot_sectors, sha256, p256);
-        ota_answer(checked, digest, &mut *sectors, &mut *why)
+    /// Whose systems this one lets in.
+    pub fn system_rules() -> super::ota::Rules<'static> {
+        super::ota::Rules { target: TARGET, keys: KEYS, floor: SYSTEM_VERSION, sha256, p256 }
     }
-    /// As `ota_verify`, for a manifest with key ID 3: the 512 bytes at
-    /// `manifest`, checked with the key they carry. `approved` is the digest
-    /// Storage holds of what the person approved, or null; anything else than
-    /// this manifest's is refusal 10, given only when nothing else is wrong.
-    #[no_mangle]
-    unsafe extern "C" fn ota_verify_owner(manifest: *const u8, slot_sectors: u32, digest: *const u8, approved: *const u8,
-                                          sectors: *mut u32, why: *mut u32) -> u32 {
-        use super::ota::{self, check_owner};
-        if manifest.is_null() || sectors.is_null() || why.is_null() {
-            return 0;
-        }
-        let m = bytes(manifest, 512);
-        let version = ota_answer(check_owner(m, TARGET, SYSTEM_VERSION, slot_sectors, sha256, p256), digest, &mut *sectors, &mut *why);
-        if version == 0 {
-            return 0;
-        }
-        match ota::approved(m, (approved as *const [u8; 32]).as_ref(), sha256) {
-            Ok(()) => version,
-            Err(_) => {
-                *why = 10;
-                0
+    /// supervisor.c `ota_storage`: a request to Storage and its 48 bytes of answer.
+    type AskStorage = unsafe extern "C" fn(op: u32, value: u32, data: *const [u32; 8], answer: *mut [u32; 12]) -> bool;
+    fn storage(ask: AskStorage) -> impl FnMut(u32, u32, &[u8; 32]) -> Option<(u32, [u8; 40])> {
+        move |op, value, data| {
+            let words = core::array::from_fn(|i| word(data, i * 4));
+            let mut answer = [0u32; 12];
+            // SAFETY: both arrays are as large as `ota_storage` takes them.
+            if !unsafe { ask(op, value, &words, &mut answer) } {
+                return None;
             }
+            // Behind the value comes `arg`, then the data.
+            let mut out = [0; 40];
+            for (bytes, word) in out.chunks_exact_mut(4).zip(&answer[2..]) {
+                bytes.copy_from_slice(&word.to_le_bytes());
+            }
+            Some((answer[0], out))
         }
     }
-    /// The version of a manifest that passed its checks and, unless `digest`
-    /// is null, matches what Storage read back; else 0 and `*why`.
-    unsafe fn ota_answer(checked: Result<super::ota::Manifest, super::ota::Refusal>, digest: *const u8, sectors: &mut u32, why: &mut u32) -> u32 {
-        use super::ota::{matches, Refusal};
-        let result = checked.and_then(|m| if digest.is_null() { Ok(m) } else { matches(&m, &*(digest as *const [u8; 32])).map(|_| m) });
-        match result {
-            Ok(m) => {
-                *sectors = m.sectors();
-                *why = 0;
-                m.version
-            }
-            Err(r) => {
-                *sectors = 0;
-                *why = match r {
-                    Refusal::Format => 1,
-                    Refusal::Target => 2,
-                    Refusal::Key => 3,
-                    Refusal::Signature => 4,
-                    Refusal::Version => 5,
-                    Refusal::Size => 6,
-                    Refusal::Digest => 7,
-                    Refusal::Approval => 10,
-                };
-                0
-            }
-        }
+    /// An app's update (ota.rs `request`).
+    #[no_mangle]
+    unsafe extern "C" fn ota_request(apply: bool, ask: AskStorage, answer: *mut super::ota::Answer) {
+        *answer = super::ota::request(&mut storage(ask), &system_rules(), apply);
+    }
+    #[no_mangle]
+    unsafe extern "C" fn ota_back(ask: AskStorage, answer: *mut super::ota::Answer) {
+        *answer = super::ota::go_back(&mut storage(ask));
     }
     /// The version in the image, where tools/ota_bundle.py finds it.
     #[used]

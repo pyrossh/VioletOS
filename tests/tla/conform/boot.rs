@@ -606,21 +606,10 @@ impl<K: Kind> Phone<K> {
     }
 }
 
-/// The supervisor's check of a manifest (supervisor.c `ota_checked`): `digest` once Storage has read the image back.
+/// The supervisor's check of a manifest: `digest` once Storage has read the image back.
 fn checked<K: Kind>(m: &Sector, floor: u32, digest: Option<&[u8; 32]>, u: &mut K::Writer) -> Result<ota::Manifest, Refusal> {
-    let owners = m[4..8] == ota::OWNER_KEY_ID.to_le_bytes();
-    let manifest = if owners {
-        ota::check_owner(m, target(K::PLAY), floor, SLOT, sha, p256)?
-    } else {
-        ota::check(m, target(K::PLAY), &[(1, key(RELEASE))], floor, SLOT, sha, p256)?
-    };
-    if let Some(digest) = digest {
-        ota::matches(&manifest, digest)?;
-    }
-    if owners {
-        ota::approved(m, u.staged().approved().as_ref(), sha)?;
-    }
-    Ok(manifest)
+    let rules = ota::Rules { target: target(K::PLAY), keys: &[(1, key(RELEASE))], floor, sha256: sha, p256 };
+    rules.judge(m, SLOT, digest, u.staged().approved().as_ref())
 }
 fn refused(why: Refusal) -> &'static str {
     match why {
