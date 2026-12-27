@@ -1211,6 +1211,7 @@ pub struct TileFrame {
 #[derive(Clone, Debug)]
 pub struct ScrollFrame {
     pub payload: Vec<u8>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub is_h264: bool,
     pub scroll_y: f32,
     pub seq: u64,

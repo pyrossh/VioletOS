@@ -18,10 +18,10 @@ A web browser for VioletOS, pre-installed as an open app (`/apps/ladybird`, list
 
 - Loads `http://` and `https://` pages (certificates verified against the Mozilla roots), follows redirects and fetches up to six linked style sheets.
 - Applies CSS with type, class, id and attribute selectors, descendant and child combinators, `@media` width queries for its 360 CSS px viewport, and the common text, color, spacing and `display` properties.
-- Lays out headings, paragraphs, lists, block quotes, preformatted text and tables, and draws images as placeholder boxes of their declared size.
+- Lays out headings, paragraphs, lists, block quotes, preformatted text and tables, and draws images, with a box of their declared size until one has loaded.
 - Taps follow links (relative links resolve against the page), dragging scrolls, **‹** goes back, and the address bar opens an on-screen keyboard. Text without a dot or scheme is searched on DuckDuckGo Lite.
 
-Scripts are not run: the tree builder pauses at each `<script>` and the browser resumes it, as a browser with scripting turned off would. Images are not decoded, and forms are not submitted.
+Scripts are not run: the tree builder pauses at each `<script>` and the browser resumes it, as a browser with scripting turned off would. Forms are submitted (`GET` and `POST`), and PNG, JPEG, GIF and BMP images are drawn (`image.rs`). There is no video decoder: a link to a video opens the player, which says so ([`video.rs`](src/video.rs)).
 
 ## How the Ladybird parser is hosted
 

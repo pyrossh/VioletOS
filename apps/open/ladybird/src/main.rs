@@ -161,7 +161,6 @@ struct GlassScrollFrameResult {
     doc_h: f32,
     mode: GlassMode,
     sticky_canvas: bool,
-    is_h264: bool,
     final_quality: bool,
 }
 
@@ -178,8 +177,8 @@ struct ScrollSlot {
     shutdown: bool,
 }
 
-/// Dedicated single worker thread for 1-RTT Canvas scrolling with latest-only coalescing
-/// and optional hardware-accelerated Annex-B H.264 decoding (`cfg(ladybird_video)`).
+/// Dedicated single worker thread for 1-RTT Canvas scrolling with latest-only coalescing.
+/// It asks for JPEG frames: there is no H.264 decoder here (video.rs).
 struct GlassScrollWorker {
     state: Arc<(Mutex<ScrollSlot>, Condvar)>,
 }
@@ -196,10 +195,6 @@ impl GlassScrollWorker {
         let worker_state = Arc::clone(&state);
         std::thread::spawn(move || {
             let client = GlassClient::new(cfg);
-            let mut h264: Option<video::H264StreamDecoder> =
-                video::H264StreamDecoder::open(image::MAX_DISPLAY_WIDTH, 1600);
-            let mut last_session = String::new();
-            let mut needs_keyframe = true;
             let (lock, cvar) = &*worker_state;
             loop {
                 let job = {
@@ -213,32 +208,9 @@ impl GlassScrollWorker {
                     guard.pending.take()
                 };
                 let Some(job) = job else { continue };
-                if job.session != last_session {
-                    last_session = job.session.clone();
-                    if let Some(d) = h264.as_mut() {
-                        d.reset();
-                    }
-                    needs_keyframe = true;
-                }
-                let use_h264 = h264.is_some() && !job.final_quality;
-                let codec = if use_h264 { "h264" } else { "jpeg" };
-                let ask_keyframe = use_h264 && needs_keyframe;
-                match client.scroll_frame(&job.session, job.scroll_y, job.final_quality, codec, ask_keyframe) {
+                match client.scroll_frame(&job.session, job.scroll_y, job.final_quality, "jpeg", false) {
                     Ok(sf) => {
-                        let decoded = if sf.is_h264 {
-                            let res = h264.as_mut().and_then(|d| d.decode(&sf.payload));
-                            if res.is_some() {
-                                needs_keyframe = false;
-                            } else {
-                                if let Some(d) = h264.as_mut() {
-                                    d.reset();
-                                }
-                                needs_keyframe = true;
-                            }
-                            res
-                        } else {
-                            image::decode(&sf.payload, image::MAX_DISPLAY_WIDTH)
-                        };
+                        let decoded = image::decode(&sf.payload, image::MAX_DISPLAY_WIDTH);
                         let _ = tx.send(MainMsg::GlassScrollFrame(GlassScrollFrameResult {
                             tab_id: job.tab_id,
                             session: job.session,
@@ -249,13 +221,11 @@ impl GlassScrollWorker {
                             doc_h: sf.doc_h,
                             mode: sf.mode,
                             sticky_canvas: sf.sticky_canvas,
-                            is_h264: sf.is_h264,
                             final_quality: job.final_quality,
                         }));
                     }
                     Err(e) => {
                         println!("ladybird: glass scroll-frame error: {e}");
-                        needs_keyframe = true;
                         // Always notify UI so `scroll_inflight` clears cleanly on transient error.
                         let _ = tx.send(MainMsg::GlassScrollFrame(GlassScrollFrameResult {
                             tab_id: job.tab_id,
@@ -267,7 +237,6 @@ impl GlassScrollWorker {
                             doc_h: 0.0,
                             mode: GlassMode::Canvas,
                             sticky_canvas: false,
-                            is_h264: false,
                             final_quality: job.final_quality,
                         }));
                     }
@@ -2049,14 +2018,13 @@ impl Browser {
         gs.page.seq = msg.seq;
         self.glass_backoff_until = None;
         println!(
-            "ladybird: glass frame {}x{} scroll={:.0} mode={} seq={}{}{}",
+            "ladybird: glass frame {}x{} scroll={:.0} mode={} seq={}{}",
             fw,
             fh,
             msg.scroll_y,
             msg.mode.as_str(),
             msg.seq,
-            if msg.final_quality { " final" } else { " draft" },
-            if msg.is_h264 { " h264" } else { "" }
+            if msg.final_quality { " final" } else { " draft" }
         );
         if is_active {
             let view = self.view_height();
@@ -2595,11 +2563,7 @@ impl Browser {
         self.close_video();
         self.close_keyboard();
         self.sheet = None;
-        if !VideoPlayer::is_supported() {
-            println!("ladybird: video requested (not supported on this host build)");
-        } else {
-            println!("ladybird: video start");
-        }
+        println!("ladybird: video requested (there is no decoder)");
         let player = VideoPlayer::start(source.clone());
         self.last_video_seq = 0;
         self.last_video_pos_s = u32::MAX;
