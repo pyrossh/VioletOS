@@ -1,4 +1,4 @@
-//! The Pixel 10a's touch driver, as services/touch/events.c calls it: the controller (ft3683.rs)
+//! The Pixel 10a's touch driver, as services/touch/events.rs calls it: the controller (ft3683.rs)
 //! over its own bus (spi.rs), read when its interrupt line says a report waits.
 
 #[path = "ft3683.rs"]

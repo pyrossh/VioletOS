@@ -243,7 +243,7 @@ mod font {
     }
 }
 
-/// Touch's ring (services/touch/events.c): word 1 is "LIVE" once its
+/// Touch's ring (services/touch/events.rs): word 1 is "LIVE" once its
 /// interrupt runs, word 2 counts reports; from word 4, four words a report.
 /// On Fogona, word 260..263 ("RMT1") heads a 32-entry 14-word multi-touch ring.
 const RING_LIVE: u32 = 0x4556_494c;

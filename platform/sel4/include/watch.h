@@ -18,7 +18,7 @@
 // n's (its identity, process_entry's first argument), written by
 // runtime/transport.rs around every IPC it makes (ipc_call, ipc_receive,
 // ipc_try_receive), by the Open Runtime's receive (runtime/open/sel4.rs), by
-// Touch's loop (services/touch/events.c), and by the supervisor for itself
+// Touch's loop (services/touch/events.rs), and by the supervisor for itself
 // in slot 0:
 //   word 0: notes made (a progress counter),
 //   word 1: kind << 24 | argument (the capability slot called or received

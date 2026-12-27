@@ -114,6 +114,27 @@ unsafe extern "C" fn ipc_reply(words: &mut Words) {
     sel4::reply(tag, regs);
 }
 
+// Storage's two saved numbers go to and fro in messages of two words, as they did before there
+// was a longer one: the two ends may be of different ages (packages are updated one by one).
+
+/// Runtime: read the number `region`, or save it. False: Storage has none, or did not answer.
+#[no_mangle]
+unsafe extern "C" fn app_checkpoint(region: u32, save: bool, value: &mut u32) -> bool {
+    const STORAGE: Cap = 3;
+    let verb = region.wrapping_mul(2).wrapping_add(save as u32);
+    let (tag, regs) = sel4::call(STORAGE, Tag::new(0, 0, 2), [verb as u64, *value as u64, 0, 0]);
+    let done = tag.words() == 2 && regs[0] as u32 != 0;
+    if done {
+        *value = regs[1] as u32;
+    }
+    done
+}
+/// Storage's answer.
+#[no_mangle]
+unsafe extern "C" fn storage_reply(ok: bool, value: u32) {
+    sel4::reply(Tag::new(0, 0, 2), [ok as u64, value as u64, 0, 0]);
+}
+
 // ---- The clock ----
 
 /// The counter's low 32 bits.
@@ -259,6 +280,12 @@ unsafe extern "C" fn hold_cpu(on: u32) {
 unsafe extern "C" fn set_own_priority(priority: u32) -> i32 {
     watch::note(watch::PRIORITY, priority, 0);
     sel4::tcb_set_priority(SELF_TCB_SLOT, SELF_TCB_SLOT, priority)
+}
+/// Touch runs above the services once interrupts drive it (services/touch/events.rs), by the
+/// capability of its own thread.
+#[no_mangle]
+unsafe extern "C" fn set_priority(thread: u32, priority: u32) -> i32 {
+    sel4::tcb_set_priority(thread as Cap, thread as Cap, priority)
 }
 #[no_mangle]
 unsafe extern "C" fn worker_signal(notification: u32) {

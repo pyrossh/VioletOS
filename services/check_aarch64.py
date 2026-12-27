@@ -7,8 +7,8 @@ What it proves, in seconds and without a kernel build or an emulator:
 1. Rust. Each component crate (the same `#[path]` modules, cfgs and panic
    handler build.py writes) compiles with one rustc for aarch64-unknown-none,
    with full code generation (staticlib), for both the QEMU and the handset
-   component sets.
-2. C. Every C file linked into a package (the touch and storage shims, the board shims, BearSSL and its glue, the Sentinel's and
+   component sets; and Touch with each other board's driver.
+2. C. Every C file linked into a package (the touch drivers, BearSSL and its glue, the Sentinel's and
    the package verifier's crypto) compiles with clang for aarch64-none-elf
    against the kernel's generated libsel4, with the warnings that mark
    a word-size bug made errors: a 32-bit object handed to a seL4_Word pointer
@@ -129,6 +129,9 @@ def generated(out):
     return env
 
 
+OTHER_TOUCH = {"moto-g-play-2024": "fogona_board", "pixel-10a": "pixel_board"}
+
+
 def crates(target, out, with_open):
     """(name, identity, crate text, rustc flags) for each component: build.py's table."""
     board = REPO / "targets" / ("moto-g-pure" if target == "moto" else "qemu")
@@ -204,7 +207,8 @@ def crates(target, out, with_open):
             body = "if identity>=15 {lanes::work(identity-15+4)} else {process::run()}"
         if name == "touch":
             modules.update(touch=REPO / "services/touch/touch.rs", spi=REPO / "services/touch/spi.rs")
-            body = 'unsafe { extern "C" {fn touch_task();} touch_task(); }'
+            modules.update(events=REPO / "services/touch/events.rs", watchdog=REPO / "services/touch/watchdog.rs")
+            body = "events::touch_task()"
         if name == "storage":
             modules.update(storage=REPO / "services/storage/storage.rs",
                            block=(board / "emmc.rs") if target == "moto" else REPO / "services/storage/block.rs",
@@ -212,14 +216,17 @@ def crates(target, out, with_open):
                            blockdev=REPO / "services/storage/blockdev.rs")
             body = "storage::storage_task()"
         prelude = "extern crate alloc;\n" if name in ("open", "sentinel", "procmgr", "net", "bluetooth", "files") else ""
-        text = ("#![no_std]\n#![allow(dead_code)]\n" + prelude
-                + "".join(f"#[path={json.dumps(os.path.relpath(v, out))}] mod {k};\n" for k, v in modules.items())
-                + '#[panic_handler] fn panic(_: &core::panic::PanicInfo)->!{unsafe{core::arch::asm!("udf #1",options(noreturn))}}\n'
-                + '#[no_mangle] pub extern "C" fn component_main(identity:u32){let _=identity;' + body + "}\n")
+
+        def crate(modules):
+            return ("#![no_std]\n#![allow(dead_code)]\n" + prelude
+                    + "".join(f"#[path={json.dumps(os.path.relpath(v, out))}] mod {k};\n" for k, v in modules.items())
+                    + '#[panic_handler] fn panic(_: &core::panic::PanicInfo)->!{unsafe{core::arch::asm!("udf #1",options(noreturn))}}\n'
+                    + '#[no_mangle] pub extern "C" fn component_main(identity:u32){let _=identity;' + body + "}\n")
+        text = crate(modules)
         small = name in ("open", "sentinel", "procmgr", "net", "bluetooth", "files")
         # build.py links every AArch64 package with fat LTO.
         flags = ["-Copt-level=z" if small else "-Copt-level=s", "-Clto=fat", "-Ccodegen-units=1"]
-        if target == "moto" and name in ("power", "open", "launcher", "display", "procmgr"):
+        if target == "moto" and name in ("power", "open", "launcher", "display", "procmgr", "touch"):
             flags += ["--cfg", "moto_board"]
         if name == "open":
             flags += ["--cfg", "open_runtime"]
@@ -233,6 +240,12 @@ def crates(target, out, with_open):
         if target == "moto" and name == "storage":
             flags += ["--cfg", "boot_trace", "--cfg", "package_catalog", "--cfg", "disk_root_key"]
         result.append((name, item["id"], text, flags))
+        if name == "touch" and target == "qemu":
+            # The boards whose images need files that are not here have drivers of their own.
+            del modules["spi"]
+            for other, cfg in OTHER_TOUCH.items():
+                modules["touch"] = REPO / "targets" / other / "touch.rs"
+                result.append((f"touch-{other}", item["id"], crate(modules), [*flags, "--cfg", cfg]))
     return result
 
 
@@ -320,7 +333,7 @@ def compile_c(cas, common, incs, out, glue, target):
     driver = REPO / ("targets/qemu/fixture.c" if target == "qemu" else "targets/moto-g-pure/spi_mmio.c")
     sys.path.insert(0, str(REPO / "services/touch"))
     from firmware import prepare
-    prepare(out, "qemu", None)  # firmware.h, for events.c
+    prepare(out, "qemu", None)  # firmware.h, for the fixture
     c_flags_rest = [str(f) for f in common[1:]]
     cc_bin = str(common[0])
 
@@ -335,9 +348,7 @@ def compile_c(cas, common, incs, out, glue, target):
         return obj, None
 
     base_specs = []
-    for s in (REPO / "services/touch/events.c", REPO / "services/storage/storage_ipc.c",
-              REPO / "platform/sel4/board/watchdog.c", driver,
-              REPO / "platform/sel4/loader/strings.c"):
+    for s in (driver, REPO / "platform/sel4/loader/strings.c"):
         base_specs.append((s, [*incs, *defines, "-DVIOLET_COMPONENT", "-I", out, "-I", include, "-std=gnu11"], "component-" + s.name))
 
     bearssl = REPO / "build/sel4/bearssl-0.6"
@@ -372,7 +383,7 @@ def compile_c(cas, common, incs, out, glue, target):
         except subprocess.CalledProcessError as error:
             failures.append(f"BearSSL / services/radio/tls.c: {error}")
             tls = []
-        platform_obj, crypto_obj, _, bt_obj = objs[5:]
+        platform_obj, crypto_obj, _, bt_obj = objs[2:]
         extras = {
             "radio": [*tls, platform_obj],
             "procmgr": [glue["procmgr"]],
@@ -382,7 +393,7 @@ def compile_c(cas, common, incs, out, glue, target):
             extras["open"] = [glue["open"], crypto_obj, *tls[1:]]
     else:
         print("C: BearSSL sources absent (build/sel4/bearssl-0.6): radio, the Sentinel's crypto and the verifier not compiled")
-    return [glue["transport" if target == "qemu" else "transport-watch"], *objs[:5]], extras, failures
+    return [glue["transport" if target == "qemu" else "transport-watch"], *objs[:2]], extras, failures
 
 
 def compile_supervisors(cas, common, incs, out):
@@ -406,6 +417,8 @@ def compile_supervisors(cas, common, incs, out):
 
 
 def link(cc, out, name, identity, objects, extras):
+    if name.removeprefix("touch-") in OTHER_TOUCH:
+        objects = [o for o in objects if o.name != "component-fixture.c.o"]  # the emulator's touch controller
     lib = out / (name + ".a")
     elf = out / (name + ".elf")
     run = subprocess.run([cc.with_name("ld.lld"), "--gc-sections", "-z", "max-page-size=4096", "-T", out / "component.ld",
@@ -495,7 +508,7 @@ def main():
                 print("C FAILED:", failure)
             failed += failures + supervisors
             print(f"supervisor: {f'{len(supervisors)} failed' if supervisors else 'ok'} ({', '.join(SUPERVISORS)})")
-            print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (touch and storage shims, board shims, BearSSL and its glue, Sentinel and verifier crypto)")
+            print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (touch drivers, BearSSL and its glue, Sentinel and verifier crypto)")
             if not options.no_link and not failures and not glue_failures:
                 link_items = []
                 for target, (folder, crate_table) in target_data.items():

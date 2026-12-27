@@ -130,8 +130,7 @@ def build(out):
 
         from concurrent.futures import ThreadPoolExecutor
         shims = []
-        shim_sources = [REPO / "services/touch/events.c", REPO / "services/storage/storage_ipc.c",
-                        REPO / "platform/sel4/board/watchdog.c", REPO / "targets/qemu/fixture.c", loader / "strings.c"]
+        shim_sources = [REPO / "targets/qemu/fixture.c", loader / "strings.c"]
         with ThreadPoolExecutor(len(shim_sources)) as pool:
             def _compile_shim(source):
                 obj = out / ("component-" + source.name + ".o")

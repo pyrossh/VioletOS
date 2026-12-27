@@ -1,7 +1,7 @@
 //! Touch backend for Moto G Play 2024 (fogona, Chipone ICNL9916C on QUPv3 SE0 SPI0).
 //!
 //! Exports `touch_initialize`, `touch_sample`, and `touch_sample_multi` called by
-//! `services/touch/events.c`.
+//! `services/touch/events.rs`.
 //! The loader enables QUPv3 SE0 SPI0 clocks, muxes GPIO 0..3 / GPIO 80 / GPIO 86,
 //! calibrates the GENI SPI MISO sampling edge, uploads the ICNL9916C SRAM firmware,
 //! and boots the touch controller into Normal TCS mode.

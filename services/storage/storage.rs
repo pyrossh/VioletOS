@@ -387,7 +387,7 @@ const APP_WINDOW_SECTORS: usize = 128;
 /// boot after userdata is claimed, the move of the installed apps and the
 /// volume's making take minutes before the first request is read, and a
 /// supervisor waiting in that call stops its heartbeat, and with it the
-/// watchdog's kicks (platform/sel4/include/watchdog_gate.h).
+/// watchdog's kicks (services/touch/watchdog.rs).
 const READY_PAGE: *mut u32 = 0x0d34_0000 as *mut u32;
 /// "SERV" (supervisor.c STORAGE_SERVING).
 const SERVING: u32 = 0x5652_4553;

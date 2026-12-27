@@ -291,8 +291,8 @@ static seL4_CPtr gpu_timer_note;
 #endif
 // The supervisor's heartbeat, in the last word of Touch's ring page (mapped
 // here at 0x0970a000 while it exists): counted on every health tick, and
-// Touch kicks the SoC watchdog only while it moves (platform/sel4/include/
-// watchdog_gate.h). A loop that stops (blocked in a call, in stop(), or kept
+// Touch kicks the SoC watchdog only while it moves (services/touch/
+// watchdog.rs). A loop that stops (blocked in a call, in stop(), or kept
 // off core 0) then ends in a reset, not a phone that answers nothing.
 #ifdef VIOLET_MOTO
 enum { TOUCH_RING_VA = 0x0970a000, TOUCH_HEARTBEAT = 1023 };
@@ -1617,7 +1617,7 @@ static void open_runtime(void) {
                           SEL4_DEPTH, seL4_CanWrite, OPEN_GPU_BADGE));
 #endif
 #if defined(VIOLET_MOTO) || defined(VIOLET_FOGONA) || (defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && !defined(VIOLET_TEST_ISOLATION))
-  // Touch interrupts (services/touch/events.c): the controller's interrupt line
+  // Touch interrupts (services/touch/events.rs): the controller's interrupt line
   // (Moto EINT 10 -> GIC 203; Fogona TLMM summary GPIO80 -> GIC 259; QEMU
   // PL011 UART0 RX/RT doorbell -> GIC 33) reaches Touch's bound notification.
   // Touch reads each report (or VSHM doorbell) as it arrives and signals

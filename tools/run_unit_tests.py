@@ -952,7 +952,6 @@ def integration_prep(out: Path, cas: CompileCAS, cc_bin: str, jobs: int) -> None
         "libpackagecrypto.a": bearssl_pkg_items(src),
         "libwifitls.a": bearssl_wifitls_items(src),
         "libbtcrypto.a": [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(src / "inc")])],
-        "libwatchdoggate.a": [(REPO / "tests/integration/kernel/watchdog_gate.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "platform/sel4/include")])],
         "libfogonausb.a": [(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])],
     }
 
@@ -1282,11 +1281,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         deps=["prep:bearssl"], priority=3,
     )
     dag.add(
-        "prep:libwatchdoggate",
-        lambda: cas.archive_c(cc_bin, [(REPO / "tests/integration/kernel/watchdog_gate.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "platform/sel4/include")])], int_out / "libwatchdoggate.a")[:2],
-        priority=3,
-    )
-    dag.add(
         "prep:libfogonausb",
         lambda: cas.archive_c(cc_bin, [(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])], int_out / "libfogonausb.a")[:2],
         priority=3,
@@ -1339,7 +1333,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                     ["--edition=2021", "--test", "-O", *ep, "tests/integration/main.rs",
                      "-L", str(int_out),
                      "-l", "static=packagecrypto", "-l", "static=btcrypto", "-l", "static=wifitls",
-                     "-l", "static=watchdoggate", "-l", "static=fogonausb",
+                     "-l", "static=fogonausb",
                      "--extern", f"violet_verify={int_out / 'libviolet_verify.rlib'}"],
                     outp, cwd=REPO, extra_env=env, cc_bin=cc_bin, mode=0o755,
                 )
@@ -1349,7 +1343,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         dag.add(
             cname,
             make_comp(extra, bin_path),
-            deps=["compile:libviolet_verify", "prep:libwifitls", "prep:libbtcrypto", "prep:libwatchdoggate", "prep:libfogonausb"],
+            deps=["compile:libviolet_verify", "prep:libwifitls", "prep:libbtcrypto", "prep:libfogonausb"],
             priority=1,
         )
         dag.add(

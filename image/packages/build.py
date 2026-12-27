@@ -543,7 +543,8 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
                     touch=repo / "services/touch/touch.rs",
                     spi=repo / "services/touch/spi.rs",
                 )
-            body = 'unsafe { extern "C" {fn touch_task();} touch_task(); }'
+            modules.update(events=repo / "services/touch/events.rs", watchdog=repo / "services/touch/watchdog.rs")
+            body = "events::touch_task()"
         if name == "storage":
             modules.update(
                 storage=repo / "services/storage/storage.rs",
@@ -611,9 +612,9 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "usb_coherent_shot"] if coherent_shot and name == "open" else []),
             *(["--cfg", "fogona_wlan"] if radio_objects and name in ("radio", "launcher") else []),
             *(["--cfg", "moto_touch_assets"] if target == "moto" and name == "touch" else []),
-            *(["--cfg", "moto_board"] if target=="moto" and name in ("power", "open", "launcher", "display", "procmgr", "files", "storage") else []),
-            *(["--cfg", "fogona_board"] if target=="fogona" and name in ("open", "procmgr", "files", "storage", "display") else []),
-            *(["--cfg", "pixel_board"] if target == "pixel" and name in ("open", "procmgr", "files", "storage", "display") else []),
+            *(["--cfg", "moto_board"] if target=="moto" and name in ("power", "open", "launcher", "display", "procmgr", "files", "storage", "touch") else []),
+            *(["--cfg", "fogona_board"] if target=="fogona" and name in ("open", "procmgr", "files", "storage", "display", "touch") else []),
+            *(["--cfg", "pixel_board"] if target == "pixel" and name in ("open", "procmgr", "files", "storage", "display", "touch") else []),
             *(["--cfg", "fogona_beam"] if target == "fogona" and name in ("open", "display")
               and env_snapshot.get("VIOLET_FOGONA_BEAM") == "1" else []),
             *(["--cfg", "band_over_app"] if name in ("open", "display") and (target in ("fogona", "pixel") or (target == "qemu" and env_snapshot.get("VIOLET_PHONE_BAND") == "1")) else []),

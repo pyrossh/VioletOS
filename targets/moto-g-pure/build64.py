@@ -259,9 +259,7 @@ def build(out, stock_path, probe_stage=None):
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
     board_spi = HERE / "spi_mmio.c"
     shims = []
-    for source in [REPO / "services/touch/events.c", REPO / "services/storage/storage_ipc.c",
-                   REPO / "platform/sel4/board/watchdog.c", board_spi,
-                   loader_dir / "strings.c"]:
+    for source in [board_spi, loader_dir / "strings.c"]:
         obj = out / ("component-" + source.name + ".o")
         run(common + incs + defines + ["-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
         shims.append(obj)

@@ -7,7 +7,6 @@ extern "C" {
     fn ticks() -> u32;
     static ticks_per_ms: u32;
     fn delay_ms(ms: u32);
-    fn watchdog_progress();
 }
 
 fn read(offset: u32) -> u32 {
@@ -20,7 +19,7 @@ pub fn wait(ms: u32) {
     unsafe { delay_ms(ms) }
 }
 pub fn progress() {
-    unsafe { watchdog_progress() }
+    crate::watchdog::progress()
 }
 fn configure() {
     write(0x18, 4);

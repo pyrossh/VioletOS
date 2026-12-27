@@ -14,7 +14,7 @@
 //!   (the handset kernel is not MCS): a whole gather took minutes, with the
 //!   Open Runtime waiting for it; now one part takes at most
 //!   seed::BUDGET_MS and the parts' credit adds up.
-//! - The watchdog's gate (platform/sel4/include/watchdog_gate.h) against a
+//! - The watchdog's gate (services/touch/watchdog.rs) against a
 //!   model of the watchdog chain: with the supervisor's loop stopped, the
 //!   chain alone kept the phone from resetting; the supervisor's heartbeat
 //!   gate turns that into a reset. And the first boot after userdata is
@@ -403,16 +403,10 @@ fn the_seed_keeps_its_credit_from_part_to_part() {
 
 // ---- The watchdog chain ----
 
-#[repr(C)]
-#[derive(Default)]
-struct Gate {
-    seen: u32,
-    since: u32,
-}
-extern "C" {
-    fn violet_watchdog_gate_open(g: *mut Gate, beat: u32, now: u32, limit: u32) -> i32;
-    fn violet_watchdog_gate_ms() -> u32;
-}
+#[path = "../../../services/touch/watchdog.rs"]
+#[allow(dead_code)]
+mod watchdog;
+use watchdog::{Gate, GATE_MS};
 
 /// What the supervisor's loop is doing at a time (ms).
 #[derive(Clone, Copy, PartialEq)]
@@ -437,7 +431,7 @@ const TOPRGU: [u64; 2] = [LK_TOPRGU_MS, DUAL_TOPRGU_MS];
 /// The handset's chain, in 10 ms steps: the supervisor counts its
 /// heartbeat (supervisor.c TOUCH_HEARTBEAT); the Open Runtime's loop asks
 /// Display, which asks Touch, every 500 ms (runtime/open/mod.rs
-/// `liveness`); Touch kicks TOPRGU at most every 100 ms (watchdog.c),
+/// `liveness`); Touch kicks TOPRGU at most every 100 ms (watchdog.rs),
 /// through the gate when `gated`; TOPRGU resets the phone `toprgu_ms`
 /// after its last kick. USB Diagnostics hands request 0x6c to the
 /// supervisor at `usb_ms` and waits for its answer. Returns when the phone
@@ -445,7 +439,7 @@ const TOPRGU: [u64; 2] = [LK_TOPRGU_MS, DUAL_TOPRGU_MS];
 fn chain(total_ms: u64, sup: &dyn Fn(u64) -> Sup, gated: bool, usb_ms: u64, toprgu_ms: u64) -> (Option<u64>, bool) {
     const TICKS_PER_MS: u32 = 13_000;
     let ticks = |ms: u64| (ms * TICKS_PER_MS as u64) as u32; // the 32-bit counter, wrapping
-    let limit = unsafe { violet_watchdog_gate_ms() } * TICKS_PER_MS;
+    let limit = GATE_MS * TICKS_PER_MS;
     let (mut gate, mut beat) = (Gate::default(), 0u32);
     let (mut last_kick, mut last_reload, mut answered) = (0u64, 0u32, false);
     let mut last_tick = 0u64;
@@ -478,7 +472,7 @@ fn chain(total_ms: u64, sup: &dyn Fn(u64) -> Sup, gated: bool, usb_ms: u64, topr
         if ms % 500 == 0 {
             // Touch serves the sample: watchdog_progress.
             let now = ticks(ms);
-            let open = !gated || unsafe { violet_watchdog_gate_open(&mut gate, beat, now, limit) } != 0;
+            let open = !gated || gate.open(beat, now, limit);
             if open && now.wrapping_sub(last_reload) >= 100 * TICKS_PER_MS {
                 last_reload = now;
                 last_kick = ms;
@@ -503,8 +497,8 @@ fn a_stopped_supervisor_loop_ends_in_a_reset_not_an_hour_of_silence() {
         // phone had neither answered nor reset.
         assert_eq!(chain(hour, &sup, false, 45_000, toprgu), (None, false));
         // Now: Touch stops kicking once the heartbeat has not moved for
-        // WATCHDOG_GATE_MS, and the watchdog resets the phone.
-        let gate = unsafe { violet_watchdog_gate_ms() } as u64;
+        // GATE_MS, and the watchdog resets the phone.
+        let gate = GATE_MS as u64;
         let (reset, answered) = chain(hour, &sup, true, 45_000, toprgu);
         let reset = reset.expect("the phone resets");
         assert!(!answered);
@@ -514,7 +508,7 @@ fn a_stopped_supervisor_loop_ends_in_a_reset_not_an_hour_of_silence() {
 
 #[test]
 fn a_healthy_supervisor_is_never_reset_by_its_gate() {
-    let gate = unsafe { violet_watchdog_gate_ms() } as u64;
+    let gate = GATE_MS as u64;
     // Two hours (the 13 MHz counter wraps every 330 s): frozen to idle for
     // ten minutes (its tick every 500 ms), a slow call of its own (an
     // update's digest, a catalog commit) of 20 s, a minute asleep in RAM.

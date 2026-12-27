@@ -94,8 +94,7 @@ def build(out, skip_apps=False):
     os.environ["VIOLET_FIRMWARE_RS"] = str(out / "firmware.rs")
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
     shims = []
-    for source in (HERE / "poweroff.c", REPO / "services/touch/events.c", REPO / "services/storage/storage_ipc.c",
-                   REPO / "platform/sel4/board/watchdog.c", strings):
+    for source in (HERE / "poweroff.c", strings):
         shims.append(out / f"component-{source.name}.o")
         run([*common, *incs, *defines, "-DVIOLET_COMPONENT", *includes, "-c", source, "-o", shims[-1]])
     packages.components(

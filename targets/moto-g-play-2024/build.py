@@ -593,9 +593,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     shims = []
     for source in [
         HERE / "poweroff.c",
-        REPO / "services/touch/events.c",
-        REPO / "services/storage/storage_ipc.c",
-        REPO / "platform/sel4/board/watchdog.c",
         loader_dir / "strings.c",
     ]:
         obj = out / ("component-" + source.name + ".o")

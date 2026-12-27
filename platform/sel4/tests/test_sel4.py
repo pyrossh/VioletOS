@@ -18,7 +18,7 @@ sys.path[:0] = [str(ROOT / "platform/sel4"), str(ROOT / "tools")]
 import sel4_numbers  # noqa: E402
 import violet_toolchain as tc  # noqa: E402
 
-KERNEL = ROOT / "build/sel4/qemu-aarch64/kernel"
+KERNEL = ROOT / "build/sel4/qemu64/kernel"  # what `make kernel` builds, in CI too
 
 
 def kernel_tools():

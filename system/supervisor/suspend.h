@@ -11,7 +11,7 @@
 //    (SUSPEND_DEFERRED). The cable's run of sleeps (bring-up) is made as
 //    asked, deadlines served late.
 //  - TOPRGU, the SoC watchdog (LK leaves it on; Touch kicks it, while this
-//    supervisor's heartbeat moves: watchdog_gate.h): for every
+//    supervisor's heartbeat moves: watchdog.rs): for every
 //    sleep it is set to 31 s, on, in reset mode, so a sleep that does not
 //    come back resets the phone. Afterwards it is put back as it was and
 //    kicked, unless the kernel lost a parked core (suspend_lost): then it
