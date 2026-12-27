@@ -3466,7 +3466,7 @@ impl Runtime {
             Some("location") if words.next().is_none() && self.foreground == Some(i) && self.focused && !super::trusted_ui::covers() => self.location.read(i, sys::now_ns()),
             Some("location") => String::from("unavailable\n"),
             // What the phone is (Settings › About › Device).
-            Some("device") if words.next().is_none() => line_nl(device_label(cfg!(fogona_board), cfg!(moto_board))),
+            Some("device") if words.next().is_none() => line_nl(device_label(cfg!(any(fogona_board, pixel_board)), cfg!(moto_board))),
             Some("apps") => {
                 self.set_foreground(None);
                 self.shell.dirty = true;
@@ -4730,7 +4730,7 @@ impl Runtime {
             (" focused=", (self.focused && self.foreground == Some(i)) as u64),
             (" listening=", self.background_listener().is_some() as u64),
             (" paired=", self.agent_paired() as u64),
-            (" emulator=", (!cfg!(any(moto_board, fogona_board))) as u64),
+            (" emulator=", (!cfg!(any(moto_board, fogona_board, pixel_board))) as u64),
         ]);
         // The board this runtime was built for, as the Mac names it: an app is
         // built once for all of them, so only the runtime can say.
@@ -4738,6 +4738,8 @@ impl Runtime {
             " board=pure"
         } else if cfg!(fogona_board) {
             " board=fogona"
+        } else if cfg!(pixel_board) {
+            " board=pixel"
         } else {
             " board=qemu"
         });

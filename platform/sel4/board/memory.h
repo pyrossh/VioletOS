@@ -29,10 +29,16 @@ volatile unsigned long stop_caller;
 #ifdef VIOLET_FOGONA
 extern void fogona_on_stop(void);
 #endif
+#ifdef VIOLET_PIXEL
+static void pixel_on_stop(void);
+#endif
 __attribute__((noinline)) static void stop(void) {
     if(!stop_caller) stop_caller=(unsigned long)__builtin_return_address(0);
 #ifdef VIOLET_FOGONA
     fogona_on_stop();
+#endif
+#ifdef VIOLET_PIXEL
+    pixel_on_stop();
 #endif
     for (;;) seL4_Yield();
 }
@@ -74,6 +80,15 @@ static void skip_to(unsigned i,seL4_Word pa) {
         cursor[i]+=(seL4_Word)1<<b;
     }
 }
+// The emulator's RAM addresses are the names of the pages services share. On
+// the Pixel 10a those pages are elsewhere (targets/pixel-10a/memory.rs
+// FROM_QEMU), and only here is that said.
+#ifdef VIOLET_PIXEL
+enum { PIXEL_FROM_QEMU = 0x7b000000 };
+static seL4_Word board_pa(seL4_Word pa) { return pa >= 0x40000000 && pa < 0x60000000 ? pa + PIXEL_FROM_QEMU : pa; }
+#else
+#define board_pa(pa) (pa)
+#endif
 // The device untyped holding [pa, pa + 2^bits) whose cursor has not passed pa.
 static unsigned device_index(seL4_Word pa,unsigned bits) {
     seL4_Word size=(seL4_Word)1<<bits;
@@ -90,6 +105,7 @@ static unsigned device_index(seL4_Word pa,unsigned bits) {
 // sit in consecutive slots (window_first), then each mapped.
 static void *map_device_rights(seL4_Word pa,seL4_Word va,unsigned bits,seL4_CapRights_t rights) {
     seL4_Word size=(seL4_Word)1<<bits;
+    pa=board_pa(pa);
     if((pa|va)&(size-1)) stop();
     unsigned i=device_index(pa,bits), k=frame_size(bits,pa|va), piece=vm_frame_bits[k];
     unsigned count=1u<<(bits-piece);
@@ -115,6 +131,7 @@ static void *map_device_rights(seL4_Word pa,seL4_Word va,unsigned bits,seL4_CapR
     return (void *)va;
 }
 seL4_CPtr device_untyped(seL4_Word pa,unsigned bits) {
+    pa=board_pa(pa);
     if(pa&(((seL4_Word)1<<bits)-1)) stop();
     unsigned i=device_index(pa,bits);
     skip_to(i,pa);

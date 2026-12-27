@@ -349,6 +349,14 @@ impl Client {
         }
     }
 
+    /// What the phone's own clock said before the system started, as the time when the monotonic
+    /// clock was at 0. It holds until a server answers, and only if a server could have said it.
+    pub fn own_clock(&mut self, base_ns: u64) {
+        if (self.min_unix_ns..self.max_unix_ns).contains(&base_ns) {
+            self.wall.base_ns = base_ns;
+        }
+    }
+
     pub fn poll(&mut self, now_ns: u64, online: bool) -> Do {
         if let Some(r) = &self.round {
             let answered = r.servers.iter().all(|s| matches!(s, Server::Closed { .. }));

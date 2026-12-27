@@ -92,6 +92,9 @@ SOURCE = """
 struct device_page devices[] = {
     {TOUCH, 0x09000000, 0x09003000, 0},   {RADIO, 0x09010000, 0x09004000, 0},
     // {POWER, 0x0dead000, 0x09000000, 0},  a commented-out row
+#ifdef VIOLET_PIXEL
+    {POWER, 0x108d0000, 0x09002000, 0},
+#endif
     {0, 0x0a003000, 0x0a003000, 0}, {OPEN_RT, 0x49230000, 0x09400000, 0, 16}};
 #ifdef VIOLET_QEMU
   device(0, 0x49300000, 0x09100000, 12);
@@ -139,7 +142,7 @@ class Supervisor(unittest.TestCase):
     def test_windows_are_read_from_each_boards_part_of_the_source(self):
         windows = boards.supervisor_windows(SOURCE)
         key = lambda pa, owner, va, bits=12, frames=1, rights="rw": (pa, owner, va, bits, frames, rights)
-        # QEMU: its own calls, the unconditional one, then the devices[] rows.
+        # QEMU: its own calls, the unconditional one, then the devices[] rows, without another board's.
         self.assertEqual([boards.window_key(w) for w in windows["qemu64"]], [
             key(0x49300000, "supervisor", 0x09100000), key(0x12345000, "supervisor", 0x09000000),
             key(0x09000000, "touch", 0x09003000), key(0x09010000, "radio", 0x09004000),

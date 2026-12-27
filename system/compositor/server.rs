@@ -939,7 +939,8 @@ impl Display {
             kek: [0; 16],
             front_pid: 0,
             bt_state: 0,
-            brightness: 100,
+            // (the Pixel's panel is an OLED three times as bright: half, as its bootloader starts it)
+            brightness: if cfg!(pixel_board) { 50 } else { 100 },
             screen_share: None,
             system: None,
             usb_word: None,

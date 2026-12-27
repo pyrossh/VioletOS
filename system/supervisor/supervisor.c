@@ -225,11 +225,14 @@ static seL4_CPtr display_note;
 // emulator's 384 MiB pool (an 8 MiB table: a slot is 32 bytes), 2^20 for the
 // Moto G Pure's 2 GiB (32 MiB, from the kernel's RAM at 0x80000000,
 // platform/sel4/board/moto_pool.h), and 2^20 for Fogona's 2 GiB (32 MiB, from
-// 0xc2000000, targets/moto-g-play-2024/board.dts). OPEN_BITS, the Open
+// 0xc2000000, targets/moto-g-play-2024/board.dts) and the Pixel 10a's (32 MiB,
+// from 0xa2000000, targets/pixel-10a/board.dts). OPEN_BITS, the Open
 // Runtime's own: 2^14 (pages.rs RUNTIME_CNODE_BITS), no pool page in it.
-#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA)
+#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && !defined(VIOLET_PIXEL)
 enum { PROCMGR_BITS = 18 };
 #elif defined(VIOLET_MOTO)
+enum { PROCMGR_BITS = 20 };
+#elif defined(VIOLET_FOGONA)
 enum { PROCMGR_BITS = 20 };
 #else
 enum { PROCMGR_BITS = 20 };
@@ -295,6 +298,8 @@ static unsigned heartbeat;
 #endif
 #ifdef VIOLET_FOGONA
 enum { TOUCH_GIC_IRQ = 259, TOUCH_INJECT_BADGE = 1u << 21, TOUCH_EVENT_PRIORITY = 151 };
+#elif defined(VIOLET_PIXEL)
+enum { TOUCH_GIC_IRQ = 32, TOUCH_EVENT_PRIORITY = 151, TOUCH_RING_VA = 0x0c0e0000 };
 #elif defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && !defined(VIOLET_TEST_ISOLATION)
 enum { TOUCH_GIC_IRQ = 33, TOUCH_EVENT_PRIORITY = 151, TOUCH_RING_VA = 0x0c0e0000 };
 #else
@@ -1078,6 +1083,9 @@ struct device_page {
   unsigned pieces, piece_bits;
 };
 static struct device_page devices[] = {
+#ifdef VIOLET_PIXEL
+#include "pixel_devices.h" // its registers, in place of the emulator's
+#else
     {TOUCH, 0x09000000, 0x09003000, 0},   {RADIO, 0x09010000, 0x09004000, 0},
 #if !defined(VIOLET_FOGONA)
     // The Mac emulator's frame doorbell (docs/design/doorbell-frame-signaling.md):
@@ -1088,17 +1096,25 @@ static struct device_page devices[] = {
 #endif
     {STORAGE, 0x0a000000, 0x0a000000, 0}, {RADIO, 0x0a001000, 0x09001000, 0},
     {RADIO, 0x0a002000, 0x09003000, 0},   {0, 0x0a003000, 0x0a003000, 0},
-    {TOUCH, 0x49000000, 0x09005000, 0},   {RADIO, 0x49001000, 0x09000000, 0},
-    {POWER, 0x49002000, 0x09000000, 0},
+#endif
+    // From here on shared pages (board_pa, memory.h).
+    {TOUCH, 0x49000000, 0x09005000, 0},
+#ifndef VIOLET_PIXEL
+    {RADIO, 0x49001000, 0x09000000, 0},   {POWER, 0x49002000, 0x09000000, 0},
+#endif
     // The device root key blob (tools/root_key.py), for Storage alone.
     {STORAGE, 0x49003000, 0x0b004000, 0},
-#if !defined(VIOLET_FOGONA)
+#ifdef VIOLET_PIXEL
+    // What the phone's own clock said, from the loader. Read-only.
+    {OPEN_RT, 0x49100000, 0x09500000, 0},
+#endif
+#if !defined(VIOLET_FOGONA) && !defined(VIOLET_PIXEL)
     // The frame doorbell's parameter page (Display, read-only): word 0 is
     // "BEL1" when the host armed the doorbell this boot, 0 otherwise. Nothing
     // else is in the page and nothing else reads it.
     {DISPLAY, 0x49005000, 0x09841000, 0},
 #endif
-#if !defined(VIOLET_FOGONA)
+#if !defined(VIOLET_FOGONA) && !defined(VIOLET_PIXEL)
     // Not on Fogona, whose socket pages are at 0x09400000-0x0964d000.
     // Installs from the Mac (tools/emulator_push.py, run.py
     // VIOLET_EMULATOR_BUNDLE): the handset's USB install window, a control
@@ -1136,6 +1152,7 @@ static struct device_page devices[] = {
     {AUDIO, 0x491b0000, 0x09110000, 0, 16},
     {AUDIO, 0x491c0000, 0x09120000, 0, 16},
 #endif
+#ifndef VIOLET_PIXEL
     {STORAGE, 0x49200000, 0x0b000000, 0},
     {RADIO, 0x49201000, 0x09002000, 0},   {RADIO, 0x49202000, 0x09005000, 0},
     {0, 0x49203000, 0x0b003000, 0},
@@ -1147,6 +1164,7 @@ static struct device_page devices[] = {
     {AUDIO, 0x4920c000, 0x09008000, 0},
     // and the two-page microphone ring.
     {AUDIO, 0x4920d000, 0x09009000, 0}, {AUDIO, 0x4920e000, 0x0900a000, 0},
+#endif
     // Open Runtime log ring: what open apps write to stdout and stderr.
     {OPEN_RT, 0x49220000, 0x09000000, 0},
     // Open apps' sockets ("NET2", runtime/open/net.rs), served by the emulator's
@@ -1618,6 +1636,9 @@ static void procmgr_setup(struct task *t, struct task *pm) {
   pm_status_view = true;
 #endif
 }
+#ifdef VIOLET_PIXEL
+#include "pixel_supervisor.h"
+#endif
 #ifdef VIOLET_FOGONA
 #include "fogona_supervisor.h"
 // MDSS VSync interrupt (SM6225 GIC SPI 186 -> INTID 218, level-high) for
@@ -1819,7 +1840,7 @@ static void open_runtime(void) {
         } else {
           grant(&procs[TOUCH].task, TOUCH_SLOT_OPEN, wake, OPEN_TOUCH_BADGE, false);
         }
-#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA)
+#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && !defined(VIOLET_PIXEL)
         grant(&procs[TOUCH].task, TOUCH_SLOT_SHM_WAKE, wake, OPEN_SHM_BADGE, false);
 #endif
 #ifdef VIOLET_FOGONA
@@ -1880,6 +1901,11 @@ static void open_runtime(void) {
   for (unsigned off = 0; off < 0x06000000; off += 0x01000000)
     map_device_rights(0x4a000000 + off, 0x10000000 + off, 24, seL4_CanRead);
   device_attrs = 0;
+#ifdef VIOLET_PIXEL
+  open_surface(0x58000000, 0);
+  open_surface(0x58800000, 1);
+  pixel_pool();
+#else
   // 128 MiB at 0x50000000 (the block ends at a hole at 0x5f000000) and 256 MiB
   // at 0x60000000, below the framebuffer. The Open Runtime cuts them into pages.
   give_pm(PM_SLOT_POOL, device_untyped(0x50000000, 27));
@@ -1901,6 +1927,7 @@ static void open_runtime(void) {
   check(seL4_CNode_Copy(t->caps, OPEN_SLOT_HOTSWAP, OPEN_BITS, seL4_CapInitThreadCNode, WINDOW_FIRST, SEL4_DEPTH,
                         seL4_CanRead));
   give_pm(PM_SLOT_POOL + 1, device_untyped(0x60000000, 28));
+#endif
 #endif
 #else
   // The loader leaves "OPEN" at 0x43ffffec after staging the image at
@@ -2492,6 +2519,9 @@ static void wire(void) {
               d.pa == 0x49121000 || d.pa == 0x49124000 ||
               (d.pa >= 0x49140000 && d.pa <= 0x49180000) ||
               d.pa == 0x491a0000;
+#ifdef VIOLET_PIXEL
+    ro |= pixel_read_only(d.pa);
+#endif
     seL4_CapRights_t rights = ro ? seL4_CanRead : seL4_AllRights;
     seL4_ARM_VMAttributes attrs = seL4_ARM_ExecuteNever;
     if (d.pa >= 0x40000000) attrs |= seL4_ARM_PageCacheable;
@@ -2842,6 +2872,8 @@ static void wire(void) {
 #endif
 #ifdef VIOLET_FOGONA
   fogona_display_map();
+#elif defined(VIOLET_PIXEL)
+  pixel_wire();
 #else
   device_attrs = seL4_ARM_PageCacheable;
   for (unsigned off = first; off < 720 * 1600 * 4; off += 65536)
@@ -2906,6 +2938,9 @@ static void dismantle(void) {
     seL4_CNode_Delete(seL4_CapInitThreadCNode, fg_mdss_irq_handler, SEL4_DEPTH);
     fg_mdss_irq_handler = 0;
   }
+#endif
+#ifdef VIOLET_PIXEL
+  pixel_release();
 #endif
 }
 unsigned ticks_per_ms;
@@ -3625,6 +3660,9 @@ void root_main(seL4_BootInfo *bi) {
 #ifdef VIOLET_FOGONA
         fogona_watchdog_tick();
 #endif
+#ifdef VIOLET_PIXEL
+        pixel_log();
+#endif
 #ifdef VIOLET_MOTO
         // Never 0, which Touch reads as no heartbeat at all.
         if (touch_heartbeat) *touch_heartbeat = ++heartbeat ? heartbeat : ++heartbeat;
@@ -3722,6 +3760,9 @@ void root_main(seL4_BootInfo *bi) {
           if (pm[PM_PANIC] == PM_PANIC_MAGIC)
             for (unsigned i = 0; i < 4; i++) last_fault[2 + i] = pm[PM_PANIC + 1 + i];
         }
+#ifdef VIOLET_PIXEL
+        pixel_fault();
+#endif
 #ifdef VIOLET_MOTO
         // For USB Diagnostics (request 0x59, "VAR1"), words 55-60.
         for (unsigned i = 0; i < 6; i++) ((volatile unsigned *)0x09202000)[55 + i] = last_fault[i];

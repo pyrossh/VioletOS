@@ -60,7 +60,7 @@ const OPEN_RUNTIME: u32 = 9;
 /// twelve apps from the 32 MiB its kernel memory gives).
 /// (Not 2 MiB there for more processes: with it a browser's render process
 /// ran out of page tables at 250 MiB resident, its layout being sparse.)
-const APP_KERNEL_BITS: u32 = if cfg!(any(moto_board, fogona_board)) { 22 } else { 21 };
+const APP_KERNEL_BITS: u32 = if cfg!(any(moto_board, fogona_board, pixel_board)) { 22 } else { 21 };
 /// Its own boot heap, before the pool is cut: nothing is allocated until
 /// its pool heap is there, but a failed step may log or free a slot.
 static mut BOOT_HEAP: [u64; 128] = [0; 128];

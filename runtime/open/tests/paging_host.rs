@@ -964,14 +964,14 @@ fn the_shipped_cspaces_hold_every_page_one_mapping_of_each_and_the_objects() {
         assert!(need <= 1 << bits, "board {board}: {need} slots needed, 2^{bits} made");
     }
     // The supervisor makes the process manager's CSpace those sizes
-    // (PROCMGR_BITS: emulator, then the two handsets), and the Open Runtime's its own
+    // (PROCMGR_BITS: emulator, then the handsets), and the Open Runtime's its own
     // small one (OPEN_BITS, pages.rs RUNTIME_CNODE_BITS).
     let c = include_str!("../../../system/supervisor/supervisor.c");
     let bits = |name: &str| -> Vec<u32> {
         let at = format!("enum {{ {name} = ");
         c.match_indices(at.as_str()).map(|(i, m)| c[i + m.len()..].split(' ').next().unwrap().parse().unwrap()).collect()
     };
-    assert!(c.contains("#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA)\nenum { PROCMGR_BITS = "), "the emulator's PROCMGR_BITS comes first");
+    assert!(c.contains("#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && !defined(VIOLET_PIXEL)\nenum { PROCMGR_BITS = "), "the emulator's PROCMGR_BITS comes first");
     assert_eq!(bits("PROCMGR_BITS"), pages::BOARD_CNODE_BITS, "supervisor.c PROCMGR_BITS and pages.rs disagree");
     assert_eq!(bits("OPEN_BITS"), [pages::RUNTIME_CNODE_BITS], "supervisor.c OPEN_BITS and pages.rs RUNTIME_CNODE_BITS disagree");
     // Fogona's pool: 2.0 GiB across 6 pieces matching fg_pool[] in fogona_supervisor.h,

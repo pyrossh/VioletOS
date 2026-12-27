@@ -4,7 +4,7 @@
 //! as "time" in /dev/violet/sys.
 //!
 //! Until a network answers, the clock is the image's build time plus the
-//! time since boot, as before. Phone Internet has no UDP, so the clock is
+//! time since boot, or on the Pixel 10a the phone's own. Phone Internet has no UDP, so the clock is
 //! not set over it. A request is timed from when it is queued for Radio and
 //! its reply when the runtime next polls (at most 50 ms later); the timed
 //! request goes to an address, so no name lookup is in between.
@@ -24,11 +24,30 @@ fn build_epoch() -> u64 {
     option_env!("VIOLET_BUILD_EPOCH").and_then(|s| s.parse().ok()).unwrap_or(1_795_000_000)
 }
 
+/// The Pixel 10a's loader reads the clock that goes on while the phone is off, and leaves here
+/// what UTC was, in nanoseconds, when the counter was at 0 (targets/pixel-10a/loader).
+#[cfg(pixel_board)]
+fn own_clock() -> Option<u64> {
+    const OWN_CLOCK: *const [u64; 2] = 0x0950_0000 as *const [u64; 2];
+    let [name, base_ns] = unsafe { OWN_CLOCK.read_volatile() };
+    (name == u64::from_le_bytes(*b"OWNCLOCK")).then_some(base_ns)
+}
+#[cfg(not(pixel_board))]
+fn own_clock() -> Option<u64> {
+    None
+}
+
 // The Open Runtime is single-threaded.
 static mut STATE: Option<State> = None;
 fn state() -> &'static mut State {
     let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
-    state.get_or_insert_with(|| State { client: Client::new(build_epoch()), slot: None })
+    state.get_or_insert_with(|| {
+        let mut client = Client::new(build_epoch());
+        if let Some(base_ns) = own_clock() {
+            client.own_clock(base_ns);
+        }
+        State { client, slot: None }
+    })
 }
 
 #[cfg(fogona_board)]

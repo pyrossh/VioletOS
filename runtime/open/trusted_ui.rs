@@ -707,7 +707,7 @@ impl Runtime {
         if st().agent_paired.is_none() {
             st().agent_paired = Some(self.agent_paired());
         }
-        let host_demo = !cfg!(any(moto_board, fogona_board)) && st().agent_paired == Some(false);
+        let host_demo = !cfg!(any(moto_board, fogona_board, pixel_board)) && st().agent_paired == Some(false);
         let was_live = st().voice.active;
         let (mut v_flags, v_out, v_in) = voice_pack(now, host_demo);
         // A live call alone does not tell us who is recording. A second reader
@@ -775,7 +775,7 @@ impl Runtime {
         }
         let told = [key[0], key[1], key[2], key[3], counts, flags, voice_word, status, island, drop as u32];
         let sync_period = if !st().asleep && v_flags & VOICE_ACTIVE != 0 {
-            if cfg!(any(moto_board, fogona_board)) { 80_000_000 } else { 40_000_000 }
+            if cfg!(any(moto_board, fogona_board, pixel_board)) { 80_000_000 } else { 40_000_000 }
         } else {
             100_000_000
         };
@@ -1069,7 +1069,7 @@ impl Runtime {
                 "1|idle|0"
             } else if muted {
                 "1|muted|0"
-            } else if !cfg!(any(moto_board, fogona_board)) && st().agent_paired == Some(false) {
+            } else if !cfg!(any(moto_board, fogona_board, pixel_board)) && st().agent_paired == Some(false) {
                 "1|listening|65"
             } else if !was_active {
                 "1|connecting|0"

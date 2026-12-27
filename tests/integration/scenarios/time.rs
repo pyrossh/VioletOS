@@ -123,6 +123,23 @@ fn the_phone_sets_its_clock_and_an_apps_wall_clock_follows() {
 }
 
 #[test]
+fn the_phones_own_clock_holds_until_the_servers_answer() {
+    crate::kernel::reset();
+    // Five minutes slow: used at once, but not called set by a server.
+    let mut client = Client::new(BUILD);
+    client.own_clock((TRUE_NOW - 300) * SECOND);
+    assert_eq!((client.wall.now_ns(0), client.wall.synced), ((TRUE_NOW - 300) * SECOND, false));
+    assert_eq!(run(&mut client, &mut servers([Some(0); 3]), 20, true), 1);
+    assert!(client.wall.synced && error_ns(&client) < 50_000_000);
+    // Before the image was built, or decades after it, the clock was not set right.
+    for wrong in [0, BUILD - 1, BUILD + sntp::MAX_AGE_S] {
+        let mut client = Client::new(BUILD);
+        client.own_clock(wrong * SECOND);
+        assert_eq!(client.wall.now_ns(0), BUILD * SECOND, "{wrong}");
+    }
+}
+
+#[test]
 fn one_lying_server_does_not_move_the_clock() {
     crate::kernel::reset();
     let mut client = Client::new(BUILD);

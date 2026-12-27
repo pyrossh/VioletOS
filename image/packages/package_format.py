@@ -42,7 +42,7 @@ FACTORY_LIMIT = 0x1F0000
 
 def catalog_limit(target):
     """The largest installed catalog the supervisor of `target` boots."""
-    return {"moto": HANDSET_LIMIT, "qemu": QEMU_LIMIT}.get(target, LIMIT)
+    return {"moto": HANDSET_LIMIT, "qemu": QEMU_LIMIT, "pixel": QEMU_LIMIT}.get(target, LIMIT)
 
 
 HEADER = 24

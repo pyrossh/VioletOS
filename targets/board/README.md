@@ -7,7 +7,7 @@ One JSON file per board says what is true of that machine: its CPU, where its RA
 | [xt2163dl](xt2163dl.json) | The Moto G Pure handset (`make moto`). The check also compares its timer frequency with the kernel's. Its `cores` (8) is the count the kernel is built for ([SMP](../moto-g-pure/README.md#smp)). |
 | [qemu64](qemu64.json) | QEMU `virt` with the handset's memory map, four cores: the default test target ([qemu64](../qemu64/README.md)). |
 
-The Moto G Play 2024 has a device tree instead ([targets/moto-g-play-2024](../moto-g-play-2024/README.md)). Every board is ARM64, the only architecture VioletOS runs on: a file that says otherwise is refused.
+The Moto G Play 2024 has a device tree instead ([targets/moto-g-play-2024](../moto-g-play-2024/README.md)), and so does the experimental [Pixel 10a](../pixel-10a/README.md). Every board is ARM64, the only architecture VioletOS runs on: a file that says otherwise is refused.
 
 ```sh
 python3 targets/board/board.py list

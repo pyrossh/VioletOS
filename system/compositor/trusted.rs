@@ -25,17 +25,19 @@ pub const HEIGHT: u32 = 1600;
 /// The camera's reserved cue is a small, opaque disk in the centered status-bar gap.
 /// The lit ring keeps the same size. On the board with a transparent band, reserve
 /// another twelve pixels around the disk so a larger app-drawn ring sits apart.
+/// The Pixel 10a's hole is larger and lies lower (28 across from its middle, 41 down): the ring
+/// goes round it, and what would reach below the band is left out.
 pub const TRUST_RING_X: u32 = WIDTH / 2;
-pub const TRUST_RING_Y: u32 = 24;
-pub const TRUST_RING_RADIUS: u32 = 20;
-pub const TRUST_RING_GUARD_RADIUS: u32 = if cfg!(band_over_app) { 32 } else { TRUST_RING_RADIUS };
+pub const TRUST_RING_Y: u32 = if cfg!(pixel_board) { 41 } else { 24 };
+pub const TRUST_RING_RADIUS: u32 = if cfg!(pixel_board) { 35 } else { 20 };
+pub const TRUST_RING_GUARD_RADIUS: u32 = TRUST_RING_RADIUS + if cfg!(band_over_app) { 12 } else { 0 };
 pub const TRUST_RING_TOP: u32 = TRUST_RING_Y.saturating_sub(TRUST_RING_GUARD_RADIUS);
-pub const TRUST_RING_BOTTOM: u32 = TRUST_RING_Y + TRUST_RING_GUARD_RADIUS;
+pub const TRUST_RING_BOTTOM: u32 = if TRUST_RING_Y + TRUST_RING_GUARD_RADIUS < BAND_H { TRUST_RING_Y + TRUST_RING_GUARD_RADIUS } else { BAND_H };
 
 /// The columns of a circle in the camera gap at this row, using pixel centers.
 /// Returns a half-open span: the first included column and the first outside it.
 pub fn trust_circle_span(y: u32, radius: u32) -> Option<(u32, u32)> {
-    if y < TRUST_RING_Y.saturating_sub(radius) || y >= TRUST_RING_Y + radius {
+    if y < TRUST_RING_Y.saturating_sub(radius) || y >= (TRUST_RING_Y + radius).min(BAND_H) {
         return None;
     }
     let dy = (2 * y + 1).abs_diff(2 * TRUST_RING_Y);

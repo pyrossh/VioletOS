@@ -1,0 +1,56 @@
+/dts-v1/;
+/* Google Pixel 10a (stallion), Tensor G4: what the kernel itself uses. The
+ * numbers are the phone's own device tree's (README.md, "Where the numbers
+ * come from"). */
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&gic>;
+    compatible = "google,stallion", "google,zumapro";
+    chosen {
+        seL4,kernel-devices = &gic, &timer, &console;
+        stdout-path = &console;
+    };
+    /* Four Cortex-A520, three A720, one X4. */
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        cpu@0   { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x000>; };
+        cpu@100 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x100>; };
+        cpu@200 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x200>; };
+        cpu@300 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x300>; };
+        cpu@400 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x400>; };
+        cpu@500 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x500>; };
+        cpu@600 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x600>; };
+        cpu@700 { device_type = "cpu"; compatible = "arm,armv8"; enable-method = "psci"; reg = <0x0 0x700>; };
+    };
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+    /* The start of the 4 MiB the bootloader keeps over a restart (Linux's
+     * "ramoops"): Android shows it as /sys/fs/pstore/console-ramoops-0. */
+    console: pstore-console@fd3ff000 {
+        compatible = "violet,pstore-console";
+        reg = <0x0 0xfd3ff000 0x0 0x10000>;
+    };
+    /* The kernel's own RAM; every other page reaches the supervisor as a
+     * device page, by its address (pixel_supervisor.h). Also in kernel.patch
+     * (the kernel's window) and memory.rs (the loader's check). */
+    memory@a0000000 {
+        device_type = "memory";
+        reg = <0x0 0xa0000000 0x0 0x10000000>;
+    };
+    /* The redistributors stand 0x20000 apart, one for each core (a real phone's Linux log says
+     * "found redistributor 700 region 0:0x10520000"; the device tree's region is twice as large). */
+    gic: interrupt-controller@10400000 {
+        compatible = "arm,gic-v3";
+        #interrupt-cells = <3>;
+        interrupt-controller;
+        reg = <0x0 0x10400000 0x0 0x10000>, <0x0 0x10440000 0x0 0x100000>;
+    };
+    timer: timer {
+        compatible = "arm,armv8-timer";
+        interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;
+    };
+};

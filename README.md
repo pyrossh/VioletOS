@@ -2,7 +2,7 @@
 
 [![Runtime formally verified](https://github.com/Immortal-Protocols/VioletOS/actions/workflows/runtime-proofs.yml/badge.svg?branch=main)](https://github.com/Immortal-Protocols/VioletOS/actions/workflows/runtime-proofs.yml)
 
-VioletOS is a smartphone operating system built on the seL4 microkernel. VioletOS officially supports the Moto G Pure (XT2163DL) and Moto G Play 2024 (XT2413-2, RETUS). It also runs in QEMU on a Mac. All three run directly on seL4. Drivers and services are separate seL4 processes, mostly written in Rust. Apps come in two kinds:
+VioletOS is a smartphone operating system built on the seL4 microkernel. VioletOS officially supports the Moto G Pure (XT2163DL) and Moto G Play 2024 (XT2413-2, RETUS). It also runs in QEMU on a Mac. All three run directly on seL4. A port to the [Google Pixel 10a](targets/pixel-10a/README.md) is experimental: it has run only in an emulator of that phone. Drivers and services are separate seL4 processes, mostly written in Rust. Apps come in two kinds:
 
 - **System components** (the boot [launcher](apps/launcher/README.md)) are small `no_std` Rust programs that talk to **Runtime**, VioletOS's own app interface.
 - **Open apps** are ordinary Linux ARM programs, written in Rust, dropped into `/apps`. There is no Python or other script interpreter on the phone. The phone ships with [Home](apps/open/home), [Ladybird Browser](apps/open/ladybird/README.md), [Bitchat](apps/open/bitchat/README.md), [Violet Agent](apps/open/agent/README.md), Locomo Music and [Settings](apps/open/settings/README.md), all open apps written in Rust. Apps Violet Agent builds get their own icons on Home after these. The **Open Runtime** runs them unmodified by answering their Linux system calls. See the [Open Runtime](runtime/open/README.md) and its [RFC](docs/open-app-model-rfc.md).
@@ -156,6 +156,7 @@ targets/
   qemu/               QEMU backends (audio, power, touch fixture) and the QEMU test suites
   moto-g-play-2024/   Moto G Play image builder, Chipone touch, UFS storage and Qualcomm Wi-Fi
   moto-g-pure/        Moto G Pure backends: Wi-Fi driver, lwIP and WPA2, audio, eMMC, power; handset tests
+  pixel-10a/          Google Pixel 10a (experimental): loader, display, touch, power and image builder
   board/              Board descriptions (Moto G Pure, QEMU): memory map and device windows as data
   qemu64/             The QEMU target: the kernel's entry stub, a bootstrap task, and stack.py, the whole system for QEMU
   mac-simulator/      The native SDL simulator

@@ -14,6 +14,7 @@ mod procmgr;
 mod net;
 mod netbridge;
 mod ota;
+mod pixel;
 mod policy;
 mod power;
 mod suspend;

@@ -29,6 +29,9 @@ mod intf_beam;
 #[cfg(fogona_cached_scanout)]
 #[path = "../../targets/moto-g-play-2024/scanout_cache.rs"]
 mod scanout_cache;
+#[cfg(pixel_board)]
+#[path = "../../targets/pixel-10a/panel.rs"]
+mod panel;
 mod shm_touch;
 use display::{Hardware, CLASSIC_W, FLIP_LATE_MS, PIXELS, TAIL_WORDS};
 use scene::{Damage, Rect, SCREEN, W};
@@ -310,6 +313,10 @@ struct Board {
     /// QEMU: the host armed the frame doorbell this boot (`bell_probe`).
     #[cfg(frame_doorbell)]
     bell: bool,
+    /// Pixel 10a: the panel's own two buffers, brought up to date with the
+    /// scanout after each request.
+    #[cfg(pixel_board)]
+    panel: panel::Panel,
 }
 
 fn mdss_r32(addr: usize) -> u32 {
@@ -528,7 +535,26 @@ impl Board {
     }
 
     fn scanout_pending(&self) -> bool {
+        #[cfg(pixel_board)]
+        if self.panel.waiting() {
+            return true;
+        }
         self.fb_pending.is_some() || self.zc_pending.is_some()
+    }
+
+    /// Pixel 10a: one of the panel's frames began (`flush_panel` comes after it).
+    fn panel_frame(&mut self) {
+        #[cfg(pixel_board)]
+        {
+            self.panel.frame();
+            unsafe { irq_ack(SLOT_FRAME_IRQ) };
+        }
+    }
+
+    /// Pixel 10a: what was drawn goes to the panel, if it has a buffer free.
+    fn flush_panel(&mut self) {
+        #[cfg(pixel_board)]
+        self.panel.flush();
     }
 
     fn ensure_gpu_active(&mut self) -> bool {
@@ -1013,7 +1039,7 @@ impl Board {
 }
 
 fn ring(i: usize) -> u32 {
-    if cfg!(any(moto_board, fogona_board)) {
+    if cfg!(any(moto_board, fogona_board, pixel_board)) {
         unsafe { (RING as *const u32).add(i).read_volatile() }
     } else {
         0
@@ -1212,6 +1238,8 @@ impl Hardware for Board {
             }
             self.touched.add(y0, y1);
         }
+        #[cfg(pixel_board)]
+        self.panel.changed(y0, y1);
         // QEMU models no cache: its viewer reads guest memory as written.
         if !cfg!(moto_board) {
             return;
@@ -1387,6 +1415,10 @@ impl Hardware for Board {
             // to the blanking, then the controller as it was.
             self.lit_dsi = fg_dcs_brightness(percent.min(100) as u32);
             return;
+        }
+        #[cfg(pixel_board)]
+        {
+            self.lit_dsi = self.panel.brightness(percent as u32);
         }
         if !cfg!(moto_board) {
             return;
@@ -1690,6 +1722,10 @@ impl Board {
             }
             return (flipped, open_reclaimed);
         }
+        if cfg!(pixel_board) {
+            self.panel_frame();
+            return (false, false);
+        }
         self.frame_masked = true;
         self.frame_irqs = self.frame_irqs.wrapping_add(1);
         let status = ovl(OVL_INTSTA);
@@ -1873,7 +1909,7 @@ impl server::Board for Board {
         Message::new(0, 0, 0).call(SLOT_TOUCH)
     }
     fn sample_multi(&mut self) -> Option<server::TouchSample> {
-        if !cfg!(fogona_board) {
+        if !cfg!(any(fogona_board, pixel_board)) {
             let (x, y, down) = self.sample()?;
             let mut s = server::TouchSample {
                 x,
@@ -1954,6 +1990,8 @@ pub fn run() -> ! {
         shm: shm_touch::ShmTouch::new(),
         #[cfg(frame_doorbell)]
         bell: false,
+        #[cfg(pixel_board)]
+        panel: panel::Panel::start(),
     };
     #[cfg(frame_doorbell)]
     board.bell_probe();
@@ -1969,6 +2007,7 @@ pub fn run() -> ! {
     if board.engine.is_some() {
         board.want_frame_done(true);
     }
+    board.flush_panel();
     let timer = unsafe { timekeeper_live() } != 0;
     // The deadline asked for last (a later one need not be asked for again:
     // an early pass costs nothing).
@@ -2011,6 +2050,7 @@ pub fn run() -> ! {
             if wake_open || wake_open_flip || late_flipped {
                 unsafe { worker_signal(SLOT_OPEN_WAKE) };
             }
+            board.flush_panel();
             let now = board.now_ns();
             board.publish(&d, now);
             board.shm.publish(&d, now);
@@ -2018,6 +2058,7 @@ pub fn run() -> ! {
             continue;
         }
         d.call(&mut board, badge, m).reply();
+        board.flush_panel();
         // After the answer: the caller does not wait for the status page.
         let now = board.now_ns();
         board.publish(&d, now);

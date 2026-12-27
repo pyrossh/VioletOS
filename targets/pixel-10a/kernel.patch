@@ -1,0 +1,127 @@
+diff --git a/src/arch/arm/64/idle.c b/src/arch/arm/64/idle.c
+index 0e71036..2a56072 100644
+--- a/src/arch/arm/64/idle.c
++++ b/src/arch/arm/64/idle.c
+@@ -11,15 +11,12 @@
+ /** DONT_TRANSLATE */
+ void NORETURN NO_INLINE VISIBLE halt(void)
+ {
+-    /* halt is actually, idle thread without the interrupts */
+     MSR("daif", (DAIF_DEBUG | DAIF_SERROR | DAIF_IRQ | DAIF_FIRQ));
+-
+ #ifdef CONFIG_PRINTING
+-    printf("halting...");
+-#ifdef CONFIG_DEBUG_BUILD
+-    debug_printKernelEntryReason();
+-#endif
++    printf("halting -> PSCI reset...\n");
+ #endif
++    register unsigned long x0 __asm__("x0") = 0x84000009ul;
++    __asm__ volatile("dsb sy; smc #0" :: "r"(x0) : "memory");
+     idle_thread();
+     UNREACHABLE();
+ }
+diff --git a/src/arch/arm/64/kernel/vspace.c b/src/arch/arm/64/kernel/vspace.c
+index a686319..6ae1dd5 100644
+--- a/src/arch/arm/64/kernel/vspace.c
++++ b/src/arch/arm/64/kernel/vspace.c
+@@ -354,6 +354,15 @@ BOOT_CODE void map_kernel_physical_window(void)
+     /* map the kernel window using large pages */
+     vaddr = PPTR_BASE;
+     for (paddr = PADDR_BASE; paddr < PADDR_TOP; paddr += BIT(seL4_LargePageBits)) {
++#ifdef CONFIG_PLAT_PIXEL10A
++        /* Only the kernel's own 256 MiB (board.dts; build.py checks the two
++         * agree). Around them lies memory of the phone's other processors,
++         * which this one may not even read ahead from. */
++        if (paddr - PHYS_BASE_RAW >= UL_CONST(0x10000000)) {
++            vaddr += BIT(seL4_LargePageBits);
++            continue;
++        }
++#endif
+         armKSGlobalKernelPDs[GET_KPT_INDEX(vaddr, KLVL_FRM_ARM_PT_LVL(1))][GET_KPT_INDEX(vaddr,
+                                                                                          KLVL_FRM_ARM_PT_LVL(2))] = pte_pte_page_new(
+ #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
+diff --git a/src/arch/arm/machine/gic_v3.c b/src/arch/arm/machine/gic_v3.c
+index 1d9d09c..f5b87da 100644
+--- a/src/arch/arm/machine/gic_v3.c
++++ b/src/arch/arm/machine/gic_v3.c
+@@ -191,13 +191,13 @@ BOOT_CODE static void dist_init(void)
+     }
+ 
+     /* group 1 for non-secure */
+-    if (config_set(CONFIG_PLAT_QEMU_ARM_VIRT)) {
++    if (config_set(CONFIG_PLAT_QEMU_ARM_VIRT) || config_set(CONFIG_PLAT_PIXEL10A)) {
+         for (i = SPI_START; i < nr_lines; i += 32) {
+             gic_dist->igrouprn[(i / 32)] = IRQ_SET_ALL;
+         }
+     }
+ 
+-    gic_dist->ctlr = GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1NS;
++    gic_dist->ctlr = GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1NS | BIT(0);
+     gicv3_dist_wait_for_rwp();
+ 
+     /* Route all global IRQs to this CPU */
+@@ -322,7 +322,7 @@ BOOT_CODE static void gicr_init(void)
+      */
+     gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->icenabler0 = 0xffff0000;
+     gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->isenabler0 = 0x0000ffff;
+-    if (config_set(CONFIG_PLAT_QEMU_ARM_VIRT)) {
++    if (config_set(CONFIG_PLAT_QEMU_ARM_VIRT) || config_set(CONFIG_PLAT_PIXEL10A)) {
+         gic_rdist_sgi_ppi_map[CURRENT_CPU_INDEX()]->igroupr0 = IRQ_SET_ALL;
+     }
+ 
+@@ -435,8 +435,13 @@ void ipi_send_target(irq_t irq, word_t cpuTargetList)
+     word_t sgi1r[CONFIG_MAX_NUM_NODES];
+     word_t last_aff1 = 0;
+ 
++    /* VioletOS: all of them before the first is filled in. Cleared one at a time in the loop
++     * below, a core whose group comes after its own number (the Pixel 10a's core 0 is 0x400)
++     * was forgotten, and the others waited for it for ever. */
+     for (word_t i = 0; i < CONFIG_MAX_NUM_NODES; i++) {
+         sgi1r[i] = 0;
++    }
++    for (word_t i = 0; i < CONFIG_MAX_NUM_NODES; i++) {
+         if (cpuTargetList & BIT(i)) {
+             word_t mpidr = mpidr_map[i];
+             word_t aff1 = MPIDR_AFF1(mpidr);
+diff --git a/src/drivers/serial/config.cmake b/src/drivers/serial/config.cmake
+index 24b8080..1e80a5a 100644
+--- a/src/drivers/serial/config.cmake
++++ b/src/drivers/serial/config.cmake
+@@ -21,3 +21,4 @@ register_driver(compatibility_strings "amlogic,meson-gx-uart" PREFIX src/drivers
+                 CFILES "meson-gx-uart.c")
+ register_driver(compatibility_strings "st,stm32h7-uart" PREFIX src/drivers/serial
+                 CFILES "stm32h7-uart.c")
++register_driver(compatibility_strings "violet,pstore-console" PREFIX src/drivers/serial CFILES "violet-pstore.c")
+diff --git a/src/kernel/faulthandler.c b/src/kernel/faulthandler.c
+index 99df97e..77f4af3 100644
+--- a/src/kernel/faulthandler.c
++++ b/src/kernel/faulthandler.c
+@@ -170,4 +170,7 @@ void handleDoubleFault(tcb_t *tptr, seL4_Fault_t ex1)
+ #endif
+ 
+     setThreadState(tptr, ThreadState_Inactive);
++    /* VioletOS on the Pixel 10a: a trial slot has three starts; reset, so the
++     * bootloader falls back to Android by itself instead of a dead screen. */
++    halt();
+ }
+diff --git a/tools/hardware.yml b/tools/hardware.yml
+index 23e0252..d7e6fb5 100644
+--- a/tools/hardware.yml
++++ b/tools/hardware.yml
+@@ -160,6 +160,15 @@ devices:
+       - index: 0
+         kernel: WDT1_PPTR
+         user: true
++  # The first 64 KiB of the phone's reserved RAM console.
++  - compatible:
++      - violet,pstore-console
++    regions:
++      - index: 0
++        kernel: UART_PPTR
++        macro: CONFIG_PRINTING
++        user: true
++        kernel_size: 0x10000
+   # various serial consoles (`grep <compatible> serial/*`)
+   - compatible:
+       - amlogic,meson-gx-uart

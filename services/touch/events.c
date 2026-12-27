@@ -4,8 +4,15 @@
 #include "mcs.h"
 #include "watch.h"
 
+/* MULTI_TOUCH: the driver reports every finger. DOORBELL: the emulator's
+   touch events come with a doorbell of their own. */
+#if defined(VIOLET_FOGONA) || defined(VIOLET_PIXEL)
+#define MULTI_TOUCH 1
+#elif defined(VIOLET_QEMU) && !defined(VIOLET_MOTO)
+#define DOORBELL 1
+#endif
 enum { STATUS, SAMPLE, SAMPLE_MULTI, STATUS_BYTES = 40, MAX_MT_SLOTS = 6 };
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
 extern bool touch_sample_multi(unsigned *x, unsigned *y, bool *down, bool *any_down,
                                unsigned *primary_id, unsigned *slot_count,
                                unsigned *slot_words, unsigned max_slots);
@@ -22,7 +29,7 @@ extern bool touch_sample_inject(unsigned *x, unsigned *y, bool *down, bool *any_
                                 unsigned *slot_words, unsigned max_slots);
 extern bool touch_irq_still_low(void);
 #endif
-#if defined(VIOLET_QEMU) && !defined(VIOLET_MOTO) && !defined(VIOLET_FOGONA)
+#ifdef DOORBELL
 extern bool touch_irq_dbl_mode(void);
 extern void touch_irq_take_signals(bool *touch_wake, bool *shm_wake);
 #endif
@@ -40,6 +47,8 @@ static seL4_MessageInfo_t message(unsigned words) {
    (platform/sel4/include/watchdog_gate.h). */
 #ifdef VIOLET_FOGONA
 enum { EVENT_PRIORITY = 151, INJECT_BADGE = 1u << 21 };
+#elif defined(VIOLET_PIXEL)
+enum { EVENT_PRIORITY = 151 };
 #else
 enum { EVENT_PRIORITY = 150 };
 #endif
@@ -66,7 +75,7 @@ static void push_meta_at(unsigned x, unsigned y, bool down, bool any_down, bool 
 static void push_meta(unsigned x, unsigned y, bool down, bool any_down, bool has_id, unsigned primary_id) {
     push_meta_at(x, y, down, any_down, has_id, primary_id, ticks());
 }
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
 static unsigned pack_mt_mr0(bool valid, bool down, bool any_down, unsigned count, unsigned primary_id) {
     return (valid ? 1u : 0u)
          | (down ? 2u : 0u)
@@ -100,7 +109,7 @@ void touch_task(void) {
     bool irq = false, was_down = false;
     unsigned idle_irqs = 0, window_irqs = 0, window_start = ticks();
     unsigned last_x = ~0u, last_y = ~0u;
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
     unsigned last_primary_id = 0, last_mt_mr0 = 0, last_mt_mr1 = 0;
     unsigned last_mt_words[2 * MAX_MT_SLOTS] = {0};
     bool mt_seen = false;
@@ -112,7 +121,7 @@ void touch_task(void) {
     if (!error[0] && ring[0] == RING_GIVEN)
         watchdog_heartbeat(&ring[HEARTBEAT]);
 #endif
-#if defined(VIOLET_QEMU) && !defined(VIOLET_MOTO) && !defined(VIOLET_FOGONA)
+#ifdef DOORBELL
     irq = !error[0] && touch_irq_dbl_mode() && ring[0] == RING_GIVEN && touch_irq_start() && !seL4_IRQHandler_Ack(IRQ_SLOT);
 #else
     irq = !error[0] && ring[0] == RING_GIVEN && touch_irq_start() && !seL4_IRQHandler_Ack(IRQ_SLOT);
@@ -120,7 +129,7 @@ void touch_task(void) {
     if (irq) {
         ring[2] = 0;
         ring[3] = 0;
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
         ring[MT_HDR] = MT_MAGIC;
         ring[MT_HDR + 1] = 0;
         ring[MT_HDR + 2] = MT_CAP;
@@ -139,7 +148,7 @@ void touch_task(void) {
         watchdog_progress();
         bool handled_note = false;
         if (irq && (badge & IRQ_BADGE)) {
-#if defined(VIOLET_QEMU) && !defined(VIOLET_MOTO) && !defined(VIOLET_FOGONA)
+#ifdef DOORBELL
             if (touch_irq_dbl_mode()) {
                 handled_note = true;
                 ring[3] = ring[3] + 1;
@@ -187,13 +196,13 @@ void touch_task(void) {
                 }
             } else {
                 idle_irqs = 0;
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
                 for (unsigned round = 0; round < 8 && (round == 0 || touch_irq_take() || touch_irq_still_low()); round++) {
 #else
                 for (unsigned round = 0; round < 4 && (round == 0 || touch_irq_take()); round++) {
 #endif
                     unsigned sample_ticks = round == 0 ? irq_ticks : ticks();
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
                     unsigned x = 0, y = 0, primary_id = 0, count = 0, hx = 0, hy = 0;
                     bool down = false, any_down = false, handoff_up = false;
                     unsigned words[2 * MAX_MT_SLOTS] = {0};
@@ -279,7 +288,7 @@ void touch_task(void) {
             unsigned x = 0, y = 0, primary_id = 0, count = 0;
             bool down = false, any_down = false;
             unsigned words[2 * MAX_MT_SLOTS] = {0};
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
             bool valid = !error[0] && (irq
                 ? touch_sample_multi_liveness(&x, &y, &down, &any_down,
                                               &primary_id, &count, words, MAX_MT_SLOTS)
@@ -309,7 +318,7 @@ void touch_task(void) {
             IPC_REPLY(REPLY_SLOT, message(2 + 2 * count));
         } else {
             unsigned x=0,y=0; bool down=false;
-#ifdef VIOLET_FOGONA
+#ifdef MULTI_TOUCH
             bool valid = !error[0] && (irq
                 ? touch_sample_multi_liveness(&x, &y, &down, NULL, NULL, NULL, NULL, 0)
                 : touch_sample(&x,&y,&down));

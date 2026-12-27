@@ -15,20 +15,22 @@ pub const PAGE_OBJECT: Object = if PAGE_BITS == 12 { Object::SmallPage } else { 
 pub const PAGE_KIB: usize = PAGE >> 10;
 pub const MIB_PAGES: usize = (1 << 20) / PAGE;
 
-/// Per board, [emulator, Moto G Pure, Fogona]: the size of the process
+/// Per board, [emulator, Moto G Pure, Fogona, Pixel 10a]: the size of the process
 /// manager's CSpace (system/procmgr, which holds the pool; supervisor.c
 /// PROCMGR_BITS, the two must agree) and the sizes, as bit counts, of the
-/// pool untypeds the supervisor places at SLOT_POOL onwards (384 MiB, 2 GiB
-/// and 2 GiB). The Moto G Pure's are the pieces of
+/// pool untypeds the supervisor places at SLOT_POOL onwards (384 MiB, then
+/// 2 GiB on each phone). The Moto G Pure's are the pieces of
 /// platform/sel4/board/moto_pool.h, in its order; one the loader found
 /// reserved on a unit arrives as an empty slot, and its pages are left out. Fogona's are the 6 pieces of targets/moto-g-play-2024/fogona_supervisor.h
-/// (`fg_pool`).
-pub const BOARD_CNODE_BITS: [u32; 3] = [18, 20, 20];
+/// (`fg_pool`), the Pixel's four of 512 MiB (targets/pixel-10a/pixel_supervisor.h `pixel_pool`).
+pub const BOARD_CNODE_BITS: [u32; 4] = [18, 20, 20, 20];
 pub const BOARD_POOL_BITS_MOTO64: &[u32] =
     &[27, 27, 28, 28, 25, 28, 27, 26, 25, 24, 23, 24, 25, 26, 27, 27, 26, 25, 24, 23, 28];
 pub const BOARD_POOL_BITS_FOGONA: &[u32] = &[28, 29, 27, 27, 29, 29];
-pub const BOARD_POOL_BITS: [&[u32]; 3] = [&[27, 28], BOARD_POOL_BITS_MOTO64, BOARD_POOL_BITS_FOGONA];
-const BOARD: usize = if cfg!(fogona_board) {
+pub const BOARD_POOL_BITS: [&[u32]; 4] = [&[27, 28], BOARD_POOL_BITS_MOTO64, BOARD_POOL_BITS_FOGONA, &[29; 4]];
+const BOARD: usize = if cfg!(pixel_board) {
+    3
+} else if cfg!(fogona_board) {
     2
 } else if cfg!(moto_board) {
     1
@@ -88,7 +90,7 @@ pub const fn manager_heap_bytes(cnode_bits: u32, pool_pages: usize) -> usize {
 /// directly from VioletFS on eMMC and evicted after commit, 20 MiB easily
 /// holds all metadata, small files, and active write buffers while giving
 /// apps ~192 MiB of RAM.
-pub const FILES_HEAP_PAGES: usize = (if cfg!(fogona_board) { 64 } else if cfg!(moto_board) { 32 } else { 12 }) * MIB_PAGES;
+pub const FILES_HEAP_PAGES: usize = (if cfg!(any(fogona_board, pixel_board)) { 64 } else if cfg!(moto_board) { 32 } else { 12 }) * MIB_PAGES;
 /// Pool pages that are no app's: the three heaps.
 pub const KEPT_PAGES: usize = HEAP_PAGES + MANAGER_HEAP_PAGES + FILES_HEAP_PAGES;
 /// Where the bridge sees its heap (the pool's address of its first page).

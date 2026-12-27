@@ -198,6 +198,8 @@ _ASSIGN = re.compile(r"^\s*(?:unsigned\s+)?([A-Za-z_]\w*)\s*=\s*([0-9a-fA-FxXu\s
 _RIGHTS = {None: "rw", "seL4_AllRights": "rw", "seL4_CanRead": "r"}
 # The build defines exactly one of these per board (targets/qemu64/stack.py, targets/moto-g-pure/build64.py).
 BOARD_MACROS = {"qemu64": "VIOLET_QEMU", "xt2163dl": "VIOLET_MOTO"}
+# A board without a description here (targets/pixel-10a): what only its build compiles is no window of these two.
+OTHER_BOARDS = {"VIOLET_PIXEL"}
 
 
 def _value(expression, symbols):
@@ -219,7 +221,7 @@ def _condition(text, macros):
     def defined(name):
         if name in macros:
             return True
-        return False if name in BOARD_MACROS.values() else None
+        return False if name in BOARD_MACROS.values() or name in OTHER_BOARDS else None
     tokens = re.findall(r"defined\s*\(\s*\w+\s*\)|defined\s+\w+|&&|\|\||!|\(|\)|\w+|\S", text)
     position = 0
 
@@ -271,7 +273,7 @@ def board_lines(text, board):
 
     The preprocessor's state is followed (#if, #ifdef, #ifndef, #elif, #else,
     #endif, defined(), !, &&, ||). The board's own macro is defined and the
-    other board's is not; any other condition (a build option such as
+    other boards' are not; any other condition (a build option such as
     VIOLET_DEVELOPER_KEY) counts as possibly true, so every window some build
     of the board can map is included."""
     macros = {BOARD_MACROS[board]}
@@ -370,9 +372,9 @@ def supervisor_windows(text):
             depth += body.count("{") - body.count("}") if not header else line.count("{") - line.count("}")
             loops = [(loop, scope) for loop, scope in loops if scope != "line" and depth >= scope]
         windows[board] = found
-    table = re.search(r"devices\[\]\s*=\s*\{(.*?)\};", text, re.S)
+    table = re.search(r"devices\[\]\s*=\s*\{(.*?)\};", "\n".join(line for _, line in board_lines(text, "qemu64")), re.S)
     if table:
-        for owner, pa, va, bits in _QEMU_ROW.findall(re.sub(r"//[^\n]*", "", table[1])):
+        for owner, pa, va, bits in _QEMU_ROW.findall(table[1]):
             # Each row's frame is mapped into its process with all rights (wire()).
             windows["qemu64"].append({"owner": "supervisor" if owner == "0" else owner.lower(), "pa": int(pa, 16), "va": int(va, 16),
                                     "bits": int(bits or 12), "frames": 1, "rights": "rw"})

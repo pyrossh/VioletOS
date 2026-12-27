@@ -425,7 +425,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             # the Play display to keep the catalog inside the QEMU root window.
             or (target == "qemu" and name == "display" and env_snapshot.get("VIOLET_PHONE_BAND") == "1")
             or target == "moto"
-            or (target == "fogona" and name in ("fingerprint", "power", "touch", "storage", "radio", "display", "camera", "audio")) else "-Copt-level=s",
+            or (target in ("fogona", "pixel") and name in ("fingerprint", "power", "touch", "storage", "radio", "display", "camera", "audio")) else "-Copt-level=s",
             "-Clto=fat",
             # A component is under 1 MiB (package_window), so one instruction reaches
             # any of its addresses instead of two. Not the handsets' Radio, whose
@@ -437,7 +437,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "loop_meter"] if name == "open" and env_snapshot.get("VIOLET_LOOP_METER") == "1" else []),
             *(["--cfg", "heap_free"] if name == "procmgr" else []),
             "-Ccodegen-units=1",
-            *(["--cfg", "daily_audio", "--cfg", "fogona_speaker"] if audio_backend and name == "power" else []),
+            *(["--cfg", "daily_audio", "--cfg", "fogona_speaker"] if audio_backend and target == "fogona" and name == "power" else []),
             *(["--cfg", "fogona_dsp_protect"] if audio_backend and target == "fogona" and name == "audio" else []),
             *(["--cfg", "fogona_slot_health"] if target == "fogona" and name == "storage" else []),
             *(["--cfg", "fogona_power"] if target == "fogona" and name == "power" else []),
@@ -446,15 +446,16 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "moto_touch_assets"] if target == "moto" and name == "touch" else []),
             *(["--cfg", "moto_board"] if target=="moto" and name in ("power", "open", "launcher", "display", "procmgr", "files", "storage") else []),
             *(["--cfg", "fogona_board"] if target=="fogona" and name in ("open", "procmgr", "files", "storage", "display") else []),
+            *(["--cfg", "pixel_board"] if target == "pixel" and name in ("open", "procmgr", "files", "storage", "display") else []),
             *(["--cfg", "fogona_beam"] if target == "fogona" and name in ("open", "display")
               and env_snapshot.get("VIOLET_FOGONA_BEAM") == "1" else []),
-            *(["--cfg", "band_over_app"] if name in ("open", "display") and (target == "fogona" or (target == "qemu" and env_snapshot.get("VIOLET_PHONE_BAND") == "1")) else []),
+            *(["--cfg", "band_over_app"] if name in ("open", "display") and (target in ("fogona", "pixel") or (target == "qemu" and env_snapshot.get("VIOLET_PHONE_BAND") == "1")) else []),
             *(["--cfg", "fogona_fp_rpmb"] if target=="fogona" and name == "storage" and fingerprint_backend else []),
             *(["--cfg", "fp_service"] if name == "display" and fingerprint_backend is not None else []),
             *(["--cfg", "fogona_gpu"] if gpu_backend is not None and name == "display" else []),
             # A bench image: the GPU runs commands apps wrote (services/gpu/proto.rs `may`).
             *(["--cfg", "gpu_commands"] if gpu_bench and name in ("gpu", "open") else []),
-            *(["--cfg", "sha2_instructions"] if target=="fogona" and name == "open" else []),
+            *(["--cfg", "sha2_instructions"] if target in ("fogona", "pixel") and name == "open" else []),
             *(["--cfg", "motion_slow"] if name == "open" and env_snapshot.get("VIOLET_MOTION_SLOW") == "1" else []),
             *(["--cfg", "qemu_board"] if target=="qemu" and name in ("open", "display") else []),
             *(["--cfg", "qemu_vaud"] if target == "qemu" and name == "audio" else []),
@@ -476,11 +477,11 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
             *(["--cfg", "files_fault_probe"] if name in ("open", "files") and target == "qemu"
               and env_snapshot.get("VIOLET_RELEASE") != "1" else []),
             *(["--cfg", "boot_trace", "--cfg", "package_catalog"] if target == "moto" and name == "storage" else []),
-            *(["--cfg", "large_catalog"] if target == "qemu" and name == "storage" else []),
+            *(["--cfg", "large_catalog"] if target in ("qemu", "pixel") and name == "storage" else []),
             *(["--cfg", "disk_root_key"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "slot_mark"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "emmc_dma"] if target == "moto" and name == "storage" else []),
-            *(["--cfg", "disk_reports_aes"] if target in ("moto", "fogona") and name == "storage" else []),
+            *(["--cfg", "disk_reports_aes"] if target in ("moto", "fogona", "pixel") and name == "storage" else []),
             *rust_remap,
             f"--emit=dep-info={dep_file},link",
             crate,
