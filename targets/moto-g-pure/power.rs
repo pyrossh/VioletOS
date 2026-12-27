@@ -44,7 +44,7 @@ fn wait(state: u32) -> Option<u32> {
         }
     }
 }
-/// The watch words (platform/sel4/include/watch.h), slot 10: each access's
+/// The watch words (targets/moto-g-pure/watch.rs), slot 10: each access's
 /// phase (1 a read asked, 2 answered, 3 a write asked, 4 done, 5 failed)
 /// and address, and the wrapper's status.
 fn note(phase: u32, addr: u16, status: u32) {
@@ -136,7 +136,7 @@ pub fn battery_percent() -> i32 {
 
 // ------------------------------------------------------------ governors
 
-// The SoC windows the supervisor maps for Power (system/supervisor/supervisor.c).
+// The SoC windows the supervisor maps for Power (supervisor.rs beside this file).
 const APMIXED: usize = 0x09001000;
 const MCUCFG: usize = 0x09002000;
 const EFUSE: usize = 0x09003000;
@@ -245,7 +245,7 @@ extern "C" {
 /// crystal for about 25 us and must not be preempted there, where whatever
 /// ran next would crawl at 13 MHz. Back to 155, Power's priority (above the
 /// Open Runtime and apps, so the governor runs while they are busy;
-/// supervisor.c), after.
+/// layout.rs), after.
 fn held<T>(f: impl FnOnce() -> T) -> T {
     unsafe { set_own_priority(200) };
     let r = f();
@@ -352,7 +352,7 @@ impl Hardware {
         0
     }
 
-    /// CPU load from the supervisor's meters (system/supervisor/loadmeter.h),
+    /// CPU load from the supervisor's meters (targets/moto-g-pure/load_meter.rs),
     /// each read under its sequence number; the arithmetic is sensors.rs
     /// `Meter`. The governor follows the busiest of core 0 (the services and
     /// the Open Runtime), core 1 (the app in front) and cores 2 and 3
@@ -626,7 +626,7 @@ pub fn hw_page(board: &mut Hardware, page: u32) -> Message {
             w
         }
         6 => {
-            // The supervisor's load meters (system/supervisor/loadmeter.h): core
+            // The supervisor's load meters (targets/moto-g-pure/load_meter.rs): core
             // 0's six words, the time, core 1's first five (seq, runs, window, busy low).
             let m = (STATUS_PAGE + sensors::METER_OFFSET) as *const u32;
             let mut w = [0; 12];

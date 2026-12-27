@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Source checks for the Open Runtime's fault containment, the process
-manager's frame rules and the supervisor's own threads (`make test-unit`; under a second, reads files only).
+"""Source checks for the Open Runtime's fault containment and the process
+manager's frame rules (`make test-unit`; under a second, reads files only).
 
 The behaviour is tested where it can run on the host: runtime/open/tests/
-tcb_host.rs and memprot_host.rs, system/supervisor/test_open_recover.c. What
+tcb_host.rs and memprot_host.rs, and the supervisor's part (when it starts the
+runtime again, and where) in system/supervisor/test_supervisor.py. What
 those cannot see is that the pieces stay joined across files that are built
 only for the target: this pins those joins, so a later edit that undoes one
 fails here instead of on a phone.
@@ -98,31 +99,7 @@ host = body(mod, "impl contain::Host for Runtime {")
 check("self.reap(i)" in host and "memory::drop_slot(" in host and "Runtime::start_home(self, false)" in host,
       "mod.rs contain::Host: close reaps, revoke has the process manager drop the slot, and only Home is restarted (not the agent)")
 
-# 4. The supervisor restarts the runtime only on a real fault message, at the
-#    package entry on the runtime's own stack, and within the budget.
-sup = source("system/supervisor/supervisor.c")
-restart = body(sup, "static bool open_warm_restart(void) {")
-check("!open_faulted" in restart and "open_warm_allowed(" in restart, "supervisor.c: warm restart needs a fault message and the budget")
-check(".pc = BASE" in restart and ".sp = OPEN_STACK_TOP" in restart, "supervisor.c: warm restart at the entry, on the runtime's stack")
-check(restart.count("seL4_TCB_WriteRegisters(procs[OPEN_RT].task.thread") == 1, "supervisor.c: only the Open Runtime's thread is restarted")
-check(sup.count("open_warm_restart()") == 1, "supervisor.c: one place decides to warm-restart")
-block = body(sup, "if (badge == 16 + OPEN_RT && source != 1) {")
-check(before(block, "open_warm_restart()", "seL4_TCB_Suspend(procs[OPEN_RT].task.thread)"),
-      "supervisor.c: the Open Runtime fault block tries a warm restart, then suspends")
-lines = sup.splitlines()
-assigned = [n for n, line in enumerate(lines) if re.search(r"\bopen_faulted = ", line)]
-check(len(assigned) == 1 and "open_faulted = badge == 16 + OPEN_RT;" in lines[assigned[0]]
-      and re.search(r"seL4_MessageInfo_t msg = \w+\(life, &badge", lines[assigned[0] - 1]),
-      "supervisor.c: open_faulted is set from the received badge, right after the receive and before the stall check can set one")
-stall = next((n for n, line in enumerate(lines) if "stalled(limit)" in line), 0)
-check(assigned and assigned[0] < stall, "supervisor.c: open_faulted is decided before the stall check")
-header = source("system/supervisor/open_recover.h")
-limit = int(re.search(r"OPEN_WARM_LIMIT = (\d+)", header)[1])
-check(1 <= limit <= 5, "open_recover.h: a fault loop must end after a few restarts")
-total = int(re.search(r"OPEN_WARM_TOTAL = (\d+)", header)[1]) if "OPEN_WARM_TOTAL = " in header else 0
-check(limit <= total <= 16 and "w->total >= OPEN_WARM_TOTAL" in header, "open_recover.h: a cap on restarts per boot, however the faults are paced")
-
-# 5. Frames are named in one place. Only the process manager turns a pool page
+# 4. Frames are named in one place. Only the process manager turns a pool page
 #    into an app mapping, only after the ledger agreed, and only the runtime's
 #    boot says which pages are the apps'.
 open_dir = REPO / "runtime/open"
@@ -160,40 +137,18 @@ check(len(re.findall(r"memory::seal\(\)", code(mod))) == 1 and "memory::seal()" 
 for f in sorted(open_dir.glob("*.rs")):
     check("ledger().limit(" not in code(f.read_text()), f"runtime/open/{f.name}: changes which pages apps may map")
 
-# 6. The supervisor's own threads (the timekeeper, its guard, the load meters)
-#    have no IPC buffer and share the root thread's __sel4_ipc_buffer: they
-#    make register-only calls. A libsel4 call that stores or loads message
-#    registers would write the root thread's buffer (on SMP, while it runs).
-buffered = re.compile(r"\bseL4_(Wait|Recv|NBRecv|Poll|NBWait|Call|Reply|ReplyRecv|Send|NBSend|SetMR|GetMR|SetCap)\(")
-threads = {"system/supervisor/timekeeper_thread.h": ["static void tk_main(void) {", "static void tk_guard_main(void) {"],
-           "system/supervisor/loadmeter.h": ["static void lm_run(unsigned core) {"]}
-for path, starts in threads.items():
-    text = re.sub(r"//[^\n]*", "", source(path))
-    for start in starts:
-        found = buffered.search(body(text, start))
-        check(not found, f"{path} {start.split('(')[0].split()[-1]}: {found and found.group(0)} uses the IPC buffer (register-only calls only)")
-# The meters' pages: where loadmeter.h writes core n's is where Power reads it.
-meter = source("system/supervisor/loadmeter.h")
+# 5. The CPU load meters' pages: where the supervisor's thread on core n writes is where Power
+#    reads it.
+meter = source("targets/moto-g-pure/load_meter.rs")
 sensors = source("targets/moto-g-pure/sensors.rs")
-check("LM_OFFSET = 0xf00," in meter and "pub const METER_OFFSET: usize = 0xf00;" in sensors
-      and meter.count("LM_OFFSET + 0x20 * core") == 2 and "pub const METER_STRIDE: usize = 0x20;" in sensors,
-      "loadmeter.h and sensors.rs: core n's meter at 0xf00 + 0x20 n in Power's status page")
-check(re.search(r"struct load_meter_page \{\s*volatile unsigned seq;[^}]*volatile unsigned runs;[^}]*volatile unsigned long long window, busy;", meter),
-      "loadmeter.h: the page is seq, runs, window, busy (sensors.rs meter_read)")
+check("place(PAGE_VA + 0xf00 + 0x20 * core as u64)" in meter and "pub const METER_OFFSET: usize = 0xf00;" in sensors
+      and "pub const METER_STRIDE: usize = 0x20;" in sensors,
+      "load_meter.rs and sensors.rs: core n's meter at 0xf00 + 0x20 n in Power's status page")
+fields = re.findall(r"^    (\w+): (\w+),$", body(meter, "struct Counters {"), re.M)
+check(fields == [("sequence", "u32"), ("runs", "u32"), ("window", "u64"), ("busy", "u64")],
+      "load_meter.rs: the page is sequence, runs, window, busy (sensors.rs meter_read)")
 
-# Every list of the supervisor's extra components (those naming the process
-# manager and the network bridge) also names the Bluetooth service and the
-# file bridge: a merge once dropped FILES from the catalog rebuild in
-# update_catalog.
-for n, line in enumerate(sup.splitlines(), 1):
-    if ("== PROCMGR" in line or "!= PROCMGR" in line) and ("== NET" in line or "!= NET" in line) and not line.lstrip().startswith("//"):
-        for other in ("BT", "FILES"):
-            check(f"== {other}" in line or f"!= {other}" in line, f"supervisor.c:{n}: a component list names NET but not {other}")
-# Storage still starting (the userdata copy) is neither called by the
-# health loop nor taken for a stall (supervisor.c stalled, storage_call).
-stall_body = body(sup, "static unsigned stalled(")
-check("lane == STORAGE && !storage_serving()" in stall_body, "supervisor.c: stalled() takes a Storage that is still starting for a stall")
 if failures:
     print("\n".join("FAIL " + f for f in failures))
     sys.exit(1)
-print("open containment, frame rules and supervisor threads: source checks ok")
+print("open containment, frame rules and load meters: source checks ok")

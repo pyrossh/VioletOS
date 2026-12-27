@@ -298,7 +298,7 @@ static void ellis_sleep(const struct ellis_call c[ELLIS_POWER_CALLS], unsigned h
 // CPU_OFF; it restores the rest and goes on with the interrupt it was
 // handling. Between a park and an unpark only the caller's core runs the
 // kernel, and nothing may send a blocking remote call: the supervisor makes
-// only the sleep in between (system/supervisor/suspend.h).
+// only the sleep in between (targets/moto-g-pure/sleep.rs).
 // A core that is lost (an unpark did not get it back, or it never answered
 // a park) still counts as online to the rest of the kernel, whose next
 // blocking remote call waits for it forever; from then on every park and

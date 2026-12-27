@@ -116,7 +116,7 @@ const IDLE_MS: u32 = 4;
 /// Keep stream output amps warm across brief pauses between sentences/chunks so
 /// AW88261 power-up doesn't pop or clip the first syllable of speech.
 const STREAM_IDLE_MS: u32 = 750;
-/// Power endpoint capability granted by supervisor.c (`AUDIO_POWER_SLOT`).
+/// Power endpoint capability granted by the supervisor (layout.rs `AUDIO_POWER_SLOT`).
 const AUDIO_POWER_SLOT: u32 = 6;
 /// services/power/policy.rs `KIND_AUDIO`.
 const KIND_AUDIO: u32 = 1;
@@ -599,7 +599,7 @@ pub fn run() -> ! {
             audio.snapshot();
             r.reply();
         }
-        // The watch words (platform/sel4/include/watch.h), slot 11: the loop's phase.
+        // The watch words (targets/moto-g-pure/watch.rs), slot 11: the loop's phase.
         let phase = |n: u32| crate::protocol::watch(11, crate::protocol::WATCH_STEP, n, 0);
         phase(1);
         if let Some(request) = board::request() {

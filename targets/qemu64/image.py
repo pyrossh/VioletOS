@@ -127,8 +127,8 @@ def user_timer(cache, headers):
     """Who may program the EL0 physical timer, from the kernel's CMakeCache.txt text: "exported" (every
     thread, KernelArmExportPTMRUser), "granted" (only threads with seL4_TCBFlag_ellisTimer,
     KernelEllisTimerGrant: kernel/sel4/aarch64/ellis-timer.patch) or "" (nobody). Checked against every
-    gen_config.h text the supervisor compiles against (`headers`): those decide vm.h VM_USER_TIMER, and one
-    that says otherwise (a stale build tree) would build a supervisor whose timer writes trap. Raises
+    gen_config.h text the supervisor compiles against (`headers`): one that
+    says otherwise (a stale build tree) would build a supervisor whose timer writes trap. Raises
     ValueError on a mismatch or a cache that does not say."""
     import re
     exported = _flag(r"^KernelArmExportPTMRUser:BOOL=(\w+)$", cache)

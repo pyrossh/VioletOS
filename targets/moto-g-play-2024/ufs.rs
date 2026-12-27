@@ -20,7 +20,7 @@ const UCD: usize = DMA + 1024;
 const RESPONSE: usize = UCD + 512;
 const PRDT: usize = UCD + 1024;
 const BUF: usize = DMA + BLOCK;
-/// The run buffer: 64 KiB at RUN_PA (fogona_supervisor.h), cacheable in the
+/// The run buffer: 64 KiB at RUN_PA (devices.rs), cacheable in the
 /// daily system: every access goes through copy_to_device / copy_from_device.
 #[cfg(not(fogona_backup))]
 const RUN: usize = 0x0a010000;
@@ -722,7 +722,7 @@ fn civac(va: usize, len: usize) {
     barrier();
 }
 
-/// In the daily system the run buffer is cacheable (fogona_supervisor.h maps
+/// In the daily system the run buffer is cacheable (devices.rs maps
 /// it so). Before a read the buffer's lines are cleaned and invalidated, so
 /// no dirty line can be written over the controller's data; after it,
 /// invalidated again, so no line the CPU fetched meanwhile hides what came

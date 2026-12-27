@@ -2,7 +2,7 @@
 
 use super::regs::{Pin, Regs};
 
-/// Their block of pins (pixel_devices.h).
+/// Their block of pins (supervisor.rs).
 pub const PINS: u32 = 0x154d_0000;
 pub const POWER: Pin = Pin { bank: PINS + 0x80, n: 0 };
 pub const VOLUME_DOWN: Pin = Pin { bank: PINS + 0x80, n: 1 };

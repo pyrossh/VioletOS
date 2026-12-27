@@ -18,7 +18,7 @@ import violet_build_cas as cas
 
 
 # An Open Runtime panic logs, before its fault, the words on its stack (top
-# 0x02c00000, supervisor.c OPEN_STACK_TOP) that point into its code: return
+# 0x02c00000, layout.rs OPEN_STACK_TOP) that point into its code: return
 # addresses to give to llvm-addr2line with build/sel4/*/packages/open.elf.
 # Panic messages and locations would cost tens of KiB of the catalog's window.
 # Other components keep the bare udf.
@@ -631,7 +631,7 @@ def components(repo, out, cc, common, incs, rustc, objects, only=None, selected=
               and env_snapshot.get("VIOLET_DISPLAY_OVERLAY") != "0" else []),
             *(["--cfg", "sentinel_fault"] if name == "open" and env_snapshot.get("VIOLET_SENTINEL_FAULT") == "1" else []),
             *(["--cfg", "device_root_key"] if name == "sentinel" and target != "moto" else []),
-            # A test image (targets/moto-g-play-2024/build.py `usb_test_defines`): the cable
+            # A test image (targets/moto-g-play-2024/build.py `usb_test_options`): the cable
             # may hold the power key and make a game's next draw fail.
             *(["--cfg", "cable_key"] if usb_test and name == "open" else []),
             *(["--cfg", "gpu_fault_test"] if usb_test and governor and name == "gpu" else []),

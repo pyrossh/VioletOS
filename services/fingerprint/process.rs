@@ -23,7 +23,7 @@ use core::sync::atomic::{fence, Ordering};
 use crate::fingerprint_backend::{self as board, Board};
 use crate::protocol::{delay_ms, Message, OK, STORAGE_APPS};
 
-// Shared pages mapped by fogona_supervisor.h into FINGERPRINT.
+// Shared pages mapped by devices.rs into FINGERPRINT.
 const CMD_PAGE: *mut u32 = 0x0930_0000 as *mut u32;
 const STORAGE_WIN: *mut u8 = 0x0931_0000 as *mut u8;
 const STATE_PAGE: *mut u32 = 0x0932_0000 as *mut u32;
@@ -34,7 +34,7 @@ const DB_TMP_PATH: &[u8] = b".fp.db.tmp";
 
 pub const MAGIC: u32 = 0x3130_5046; // "FP01"
 
-// FP_STATE_PAGE word indices (matches runtime/open/device.rs & fogona_supervisor.h).
+// FP_STATE_PAGE word indices (matches runtime/open/device.rs & devices.rs).
 pub const W_MAGIC: usize = 0;
 pub const W_STATE: usize = 1;
 pub const W_HWID: usize = 2;

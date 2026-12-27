@@ -10,25 +10,42 @@ from pathlib import Path
 
 NUMBERS = {
     "SYS_CALL": "seL4_SysCall", "SYS_SEND": "seL4_SysSend", "SYS_RECV": "seL4_SysRecv", "SYS_NBRECV": "seL4_SysNBRecv",
-    "SYS_REPLY": "seL4_SysReply", "SYS_YIELD": "seL4_SysYield",
+    "SYS_REPLY": "seL4_SysReply", "SYS_YIELD": "seL4_SysYield", "SYS_NBSEND": "seL4_SysNBSend",
+    "SYS_DEBUG_PUT": "seL4_SysDebugPutChar",
     "UNTYPED_RETYPE": "UntypedRetype",
     "CNODE_COPY": "CNodeCopy", "CNODE_MINT": "CNodeMint", "CNODE_MOVE": "CNodeMove", "CNODE_DELETE": "CNodeDelete",
     "CNODE_REVOKE": "CNodeRevoke", "CNODE_SAVE_CALLER": "CNodeSaveCaller",
     "TCB_CONFIGURE": "TCBConfigure", "TCB_WRITE_REGISTERS": "TCBWriteRegisters", "TCB_SET_PRIORITY": "TCBSetPriority",
     "TCB_SET_MC_PRIORITY": "TCBSetMCPriority", "TCB_SET_AFFINITY": "TCBSetAffinity",
     "TCB_BIND_NOTIFICATION": "TCBBindNotification", "TCB_UNBIND_NOTIFICATION": "TCBUnbindNotification",
-    "TCB_SUSPEND": "TCBSuspend", "TCB_RESUME": "TCBResume",
-    "IRQ_ACK": "IRQAckIRQ", "IRQ_SET_NOTIFICATION": "IRQSetIRQHandler",
+    "TCB_SUSPEND": "TCBSuspend", "TCB_RESUME": "TCBResume", "TCB_SET_FLAGS": "TCBSetFlags",
+    "IRQ_ACK": "IRQAckIRQ", "IRQ_SET_NOTIFICATION": "IRQSetIRQHandler", "IRQ_HANDLER": "IRQIssueIRQHandler",
+    "IRQ_HANDLER_TRIGGER": "ARMIRQIssueIRQHandlerTrigger", "IRQ_HANDLER_TRIGGER_CORE": "ARMIRQIssueIRQHandlerTriggerCore",
     "PAGE_MAP": "ARMPageMap", "PAGE_UNMAP": "ARMPageUnmap", "PAGE_INVALIDATE": "ARMPageInvalidate_Data",
     "PAGE_CLEAN_INVALIDATE": "ARMPageCleanInvalidate_Data", "PAGE_UNIFY": "ARMPageUnify_Instruction",
     "PAGE_ADDRESS": "ARMPageGetAddress", "PAGE_TABLE_MAP": "ARMPageTableMap", "PAGE_TABLE_UNMAP": "ARMPageTableUnmap",
-    "ASID_POOL_ASSIGN": "ARMASIDPoolAssign",
+    "ASID_POOL_ASSIGN": "ARMASIDPoolAssign", "SMC_CALL": "ARMSMCCall",
     "OBJECT_UNTYPED": "seL4_UntypedObject", "OBJECT_TCB": "seL4_TCBObject", "OBJECT_ENDPOINT": "seL4_EndpointObject",
     "OBJECT_NOTIFICATION": "seL4_NotificationObject", "OBJECT_CNODE": "seL4_CapTableObject",
     "OBJECT_VSPACE": "seL4_ARM_VSpaceObject", "OBJECT_PAGE_TABLE": "seL4_ARM_PageTableObject",
-    "OBJECT_SMALL_PAGE": "seL4_ARM_SmallPageObject",
+    "OBJECT_SMALL_PAGE": "seL4_ARM_SmallPageObject", "OBJECT_LARGE_PAGE": "seL4_ARM_LargePageObject",
+    "OBJECT_HUGE_PAGE": "seL4_ARM_HugePageObject",
     "CORES": "CONFIG_MAX_NUM_NODES", "ASID_POOL_BITS": "seL4_ASIDPoolBits",
+    # The most untyped memories the kernel tells the first thread of, and objects one retype makes.
+    "BOOT_UNTYPEDS": "CONFIG_MAX_NUM_BOOTINFO_UNTYPED_CAPS", "RETYPE_MOST": "CONFIG_RETYPE_FAN_OUT_LIMIT",
+    "MIN_UNTYPED_BITS": "seL4_MinUntypedBits", "MAX_UNTYPED_BITS": "seL4_MaxUntypedBits",
+    # A fault's label when an address was not mapped.
+    "FAULT_VM": "seL4_Fault_VMFault",
+    # The flag that lets a thread program the timer (kernel/sel4/aarch64/ellis-timer.patch).
+    "FLAG_TIMER": "seL4_TCBFlag_ellisTimer",
 }
+# What only some kernels have, and what says so; it is 0 in the others. A kernel for one core has no affinity.
+ONLY_WITH = {
+    "TCB_SET_AFFINITY": "CONFIG_ENABLE_SMP_SUPPORT", "IRQ_HANDLER_TRIGGER_CORE": "CONFIG_ENABLE_SMP_SUPPORT",
+    "FLAG_TIMER": "CONFIG_ELLIS_TIMER_GRANT", "SYS_DEBUG_PUT": "CONFIG_PRINTING",
+}
+WORDS32 = {"CORES", "ASID_POOL_BITS", "MIN_UNTYPED_BITS", "MAX_UNTYPED_BITS"}
+COUNTS = {"BOOT_UNTYPEDS", "RETYPE_MOST"}
 # What sel4.rs takes for granted.
 CHECKS = """
 #ifdef CONFIG_KERNEL_MCS
@@ -38,15 +55,24 @@ _Static_assert(sizeof(seL4_Word) == 8, "64-bit words");
 _Static_assert(sizeof(seL4_UserContext) == 36 * 8, "sel4.rs REGISTERS");
 _Static_assert(__builtin_offsetof(seL4_IPCBuffer, msg) == 8 && seL4_MsgMaxLength == 120, "sel4.rs Buffer");
 _Static_assert(__builtin_offsetof(seL4_IPCBuffer, caps_or_badges) == 976, "sel4.rs Buffer");
-_Static_assert(seL4_ARM_Default_VMAttributes == 3 && seL4_ARM_ExecuteNever == 4, "sel4.rs CACHED, EXECUTE_NEVER");
+_Static_assert(seL4_ARM_Default_VMAttributes == 3 && seL4_ARM_ExecuteNever == 4 && seL4_ARM_PageCacheable == 1,
+               "sel4.rs CACHED, EXECUTE_NEVER, CACHEABLE");
+_Static_assert(seL4_CapInitThreadTCB == 1 && seL4_CapInitThreadCNode == 2 && seL4_CapInitThreadVSpace == 3 &&
+                   seL4_CapIRQControl == 4 && seL4_CapInitThreadASIDPool == 6 && seL4_CapSMC == 15, "sel4.rs first");
+_Static_assert(seL4_FailedLookup == 6, "sel4.rs FAILED_LOOKUP");
+_Static_assert(seL4_PageBits == 12 && seL4_LargePageBits == 21 && seL4_HugePageBits == 30, "the supervisor's frame sizes");
+_Static_assert(__builtin_offsetof(seL4_BootInfo, numNodes) == 16 && __builtin_offsetof(seL4_BootInfo, ipcBuffer) == 32 &&
+                   __builtin_offsetof(seL4_BootInfo, empty) == 40 && __builtin_offsetof(seL4_BootInfo, untyped) == 152 &&
+                   __builtin_offsetof(seL4_BootInfo, untypedList) == 168 && sizeof(seL4_UntypedDesc) == 16,
+               "sel4.rs BootInfo");
 """
 
 
 def source():
-    # One core: the kernel has no TCB_SetAffinity.
-    lines = [f'  __asm__("\\n//violet {name} %0\\n" :: "i"((long long)({value})));' if name != "TCB_SET_AFFINITY" else
-             f'#ifdef CONFIG_ENABLE_SMP_SUPPORT\n  __asm__("\\n//violet {name} %0\\n" :: "i"((long long)({value})));\n#else\n'
-             f'  __asm__("\\n//violet {name} %0\\n" :: "i"(0ll));\n#endif' for name, value in NUMBERS.items()]
+    def line(name, value):
+        return f'  __asm__("\\n//violet {name} %0\\n" :: "i"((long long)({value})));'
+    lines = [f"#ifdef {ONLY_WITH[name]}\n{line(name, value)}\n#else\n{line(name, 0)}\n#endif" if name in ONLY_WITH
+             else line(name, value) for name, value in NUMBERS.items()]
     return "#include <sel4/sel4.h>\n" + CHECKS + "void numbers(void) {\n" + "\n".join(lines) + "\n}\n"
 
 
@@ -66,7 +92,8 @@ def rust(cc, incs):
 def constants(values):
     out = ["// The numbers of this board's kernel (platform/sel4/sel4_numbers.py)."]
     for name in NUMBERS:
-        kind = "i64" if name.startswith("SYS_") else "u32" if name.startswith("OBJECT_") or name in ("CORES", "ASID_POOL_BITS") else "u64"
+        kind = ("i64" if name.startswith("SYS_") else "u32" if name.startswith("OBJECT_") or name in WORDS32
+                else "usize" if name in COUNTS else "u64")
         out.append(f"pub const {name}: {kind} = {values[name]};")
     return "\n".join(out) + "\n"
 

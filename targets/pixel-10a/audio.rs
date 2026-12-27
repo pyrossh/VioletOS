@@ -12,7 +12,7 @@ mod regs;
 
 use mapped::Mapped;
 
-/// Power's page of pins, for reading (pixel_supervisor.h).
+/// Power's page of pins, for reading (supervisor.rs).
 static PAGES: [(u32, usize); 1] = [(keys::PINS, 0x0900_1000)];
 
 pub const INITIAL_VOLUME: u32 = 8;

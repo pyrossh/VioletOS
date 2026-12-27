@@ -1,5 +1,5 @@
 //! Suspend to RAM on the handset (the AArch64 image): Power's side of a
-//! sleep. The supervisor makes it (system/supervisor/suspend.h: the SoC
+//! sleep. The supervisor makes it (targets/moto-g-pure/sleep.rs: the SoC
 //! watchdog, the SSPM, the power key's EINT line) through the kernel's power
 //! operations (platform/sel4/board/wifi/power.h): the factory kernel's PSCI
 //! CPU_SUSPEND with MediaTek's suspend state, the cluster powered down and
@@ -30,28 +30,28 @@
 use crate::process::suspend::{outcome, sleep_once, Auto, Log, Mode, Outcome, Parts, Record, Run, CANNOT_SLEEP, HOW_SSPM, NO_SLEEP};
 use crate::protocol::*;
 
-/// The supervisor's life endpoint (supervisor.c grants it to Power in slot 7).
+/// The supervisor's life endpoint (the supervisor gives it to Power in slot 7).
 const LIFE_SLOT: u32 = 7;
-/// system/supervisor/suspend.h SUSPEND_PLATFORM, SUSPEND_FIRMWARE, SUSPEND_SSPM.
+/// The request, and of its values (sleep.rs) CHOOSE_FIRMWARE and SSPM_ALONE.
 const SUSPEND_PLATFORM: u32 = 0x4072;
 const SUSPEND_FIRMWARE: u32 = 0x100;
 const SUSPEND_SSPM: u32 = 0x200;
-/// suspend.h SUSPEND_SPM_START and SUSPEND_DRAM: start the SPM's firmware;
+/// sleep.rs START_SPM and DRAM: start the SPM's firmware;
 /// the DRAM's rate and the firmware it takes.
 const SUSPEND_SPM_START: u32 = 0x300;
 const SUSPEND_DRAM: u32 = 0x400;
-/// suspend.h SUSPEND_PARKED: how the last park of the other cores went.
+/// sleep.rs PARKED: how the last park of the other cores went.
 const SUSPEND_PARKED: u32 = 0x500;
-/// suspend.h SUSPEND_PARK_PROBE: the other cores parked and straight back.
+/// sleep.rs PROBE: the other cores parked and straight back.
 const SUSPEND_PARK_PROBE: u32 = 0x600;
 /// EXECUTE POWER_SUSPEND_FIRMWARE|PARK_PROBE: the supervisor's SUSPEND_PARK_PROBE.
 pub const PARK_PROBE: u32 = 0x81;
-/// suspend.h SUSPEND_MCDI: the CPUs' power controller's mailbox words and masks
+/// sleep.rs MCDI: the CPUs' power controller's mailbox words and masks
 /// (POWER_SUSPEND_FIRMWARE|0x90+n for EXECUTE SUSPEND_MCDI+n).
 const SUSPEND_MCDI: u32 = 0x700;
 /// EXECUTE POWER_SUSPEND_FIRMWARE|SPM_START: the supervisor's SUSPEND_SPM_START.
 pub const SPM_START: u32 = 0x80;
-/// suspend.h SUSPEND_BY_DEADLINES: an automatic sleep, which the supervisor
+/// sleep.rs BY_DEADLINES: an automatic sleep, which the supervisor
 /// ends by every other process's next deadline (the cable's are made as asked).
 const SUSPEND_BY_DEADLINES: u32 = 0x100;
 /// The SPM's registers, read-only (Power's window at 0x09004000).
@@ -316,7 +316,7 @@ pub fn page(n: u32) -> Message {
             words_message(&[c(0), c(1), c(2), c(3), w[0], w[1], w[2], w[3], w[4], w[5], c(5), c(6)])
         }
         // The DRAM's type, rate, the SPM firmware it takes, channel A's
-        // registers and the SPM's running word (suspend.h suspend_dram).
+        // registers and the SPM's running word (sleep.rs).
         56 => {
             let (result, w) = platform(GET, SUSPEND_DRAM);
             if result != 0 {
@@ -363,7 +363,7 @@ pub fn page(n: u32) -> Message {
             }
             words_message(&w)
         }
-        // The watch words (platform/sel4/include/watch.h): their 512 words
+        // The watch words (targets/moto-g-pure/watch.rs): their 512 words
         // (this boot's, the previous boot's, and the copies of both), twelve
         // a page.
         140..=182 => {
@@ -381,7 +381,7 @@ pub fn page(n: u32) -> Message {
         }
         // The SSPM's answers to the last suspend's two commands.
         15 => words_message(&unsafe { *core::ptr::addr_of!(SSPM_ANSWERS) }),
-        // The last sleep's ten words from the supervisor (suspend.h).
+        // The last sleep's ten words from the supervisor (sleep.rs).
         13 => words_message(&unsafe { *core::ptr::addr_of!(LAST) }),
         16..=47 => match log().recent((n - 16) as usize) {
             Some(r) => words_message(&[r.seconds, r.outcome.refused, r.outcome.slept_ms, r.outcome.r12, r.outcome.raw, r.at, r.gated, r.outcome.key]),

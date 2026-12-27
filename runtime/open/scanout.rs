@@ -53,7 +53,7 @@ mod intf;
 #[path = "../../targets/moto-g-play-2024/surface_clean.rs"]
 mod surface_clean;
 
-/// Where the supervisor maps INTF_1's page, read-only (fogona_supervisor.h).
+/// Where the supervisor maps INTF_1's page, read-only (devices.rs).
 #[cfg(fogona_beam)]
 const INTF: usize = 0x0980_4000 + intf::INTF_IN_PAGE;
 

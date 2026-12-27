@@ -135,7 +135,7 @@ runtime/              Runtime: protocol.rs (wire format and keys), process.rs, l
   arch/               ARM64 in one place: a thread's registers, the apps' protocol, the clock page
 services/             One folder per service: touch, display, storage, radio, power, audio, camera, usb-diagnostics, net (the network bridge), files (the file bridge)
 system/
-  supervisor/         The first task (supervisor.c)
+  supervisor/         The first task (supervisor.rs)
   procmgr/            The process manager (component 27): open apps' memory, the frame ledger, the ELF loader
   compositor/         Who owns which rows and touches, damage, software blits, the frame budget, the trusted UI (run by Display)
   package-manager/    Catalog transactions on the device and manage.py on the Mac
@@ -171,7 +171,7 @@ Code that differs between QEMU and the handset lives under `targets/` behind a c
 | How open apps are loaded and paged | The [process manager](system/procmgr/README.md): [procmgr.rs](system/procmgr/procmgr.rs), [server.rs](system/procmgr/server.rs) and [pool.rs](runtime/open/pool.rs); the Open Runtime's side is [memory.rs](runtime/open/memory.rs). | Moto and QEMU |
 | What goes into `/apps` | [build_initfs.py](tools/build_initfs.py) | Build host |
 | A process's calls to the kernel | [sel4.rs](platform/sel4/sel4.rs), under [transport.rs](runtime/transport.rs) (every process), [runtime/open/sel4.rs](runtime/open/sel4.rs) and [system/procmgr/sel4.rs](system/procmgr/sel4.rs); compared with libsel4's by [test_sel4.py](platform/sel4/tests/test_sel4.py) | All |
-| Which process gets which device, memory or endpoint | [supervisor.c](system/supervisor/supervisor.c) and [platform.h](platform/sel4/include/platform.h). | Moto and QEMU |
+| Which process gets which device, memory or endpoint | [system/supervisor](system/supervisor/README.md): [wiring.rs](system/supervisor/wiring.rs) and [layout.rs](system/supervisor/layout.rs) for every board, and each board's own `supervisor.rs` in [targets](targets). | Moto and QEMU |
 | How a touch becomes a tap | [touch.rs](services/touch/touch.rs) and [spi.rs](services/touch/spi.rs); [spi_mmio.c](targets/moto-g-pure/spi_mmio.c) accesses real registers, [fixture.c](targets/qemu/fixture.c) models them, and [events.rs](services/touch/events.rs) carries events to Runtime. | Shared driver, one backend per target |
 | Durable app data | [storage.rs](services/storage/storage.rs), [files.rs](services/storage/files.rs), [journal.rs](services/storage/journal.rs); [block.rs](services/storage/block.rs) (virtio) or [emmc.rs](targets/moto-g-pure/emmc.rs). | Moto and QEMU |
 | Wi-Fi, TCP and TLS on the handset | [radio.rs](targets/moto-g-pure/radio.rs) (Radio's event loop), [wlan_axi.rs](targets/moto-g-pure/wlan_axi.rs) (the chip), [wpa.rs](targets/moto-g-pure/wpa.rs), [join.rs](targets/moto-g-pure/join.rs) (WPA3 and 802.1X), and lwIP glue in [ip/](targets/moto-g-pure/ip/) ([sockets.c](targets/moto-g-pure/ip/sockets.c) serves open apps). | Moto |

@@ -216,7 +216,7 @@ def build(out, stock_path, probe_stage=None):
     platform_include = REPO / "platform/sel4/include"
     loader_dir = REPO / "platform/sel4/loader"
     # The cores the kernel is built for (kernel/sel4/aarch64 cores()): the loader starts every one.
-    defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + kernel_build.cores("moto"), "-DVIOLET_MOTO"]
+    defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + kernel_build.cores("moto")]
     # A probe image (targets/moto-g-pure/README.md, "SMP"): with a one-core
     # kernel, the loader starts cores 1 to VIOLET_PROBE_SMP-1 into its probe
     # entry, each trying one variant of the drop to EL1, and records how far
@@ -234,8 +234,7 @@ def build(out, stock_path, probe_stage=None):
     # Display and its end-of-frame interrupt is Display's. VIOLET_DISPLAY_OVERLAY=0
     # leaves all three as the bootloader has them and Display copies
     # (image/packages/build.py).
-    if os.environ.get("VIOLET_DISPLAY_OVERLAY") != "0":
-        defines.append("-DVIOLET_DISPLAY_OVERLAY")
+    options = [] if os.environ.get("VIOLET_DISPLAY_OVERLAY") == "0" else ["display_overlay"]
     # VIOLET_NO_BLUETOOTH=1: an image without the Bluetooth service, for when
     # the full catalog is over its limit (image/packages/package_format.py). The
     # supervisor accepts the catalog without it, and the Open Runtime answers
@@ -244,7 +243,7 @@ def build(out, stock_path, probe_stage=None):
     if os.environ.get("VIOLET_NO_BLUETOOTH") == "1":
         if os.environ.get("VIOLET_RELEASE") == "1":
             sys.exit("VIOLET_NO_BLUETOOTH=1 is a bring-up image, never a release")
-        defines.append("-DVIOLET_NO_BLUETOOTH")
+        options.append("no_bluetooth")
         selected = SELECTED - {"bluetooth"}
         print("VIOLET_NO_BLUETOOTH=1: this image has no Bluetooth service")
 
@@ -261,7 +260,7 @@ def build(out, stock_path, probe_stage=None):
     shims = []
     for source in [board_spi, loader_dir / "strings.c"]:
         obj = out / ("component-" + source.name + ".o")
-        run(common + incs + defines + ["-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
+        run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
         shims.append(obj)
     only = os.environ.get("VIOLET_COMPONENT_ONLY")
     packages.components(REPO, out, cc, common, incs, rustc, shims, only, selected, HERE / "emmc.rs", "moto")
@@ -283,20 +282,21 @@ def build(out, stock_path, probe_stage=None):
                   REPO / "system/package-manager/verify_crypto.c", "-o", "verify-crypto.o"])
     rust = stack.rust_flags(rustc, boards.load("xt2163dl"))
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
-    # The display engine's IOMMU table (supervisor.c display_iommu).
+    # The display engine's IOMMU table (engine.rs).
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/supervisor/m4u.rs", "-o", "m4u.o"])
     if DEVELOPER_KEY_ID in signer.keys:
-        (out / "developer-key.h").write_text("static unsigned char developer_key[] = {" +
-                                             ",".join(map(str, signer.keys[DEVELOPER_KEY_ID])) + "};\n")
-        defines.append("-DVIOLET_DEVELOPER_KEY")
+        key = list(signer.keys[DEVELOPER_KEY_ID])
+        (out / "developer_key.rs").write_text(f"pub const DEVELOPER_KEY: [u8; {len(key)}] = {key};\n")
+        options.append("developer_key")
     # The loader's one Rust library: the boot history and, verified boot
     # (link_loader), verified_entry.rs with the supervisor's pinned keys.
     for name, flags in [("loader-history.a", ["--cfg", "loader_trace", "--cfg", "package_catalog", "--cfg", "loader_verified"]),
                         ("root-history.a", ["--cfg", "package_catalog"])]:
         run(rust + ["--crate-type=staticlib", "--cfg", "boot_trace", *flags, HERE / "boot_trace.rs", "-o", name])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
-    for source in (loader_dir / "strings.c", REPO / "system/supervisor/supervisor.c"):
-        run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", source.stem + ".o"])
+    run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", loader_dir / "strings.c", "-o", "strings.o"])
+    module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(
+        run, rust, cc, incs, out, "xt2163dl", options, {"VIOLET_DEVELOPER_KEY_RS": str(out / "developer_key.rs")})
     run(common + incs + defines + ["-I", platform_include, "-c", board_spi, "-o", "board-map.o"])
     (out / "root.ld").write_text("ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
                                  ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "

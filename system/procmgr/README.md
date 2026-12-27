@@ -4,7 +4,7 @@ Component 27. Every open app's memory, in an address space of its own: the app p
 
 ## What it holds, and what the Open Runtime no longer holds
 
-The supervisor ([supervisor.c](../supervisor/supervisor.c) `procmgr_setup`) gives this process the app pool's untypeds (384 MiB in QEMU, 256 MiB on the handset), the ASID pool, the 8 MiB of kernel memory the apps' objects are made from, the Open Runtime's fault endpoint (each app thread faults to a badged copy of it, minted into the app's CNode here), the Open Runtime's CSpace (to place its copies of app threads) and its VSpace (to map its heap, its /apps image and the screen surfaces), the receive side of one endpoint only the Open Runtime holds, a 64 KiB window both map, and a status page only this process writes.
+The supervisor ([wiring.rs](../supervisor/wiring.rs) `procmgr`) gives this process the app pool's untypeds (384 MiB in QEMU, 256 MiB on the handset), the ASID pool, the 8 MiB of kernel memory the apps' objects are made from, the Open Runtime's fault endpoint (each app thread faults to a badged copy of it, minted into the app's CNode here), the Open Runtime's CSpace (to place its copies of app threads) and its VSpace (to map its heap, its /apps image and the screen surfaces), the receive side of one endpoint only the Open Runtime holds, a 64 KiB window both map, and a status page only this process writes.
 
 The Open Runtime keeps its own CSpace of 2^14 slots, 1 MiB of kernel memory for its endpoints, Reply objects and threads, and the TCB capabilities of app threads (copies this process places in its CSpace), which it needs to answer calls and set priorities and cores. It holds no capability to any pool page, page directory, page table, app CNode, ASID pool or app kernel memory.
 

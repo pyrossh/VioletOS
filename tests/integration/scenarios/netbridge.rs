@@ -191,19 +191,16 @@ fn closing_after_peer_eof_waits_for_ack_or_the_existing_linger_deadline() {
 #[test]
 fn the_open_runtime_maps_no_socket_page() {
     // Its sockets go to the bridge: net is netlink.rs, which
-    // names no page of the socket window, and the supervisor maps the
-    // window to the bridge whenever it runs, Bluetooth pages aside.
+    // names no page of the socket window, and the supervisor maps the window
+    // to the bridge alone (system/supervisor/test_supervisor.py).
     let runtime = include_str!("../../../runtime/open/mod.rs");
     assert!(runtime.contains("#[path = \"netlink.rs\"]\npub mod net;"));
     let link = include_str!("../../../runtime/open/netlink.rs");
     assert!(!link.contains("0x0940") && !link.contains("Names::new"), "netlink.rs reaches the socket pages or keeps a resolver");
-    let supervisor = include_str!("../../../system/supervisor/supervisor.c");
-    assert!(supervisor.contains("map_shared(frame, net_task(t), 0x09400000 + off, seL4_AllRights);"));
-    assert!(supervisor.contains("if (d.id == OPEN_RT && net_page(d.va)) t = net_task(t);"));
     // No catalog has an Open Runtime without it: catalog.rs, a_catalog_has_every_component_that_others_need.
 }
 
-/// A number in C or Rust source: `NAME = 0x...` or `NAME: usize = 0x...`.
+/// A number in Rust source: `NAME: usize = 0x...`.
 fn constant(source: &str, name: &str) -> usize {
     let at = source.find(name).unwrap_or_else(|| panic!("{name} is not in the source"));
     let rest = &source[at + name.len()..];
@@ -216,7 +213,7 @@ fn constant(source: &str, name: &str) -> usize {
 fn the_bridge_fits_its_heap_whatever_its_apps_ask() {
     // The heap the supervisor maps the bridge, and the one it hands its allocator.
     let heap = constant(include_str!("../../../services/net/process.rs"), "const HEAP_BYTES: usize");
-    assert_eq!(heap, constant(include_str!("../../../system/supervisor/supervisor.c"), "NET_HEAP_BYTES"));
+    assert_eq!(heap, constant(include_str!("../../../system/supervisor/layout.rs"), "const HEAP_BYTES: u64"));
     net::host::serve(1, 32);
     let mut window = vec![0u8; proto::WINDOW];
     crate::heapcount::reset();
@@ -285,7 +282,7 @@ fn a_fault_in_the_bridge_fails_one_request_and_keeps_the_sockets() {
     netlink::linger_tick(clock::now_ns());
     assert_eq!(n.state(s).0, net::OPEN);
     // The bridge faults while it serves a send: the supervisor starts it
-    // again (supervisor.c net_warm_restart) and it answers that send EIO.
+    // again (supervisor.rs) and it answers that send EIO.
     b.borrow_mut().fault_next = true;
     assert_eq!(n.send(s, b"lost"), 0);
     assert_eq!(netlink::restarts(), 1);
@@ -305,15 +302,12 @@ fn a_fault_in_the_bridge_fails_one_request_and_keeps_the_sockets() {
     assert_ne!(again, ip);
     assert_eq!(n.host_of(A, again).as_deref(), Some("kept.example"));
     // What the phone runs: the bridge answers EIO first when started again,
-    // with a fresh heap; the supervisor restarts it alone, before any
-    // other fault handling, within open_recover.h's limits.
+    // with a fresh heap. That the supervisor restarts it alone:
+    // system/supervisor/test_supervisor.py.
     let process = include_str!("../../../services/net/process.rs");
     let order = ["heap::HEAP.reset();", "heap::HEAP.add(HEAP, HEAP_BYTES)", "server::after_fault().reply();", "server::Server::after_fault()"];
     let at: Vec<usize> = order.iter().map(|o| process.find(o).unwrap_or_else(|| panic!("process.rs lacks {o}"))).collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "process.rs starts again in the wrong order");
-    let supervisor = include_str!("../../../system/supervisor/supervisor.c");
-    assert!(supervisor.contains("if (badge == 16 + NET && net_warm_restart()) continue;"));
-    assert!(supervisor.contains("open_warm_allowed(&net_warm,"));
 }
 
 #[test]

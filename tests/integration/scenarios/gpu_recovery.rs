@@ -511,7 +511,7 @@ fn a_draw_fails_as_asked_from_the_cable_and_only_that_one() {
 
 impl Service {
     /// Simulate an EL0 crash of `services/gpu` followed by supervisor warm
-    /// restart (`supervisor.c:gpu_warm_restart`, `services/gpu/process.rs:run`):
+    /// restart (system/supervisor/test_supervisor.py, `services/gpu/process.rs:run`):
     /// static `GPU` is reset to `uninit_const()` while process-global monotonic
     /// `GENERATION` survives, `init_after_fault()` quiesces/isolates/recovers
     /// hardware and signals `GPU_SLOT_OPEN_WAKE`, and `Turns::new()` starts
@@ -907,29 +907,17 @@ fn the_service_ends_as_asked_from_the_cable_and_only_then() {
     }
 }
 
-/// The supervisor's half, which only a phone runs: the GPU's own thread, stack
-/// and limit, and before a fault wires the whole system anew.
-#[test]
-fn the_supervisor_starts_the_gpu_service_again_within_its_own_limit() {
-    let c = include_str!("../../../system/supervisor/supervisor.c");
-    let body = c.split_once("static bool gpu_warm_restart(void) {").expect("gpu_warm_restart").1.split_once("\n}").unwrap().0;
-    for part in ["!procs[GPU].task.thread", "!open_warm_allowed(&gpu_warm, ticks64(), (unsigned long long)OPEN_WARM_QUIET_MS * ticks_per_ms)",
-                 "return false;", ".pc = BASE, .sp = stack_top(GPU), .VM_ARG0 = GPU}", "seL4_TCB_WriteRegisters(procs[GPU].task.thread, 1, 0,"] {
-        assert!(body.contains(part), "gpu_warm_restart lacks {part}");
-    }
-    let dispatch = c.find("if (badge == 16 + GPU && gpu_warm_restart()) continue;").expect("a GPU fault is not dispatched");
-    let last = c.find("last_fault[0] = (unsigned)badge - 16;").unwrap();
-    assert!(last < dispatch && dispatch - last < 3000, "the fault is recorded first, then only the GPU starts again");
-}
+/// How often the supervisor starts it again.
+#[allow(dead_code)]
+#[path = "../../../system/supervisor/restart.rs"]
+mod restart;
 
 /// Each draw of a game ends the whole service, at every start of the game. That
 /// costs the game its own failures (`APP_LIVES`), over its starts as within one,
 /// and nobody else anything. It keeps the supervisor's limit in a row
-/// (open_recover.h) out of reach, but not the one for a whole boot.
+/// (restart.rs) out of reach, but not the one for a whole boot.
 #[test]
 fn a_game_whose_draws_end_the_service_at_every_start_costs_only_itself() {
-    let header = include_str!("../../../system/supervisor/open_recover.h");
-    assert!(header.contains("OPEN_WARM_LIMIT = 3, OPEN_WARM_QUIET_MS = 10000, OPEN_WARM_TOTAL = 8"));
     let mut p = Phone::new();
     p.w.rt.end(p.game.app, 0);
     p.w.rt.end(p.other, 0);
@@ -945,8 +933,8 @@ fn a_game_whose_draws_end_the_service_at_every_start_costs_only_itself() {
             assert_eq!(p.ioctl(g, DRAW, g.at), ENODEV);
             assert_eq!(CRASH.with(|c| c.get().0), 0, "the service ended");
             let now = clock::now_ns();
-            row = if last.is_some_and(|l| now - l <= 10_000 * MS) { row + 1 } else { 1 };
-            assert!(row <= 3, "a fourth in a row at {second} s: the whole system would be wired anew");
+            row = if last.is_some_and(|l| now - l <= restart::QUIET_MS * MS) { row + 1 } else { 1 };
+            assert!(row <= restart::LIMIT, "one more in a row at {second} s: the whole system would be wired anew");
             last = Some(now);
             exits.push(second);
         }

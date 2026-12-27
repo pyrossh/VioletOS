@@ -79,15 +79,9 @@ fn the_open_runtime_maps_no_hci_page_and_runs_no_host() {
     assert!(m.contains("pub use btremote::{btlink, hci};"));
     let remote = read("runtime/open/btremote.rs");
     assert!(!remote.contains("0x0944") && !remote.contains("hcimux") && !remote.contains("services/bluetooth/mod.rs"), "btremote.rs reaches no HCI page and holds no host");
-    // The supervisor maps the HCI pages to the Bluetooth service and to
-    // nobody else, on the handset (open_runtime) and in QEMU (the rows).
-    let sup = read("system/supervisor/supervisor.c");
-    assert!(sup.contains("return procs[BT].task.pd ? &procs[BT].task : 0;"));
-    assert!(sup.contains("if (i < 2 && hci) map_shared(frame, hci, BT_HCI + i * PAGE, seL4_AllRights);"));
-    assert!(sup.contains("if (d.id == OPEN_RT && bt_page(d.va)) t = bt_task();"));
+    // The supervisor maps the HCI pages to the Bluetooth service and to nobody else, and gives it
+    // Display under its own badge: system/supervisor/test_supervisor.py.
     // No catalog has an Open Runtime without it: catalog.rs, a_catalog_has_every_component_that_others_need.
-    // The service's Display capability is its own badge's.
-    assert!(sup.contains("grant(&procs[BT].task, BT_SLOT_DISPLAY, procs[DISPLAY].ep, BT, false);"));
     assert_eq!(proto::CAP_PAIR, CAP_PAIR, "proto.rs names Display's pairing prompt");
 }
 

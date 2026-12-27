@@ -14,7 +14,7 @@ use core::sync::atomic::{fence, Ordering};
 #[path = "hcimux.rs"]
 pub mod mux;
 
-/// Where the pages are mapped (supervisor.c BT_HCI; tools/test_net_layout.py reads it).
+/// Where the pages are mapped (layout.rs BT_HCI; tools/test_net_layout.py reads it).
 const BASE: usize = 0x0944_0000;
 #[cfg(target_os = "none")]
 fn base() -> usize {

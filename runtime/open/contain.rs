@@ -4,8 +4,8 @@
 //!
 //! The supervisor is this process's fault handler. On a fault it starts the
 //! thread again at the package entry on a fresh stack, with memory as the
-//! fault left it (supervisor.c, `open_warm_restart`; at most three times in
-//! ten seconds and eight times per boot, open_recover.h, then the thread is
+//! fault left it (supervisor.rs, `open_fault`; at most three times in
+//! ten seconds and eight times per boot, restart.rs, then the thread is
 //! suspended as it always was). `run` in
 //! mod.rs asks `enter` which start this is:
 //!

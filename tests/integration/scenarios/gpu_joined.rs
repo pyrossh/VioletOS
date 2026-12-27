@@ -931,7 +931,7 @@ fn motion_has_its_turn_between_two_draws() {
     p.assert_idle();
 }
 
-/// The supervisor's page (gpu_ceiling.h) as it writes it now, for `step`.
+/// The supervisor's page (gpu_guard.rs) as it writes it now, for `step`.
 #[cfg(fogona_gpu_governor)]
 fn allow(step: u32) {
     let now = counter();

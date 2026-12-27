@@ -6,8 +6,8 @@
 //! the supervisor's loop stopped (blocked in a call, parked in stop(), or kept off core 0 by
 //! threads above it), every request USB Diagnostics hands it waits for good and the phone answers
 //! nothing, yet the watchdog stays fed and never resets it. So the supervisor's health tick (every
-//! 100 ms; while frozen, every 500 ms) counts a heartbeat into a word Touch reads (supervisor.c
-//! TOUCH_HEARTBEAT, in Touch's ring page), and Touch stops kicking once it has not moved for
+//! 100 ms; while frozen, every 500 ms) counts a heartbeat into a word Touch reads (the last
+//! of its ring page: targets/moto-g-pure/supervisor.rs), and Touch stops kicking once it has not moved for
 //! GATE_MS: the watchdog then resets the phone instead of leaving it hung.
 //!
 //! tests/integration has the gate in its model of core 0 (scenarios/corewait.rs).
@@ -42,7 +42,7 @@ impl Gate {
 const MODE: usize = 0;
 const RELOAD: usize = 2;
 const KICK: u32 = 0x1971;
-/// The watch words of the kicks (platform/sel4/include/watch.h WATCH_TOUCH, WATCH_KICK).
+/// The watch words of the kicks (targets/moto-g-pure/watch.rs).
 const NOTE: (u32, u32) = (30, 9);
 
 pub struct Watchdog {

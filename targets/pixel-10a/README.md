@@ -81,7 +81,7 @@ All of it needs a phone to try on. Beyond that:
 
 ## How it fits together
 
-`fastboot boot` hands the image to the bootloader, which starts it in Linux's place, with the phone's device tree. [loader/](loader/main.rs) checks both, prepares what services may not touch (the touchscreen's supplies, clock gates, the clock), and starts seL4 on every processor. The kernel ([kernel.py](kernel.py), [board.dts](board.dts)) is seL4 17.0.0 with [kernel.patch](kernel.patch). The supervisor and the services are the ones every phone has, built with `VIOLET_PIXEL`; [pixel_supervisor.h](pixel_supervisor.h) and [pixel_devices.h](pixel_devices.h) give each service the registers it drives and no others.
+`fastboot boot` hands the image to the bootloader, which starts it in Linux's place, with the phone's device tree. [loader/](loader/main.rs) checks both, prepares what services may not touch (the touchscreen's supplies, clock gates, the clock), and starts seL4 on every processor. The kernel ([kernel.py](kernel.py), [board.dts](board.dts)) is seL4 17.0.0 with [kernel.patch](kernel.patch). The supervisor and the services are the ones every phone has, built for this board; [supervisor.rs](supervisor.rs) gives each service the registers it drives and no others.
 
 | Files | Service |
 | --- | --- |

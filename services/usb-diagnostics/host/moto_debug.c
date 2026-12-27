@@ -106,7 +106,7 @@ int main(void) {
             putchar('"');
           }
         }
-        // The AArch64 handset's boot-slot mark (supervisor.c mark_running_slot).
+        // The AArch64 handset's boot-slot mark (hooks.rs mark_slot).
         unsigned char mark[64];
         int mark_len = libusb_control_transfer(h, 0xc0, 0x5a, 0, 0, mark, sizeof mark, 1000);
         if (mark_len == sizeof mark && !memcmp(mark, "VSL1", 4)) {

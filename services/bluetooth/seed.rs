@@ -2,10 +2,10 @@
 //! across yields, gathered at the services' priority, never above it, in
 //! parts of at most BUDGET_MS, and only after a request has been answered.
 //!
-//! The service serves the Open Runtime at 150 (supervisor.c
-//! OPEN_EVENT_PRIORITY) on core 0, the core USB Diagnostics, Runtime and
+//! The service serves the Open Runtime at 150 (layout.rs
+//! EVENT_PRIORITY) on core 0, the core USB Diagnostics, Runtime and
 //! the supervisor itself share at 100 (and Storage and Radio, with fewer
-//! than four cores: system/supervisor/service_core.h). A yield
+//! than four cores: system/supervisor/cores.rs). A yield
 //! there gives the core only to another thread of the same priority: a
 //! gather of up to entropy.rs MAX_SAMPLES yields at 150 keeps every one of
 //! them off the core for as long as it runs, and gathers no jitter from
@@ -30,7 +30,7 @@
 //! against a model of core 0's scheduler (scenarios/corewait.rs).
 use super::entropy;
 
-/// The priority the service serves at (supervisor.c OPEN_EVENT_PRIORITY).
+/// The priority the service serves at (layout.rs EVENT_PRIORITY).
 pub const SERVING: u32 = 150;
 /// The priority it gathers at: the services' (prepare_process), where a
 /// yield reaches Storage, Radio, USB Diagnostics and the supervisor.

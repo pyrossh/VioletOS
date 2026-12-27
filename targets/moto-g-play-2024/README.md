@@ -583,7 +583,7 @@ Display asks afterwards, to install, try, keep or go back, the cable neither
 sees nor answers.
 
 The USB worker makes one check for every vendor request
-([usb_access.h](usb_access.h)), against a word Display writes in its status
+([usb_rules.rs](usb_rules.rs)), against a word Display writes in its status
 page before it draws a pad or a question. A screen row is checked again after
 it is copied, and an install again as it is handed over; the Open Runtime then
 checks it on its own. A blank or unknown word, a Display that has not started
@@ -630,7 +630,7 @@ the command, and bits 15–12 and 10 contain the DWC3 status and busy flag.
 The trace holds only numeric boot state.
 
 When the computer drops a request half way, the phone ends that transfer and
-waits for the next request ([usb_ep0.h](usb_ep0.h)). If the controller refuses
+waits for the next request ([usb_device.rs](usb_device.rs)). If the controller refuses
 that four times in two seconds, the phone resets its USB controller: the Mac
 sees it leave and come back, and the upper half of `usb_reinit` counts it.
 In `usb_ep0`, bits 8 and 9 are the transfers under way, bits 16–19 the stage of
@@ -860,7 +860,7 @@ the data volume, for builds without that firmware. A marked slot, a RAM trial
 or slot tables that neither can read have no limit.
 A system whose Open Runtime was stopped after repeated faults is never
 marked, so on a trial the limit ends it too.
-[trial_watchdog.h](trial_watchdog.h) holds the decision, and
+[boot_watchdog.rs](boot_watchdog.rs) holds the decision, and
 `tests/integration/scenarios/corewait.rs` checks it.
 
 It is not served for life, because then every long wait of the supervisor

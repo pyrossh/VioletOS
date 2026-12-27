@@ -57,7 +57,7 @@ pub fn chip_temp_mv(sample: u16) -> u32 {
     u32::from(sample & 0xfff) * PULL_UP_MV / 4096
 }
 
-/// The supervisor's load meter (system/supervisor/loadmeter.h): cumulative
+/// The supervisor's load meter (load_meter.rs): cumulative
 /// counts of its windows, their length and the time others took in them.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct MeterCount {
@@ -80,8 +80,8 @@ pub fn meter_snapshot(mut read: impl FnMut() -> MeterRead) -> MeterCount {
     }
     r.1
 }
-/// Where core n's meter is in Power's status page (loadmeter.h LM_OFFSET and
-/// its 0x20 stride): seq, runs, then window and busy as 64-bit words.
+/// Where core n's meter is in Power's status page (load_meter.rs
+/// `Counters`): seq, runs, then window and busy as 64-bit words.
 pub const METER_OFFSET: usize = 0xf00;
 pub const METER_STRIDE: usize = 0x20;
 /// One read of core `core`'s meter from the page's 32-bit words (`word(i)`:
@@ -101,9 +101,9 @@ pub fn busier(a: Option<u32>, b: Option<u32>) -> Option<u32> {
         (a, None) | (None, a) => a,
     }
 }
-/// The cores the supervisor meters (loadmeter.h LM_METERS at most): 0 the
+/// The cores the supervisor meters (load_meter.rs METERS at most): 0 the
 /// Open Runtime and the services, 1 the app in front, 2 and 3 Storage and
-/// Radio with the background apps there (service_core.h).
+/// Radio with the background apps there (cores.rs).
 pub const METERS: usize = 4;
 /// The load the governor follows: the busiest metered core's, None when no
 /// meter has given a figure (a meter that never ran gives none).

@@ -47,17 +47,17 @@ pub mod syscall {
 
 /// What data.rs reaches: Runtime's endpoint and Storage's window here.
 pub mod sys {
-    /// supervisor.c FILES_SLOT_RUNTIME.
+    /// layout.rs FILES_SLOT_RUNTIME.
     pub const SLOT_RUNTIME: u32 = 2;
-    /// supervisor.c FILES_STORAGE_WINDOW, and right after it FILES_TURN.
+    /// layout.rs FILES_STORAGE_WINDOW, and right after it FILES_TURN.
     pub fn storage_window() -> *mut u8 {
         0x0931_0000 as *mut u8
     }
     extern "C" {
-        /// transport.rs: this thread's priority (its TCB is slot 12, supervisor.c FILES_SLOT_TCB).
+        /// transport.rs: this thread's priority (its TCB is slot 12, layout.rs FILES_SLOT_TCB).
         fn set_own_priority(priority: u32) -> i32;
     }
-    /// The Open Runtime's priority, which the bridge serves it at (supervisor.c OPEN_EVENT_PRIORITY).
+    /// The Open Runtime's priority, which the bridge serves it at (layout.rs EVENT_PRIORITY).
     const SERVING: u32 = 150;
     /// Same priority as Storage and Runtime's lanes (100), so round-robin
     /// lets Storage run without starving this thread behind polling services
@@ -82,15 +82,15 @@ macro_rules! log {
     }};
 }
 
-/// The Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+/// The Open Runtime's badge on this endpoint (layout.rs OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME: u32 = 9;
-/// Capability slot of the endpoint (supervisor.c `grant`, server side).
+/// Capability slot of the endpoint (wiring.rs `grant`, server side).
 const SLOT_SERVER: u32 = 1;
-/// supervisor.c FILES_WINDOW.
+/// layout.rs WINDOW.
 const WINDOW_VA: usize = 0x0930_0000;
 
 /// Starts of this thread: the supervisor starts it again at its entry after
-/// a fault (supervisor.c `files_warm_restart`), with memory as the fault left it.
+/// a fault (supervisor.rs `fault`), with memory as the fault left it.
 static STARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// The heap's pages are there: the process manager maps them when the Open
 /// Runtime first asks it (its BOOT), before the runtime's first request here.

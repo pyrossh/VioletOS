@@ -14,7 +14,7 @@ use ft3683::{Hand, Problem, Touch, REPORT_BYTES};
 use mapped::Mapped;
 use regs::{Pin, Regs};
 
-/// Its bus, and the block of pins its interrupt line is one of (pixel_devices.h).
+/// Its bus, and the block of pins its interrupt line is one of (supervisor.rs).
 const PINS: u32 = 0x1506_0000;
 static PAGES: [(u32, usize); 2] = [(spi::PORT, 0x0900_0000), (PINS, 0x0900_1000)];
 /// The line (low: a report waits), and its part of the block's interrupt registers.

@@ -20,7 +20,7 @@ use flips::{Flips, Work};
 use mapped::Mapped;
 use scale::{OUT_H, STRIDE};
 
-/// Where the supervisor maps them for Display (pixel_supervisor.h, pixel_devices.h).
+/// Where the supervisor maps them for Display (supervisor.rs).
 const PICTURE: *const u32 = 0x0800_0000 as *const u32;
 const BUFFERS: [*mut u32; 2] = [0x1000_0000 as *mut u32, 0x1100_0000 as *mut u32];
 static PAGES: [(u32, usize); 3] = [(dpu::DECON, 0x0c00_0000), (dpu::DPP, 0x0c00_1000), (dpu::DSIM, 0x0c00_2000)];

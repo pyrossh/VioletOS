@@ -1,7 +1,7 @@
 //! Live RAM hot-swap ("VHSP") for QEMU's built-in `/apps/*` PIE binaries.
 //!
 //! Layout at `VA 0x1800_0000..0x1900_0000` (PA `0x5900_0000..0x5A00_0000` in
-//! shared `guest.ram`, `supervisor.c:open_runtime`):
+//! shared `guest.ram`, targets/qemu64/supervisor.rs):
 //!   - Page 0 (`+0x0000`, 4096 B): little-endian `VHSP` control/telemetry header.
 //!   - Pages 1..4095 (`+0x1000..`): contiguous single-shot ELF payload buffer.
 //!

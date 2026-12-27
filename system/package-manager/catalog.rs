@@ -3,11 +3,11 @@
 //! install or a removal. The formats are image/packages/package_format.py's.
 //!
 //! No memory but what the caller gives, and no hardware: verify.rs says who signed a package and
-//! which versions are too old, and the supervisor (system/supervisor/supervisor.c) reads and
+//! which versions are too old, and the supervisor (system/supervisor/supervisor.rs) reads and
 //! writes the catalogs.
 use super::{record_floor, word, Floors, Trial, TRAILER, VPK2};
 
-/// The component numbers (supervisor.c has the same).
+/// The component numbers (supervisor.rs has the same).
 pub mod id {
     pub const LAUNCHER: u32 = 1;
     pub const RUNTIME: u32 = 3;

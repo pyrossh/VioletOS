@@ -47,7 +47,7 @@ const SURFACES: usize = 0x0600_0000;
 const SURFACE_STEP: usize = 0x10_0000;
 #[cfg(not(fogona_board))]
 const OPEN_SURFACE: [usize; 2] = [0x0a20_0000, 0x0aa0_0000];
-/// Moto G Play 2024: three, in the same 16 MiB (supervisor.c `open_surface`).
+/// Moto G Play 2024: three, in the same 16 MiB (wiring.rs `open_surface`).
 /// Each begins 1,536 bytes into its first page, so that row 72 begins a page
 /// and the GPU can be given an app's rows without the band's (gpu_direct.rs).
 #[cfg(fogona_board)]
@@ -84,7 +84,7 @@ const DSI_VM_CMD_DATA0: usize = 0x134;
 const DSI_VM_CMD_START: u32 = 1 << 16;
 /// Motorola ellis (`djn_nt36525b_a`) factory max-brightness cap from DTBO.
 const PANEL_MAX_BRIGHTNESS: u32 = 0x666;
-/// Fogona (SM6225 DPU v6.10.0) MDSS/DSI0 + RO apps-smmu CB3 pages mapped by fogona_supervisor.h.
+/// Fogona (SM6225 DPU v6.10.0) MDSS/DSI0 + RO apps-smmu CB3 pages mapped by devices.rs.
 const FG_MDSS_HW: usize = 0x0983_0000;
 const FG_MDP_TOP: usize = 0x0983_1000;
 const FG_CTL_0: usize = 0x0983_2000;
@@ -173,12 +173,12 @@ const INTF_INTR_EN: usize = 0x9c0;
 const INTF_INTR_CLEAR: usize = 0x9c8;
 const DSI_ERR_INT_MASK0: usize = 0x10c;
 const DSI_INT_CTRL: usize = 0x110;
-/// The supervisor's record of the M4U, read-only (supervisor.c `m4u_state`):
+/// The supervisor's record of the M4U, read-only (engine.rs):
 /// PT_BASE, the protect page, the display ports translated, then the faults
 /// since boot.
 const M4U_RECORD: usize = 0x0981_2000;
 const FP_STATE: usize = 0x0981_3000;
-/// Where scanout and the Open Runtime's surfaces are (supervisor.c): 8 MiB
+/// Where scanout and the Open Runtime's surfaces are (the board's supervisor.rs): 8 MiB
 /// each, one after the other.
 const SCANOUT_PA: u32 = 0x7945_0000;
 const OPEN_SURFACE_PA: [u32; 2] = [0xc600_0000, 0xc680_0000];
@@ -186,8 +186,7 @@ const OPEN_SURFACES_BYTES: u32 = 0x0100_0000;
 /// The status page: "VDS1" (written last), then what `publish` says.
 const STATUS_MAGIC: u32 = 0x3153_4456;
 const PUBLISH_NS: u64 = 100_000_000;
-/// Capability slots (supervisor.c, Display's block in `wire` and the
-/// handset's touch wiring): Touch's endpoint, Storage's, and the Open
+/// Capability slots (layout.rs DISPLAY_SLOT_*): Touch's endpoint, Storage's, and the Open
 /// Runtime's notification (to wake it for a touch on its rows, handset).
 const SLOT_TOUCH: u32 = 4;
 const SLOT_STORAGE: u32 = 5;
@@ -195,7 +194,7 @@ const SLOT_OPEN_WAKE: u32 = 7;
 /// Handset: the display engine's end-of-frame interrupt (DISP_OVL0's, GIC
 /// 249), for putting a surface on the hardware layer between frames.
 const SLOT_FRAME_IRQ: u32 = 8;
-/// Optional isolated GPU service endpoint (Fogona --gpu-firmware, supervisor.c DISPLAY_SLOT_GPU).
+/// Optional isolated GPU service endpoint (Fogona --gpu-firmware, layout.rs DISPLAY_SLOT_GPU).
 const SLOT_GPU: u32 = 9;
 /// What wakes this thread besides a request, on the notification the
 /// supervisor binds to it: its timekeeper deadline, Touch's signal that a
@@ -935,7 +934,7 @@ impl Board {
 
     /// Have the free layer read one transparent pixel at PROBE_ADDRESS, the
     /// first page of the kernel's memory, for two of the panel's frames: with
-    /// the M4U confining the display (supervisor.c display_iommu) that is a
+    /// the M4U confining the display (engine.rs) that is a
     /// translation fault and the pixel comes from its zeroed page; without,
     /// it is read. The M4U's fault registers before and after go on the
     /// status page.
@@ -1369,7 +1368,7 @@ impl Hardware for Board {
         }
         let Some((e, n)) = self.engine else { return false };
         // DISP_OVL0 is writable only in a display_overlay build, once the M4U
-        // confines it (supervisor.c); `probe` leaves `engine` None otherwise.
+        // confines it (engine.rs); `probe` leaves `engine` None otherwise.
         if !cfg!(all(moto_board, display_overlay)) || !self.writable {
             return false;
         }

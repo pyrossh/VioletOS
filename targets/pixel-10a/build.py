@@ -82,12 +82,12 @@ def build(out, skip_apps=False):
         "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic", "-ffunction-sections", "-fdata-sections",
     ]
     includes = ["-I", out, "-I", REPO / "platform/sel4/include", "-I", HERE, "-std=gnu11"]
-    defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", f"-DVIOLET_CORES={CORES}", "-DVIOLET_QEMU", "-DVIOLET_PIXEL"]
+    defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", f"-DVIOLET_CORES={CORES}"]
     strings = REPO / "platform/sel4/loader/strings.c"
     bearssl = REPO / "build/sel4/bearssl-0.6/inc"
 
-    def run(args):
-        subprocess.run([str(a) for a in args], cwd=out, check=True)
+    def run(args, **kwargs):
+        subprocess.run([str(a) for a in args], cwd=out, check=True, **kwargs)
 
     # The services, with this phone's drivers.
     prepare(out, "qemu", None)  # what touch.c's fixture needs; this controller carries its own firmware
@@ -96,7 +96,7 @@ def build(out, skip_apps=False):
     shims = []
     for source in (HERE / "poweroff.c", strings):
         shims.append(out / f"component-{source.name}.o")
-        run([*common, *incs, *defines, "-DVIOLET_COMPONENT", *includes, "-c", source, "-o", shims[-1]])
+        run([*common, *incs, *defines, *includes, "-c", source, "-o", shims[-1]])
     packages.components(
         REPO, out, cc, common, incs, rustc, shims, target="pixel",
         storage_backend=HERE / "ramdisk.rs", touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
@@ -117,8 +117,8 @@ def build(out, skip_apps=False):
     run([*rust, "--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     run([*rust, "--crate-type=staticlib", HERE / "volume.rs", "-o", "volume.a"])
     run([*common, f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", REPO / "platform/sel4/loader/root64.S", "-o", "supervisor-entry.o"])
-    for source in (strings, REPO / "system/supervisor/supervisor.c"):
-        run([*common, *incs, *defines, *includes, "-c", source, "-o", source.stem + ".o"])
+    run([*common, *incs, *defines, *includes, "-c", strings, "-o", "strings.o"])
+    module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(run, rust, cc, incs, out, "pixel")
     (out / "root.ld").write_text(
         "ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
         ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "

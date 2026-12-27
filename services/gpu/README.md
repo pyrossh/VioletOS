@@ -11,7 +11,7 @@ Only in a Moto G Play 2024 image with Vulkan. A release has both by default; a d
 There are three steps: 320, 600 and 1,114.8 MHz. Who decides what:
 
 - **The policy** ([governor.rs](governor.rs), no hardware) says which step is wanted. It sees two things, both from the service itself: how long the GPU worked for a client, and when that client's frame went to the display (by the copying present, or by `OP_VK_SHOWN` when the game drew into the screen surface itself). Only the app in front can present, so only its frames count.
-- **The supervisor** ([gpu_ceiling.h](../../targets/moto-g-play-2024/gpu_ceiling.h)) says which step is allowed: heat, battery, whether the supplies are voted for, and the chip's speed grade. It knows nothing about games. Its word always wins.
+- **The supervisor** ([gpu_limits.rs](../../targets/moto-g-play-2024/gpu_limits.rs)) says which step is allowed: heat, battery, whether the supplies are voted for, and the chip's speed grade. It knows nothing about games. Its word always wins.
 - **The mechanism** ([gpu_clock.rs](../../targets/moto-g-play-2024/gpu_clock.rs)) moves the clock, only between jobs, and reads where it is from the registers every time.
 - **Radio** ([gpu_votes.h](../../targets/moto-g-play-2024/wlan/gpu_votes.h)) sends the four supply votes when the supervisor asks, because it owns the channel to the power processor. The request is one bit; the values are constants there.
 
@@ -53,7 +53,7 @@ There are three steps: 320, 600 and 1,114.8 MHz. Who decides what:
 
 `VIOLET_GPU_GOVERNOR` is `auto`, or a control to compare with: `0`, `1`, `2` (that step whenever a game plays), `0v` (320 MHz with the votes held) or `cycle` (the next step every 600 frames). All obey the ceiling. `VIOLET_GPU_TRIP_REHEARSAL=N` adds N thousandths of a degree (1000 to 60000) to the GPU's reading, to see the ceiling act on a cool phone.
 
-`fogona-host status` shows it: `gov_step` (16 and above: between steps), `gov_ms320`, `gov_ms600` and `gov_mstop` (time in each), `gov_ups`, `gov_downs`, `gov_reverts`, `gc_top` and `gc_why` (the ceiling and its reasons, bits as in gpu_ceiling.h), `gc_votes`.
+`fogona-host status` shows it: `gov_step` (16 and above: between steps), `gov_ms320`, `gov_ms600` and `gov_mstop` (time in each), `gov_ups`, `gov_downs`, `gov_reverts`, `gc_top` and `gc_why` (the ceiling and its reasons, bits as in gpu_limits.rs), `gc_votes`.
 
 `make test-unit` runs the policy against a simulated display with timings measured on the phone, the mechanism on a model of the clock controller (killed at every register write), the ceiling and the votes. The whole service with a game: `INTEGRATION_CFG="fogona_vulkan fogona_gpu_governor fogona_gpu_rate_diag gpu_async_meter" tests/integration/run.sh gpu`.
 

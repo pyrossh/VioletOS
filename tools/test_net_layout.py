@@ -2,25 +2,55 @@
 
 The layout ("NET2") is written by hand in four places: the Open Runtime
 (runtime/open/net.rs, slots.rs), Radio (targets/moto-g-pure/ip/sockets.c), the
-emulator's relay (tools/net_relay.py) and the supervisor's mappings
-(system/supervisor/supervisor.c, for QEMU and for the handset). A build with
-one of them out of step would corrupt rings or fault at run time; this reads
-the constants out of each source and fails instead. Milliseconds, no build.
+emulator's relay (tools/net_relay.py) and the supervisor's mappings (each
+board's supervisor.rs). A build with one of them out of step would corrupt
+rings or fault at run time; this reads the constants out of the first three,
+and what the supervisor maps from a run of it over a pretend kernel
+(system/supervisor/build.py), and fails instead.
 
 Three layouts: the narrow one (16 KiB receive rings) on QEMU,
 Moto G Pure's wide one (64 KiB: `wide_sockets` in net.rs,
-VIOLET_WIDE_SOCKETS in sockets.c and lwipopts.h, NET_EXTENT in supervisor.c),
+VIOLET_WIDE_SOCKETS in sockets.c and lwipopts.h),
 and Moto G Play 2024's scaled wide one (256 KiB: `fogona_wide_sockets` in
 net.rs, VIOLET_FOGONA_WIDE_SOCKETS in sockets.c and lwipopts.h). Each is
 checked against the copies that use it.
 """
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "system/supervisor")]
+import build as supervisor
 import net_relay
+
+PLAY = ("fogona_wlan", "daily_audio", "fogona_gpu", "fp_service", "fogona_vulkan")
+
+
+class Mapped:
+    """What a board's supervisor maps of the sockets: the network bridge's side and Radio's."""
+
+    def __init__(self, record):
+        self.objects, self.words = record["objects"], record["words"]
+        names = supervisor.components()
+        spaces = {thread["vspace"]: names[thread["fault_badge"] - 16] for thread in record["threads"] if thread["fault_badge"]}
+        self.maps = {(spaces.get(space), va): (str(frame), rights) for space, va, frame, rights, _ in record["maps"]}
+        self.pages = {(name, va + i): self.objects[frame]["pa"] + i for (name, va), (frame, _) in self.maps.items()
+                      if name in ("NET", "RADIO") for i in range(0, 1 << self.objects[frame]["bits"], 4096)}
+
+    def sockets(self, base, extent):
+        """The offsets of the pages that are there, and the physical address of each."""
+        return {va - base: pa for (name, va), pa in sorted(self.pages.items()) if name == "NET" and base <= va < base + extent}
+
+    def served(self, base, extent, radio_base):
+        """How much Radio is told there is (the control page's word 5), its pages being the bridge's."""
+        bridge = self.sockets(base, extent)
+        for offset, pa in bridge.items():
+            assert self.pages["RADIO", radio_base + offset] == pa, f"Radio's page at {offset:#x} is another"
+        others = {va - radio_base for name, va in self.pages if name == "RADIO" and radio_base <= va < radio_base + extent and va - radio_base not in bridge}
+        assert others <= {0x40000, 0x41000, 0x42000}, "Radio has more there than the sockets and its Bluetooth pages"
+        return self.words[self.maps["NET", base][0]][5]
 
 
 def rust_variant(text, variant="narrow"):
@@ -159,47 +189,25 @@ def main():
     assert end == net_relay.SIZE
     used = [(0, net["RINGS_A"] + net["FIRST"] * stride), (net["RINGS_B"], end)]
 
-    # The supervisor maps all of it, in QEMU and on the handset, at matching offsets.
-    supervisor = (ROOT / "system/supervisor/supervisor.c").read_text()
-    physical = net_relay.PAGE + 0x40000000
-    rows = [(int(pa, 16), int(va, 16), 1 << int(bits or 12)) for pa, va, bits in
-            re.findall(r"\{OPEN_RT, (0x[0-9a-f]+), (0x[0-9a-f]+), 0(?:, (\d+))?\}", supervisor)]
-    rows = [r for r in rows if physical <= r[0] < physical + 0x100000]
-    assert rows == sorted(rows), "device pages must be listed in ascending physical order"
-    mapped = set()
-    for pa, va, size in rows:
-        assert pa - physical == va - net["BASE"], f"{pa:#x} is mapped at another offset ({va:#x})"
-        assert pa % size == 0 and va % size == 0
-        pages = set(range(pa - physical, pa - physical + size, 4096))
-        assert not pages & mapped, f"{pa:#x} is mapped twice"
-        mapped |= pages
-    for start, stop in used:
-        missing = [off for off in range(start & ~4095, stop, 4096) if off not in mapped]
-        assert not missing, f"QEMU: socket pages not mapped from {missing[0]:#x}"
+    # The supervisor maps all of it on every board: in the emulator, where the relay finds it.
+    with ThreadPoolExecutor() as pool:
+        boards = [("qemu64", ()), ("pixel", ()), ("xt2163dl", ("display_overlay",)), ("fogona", PLAY)]
+        emulator, pixel, pure, play = pool.map(lambda of: Mapped(supervisor.record(*of)), boards)
+    base, physical = net["BASE"], net_relay.PAGE + 0x40000000
+    needed = {off for start, stop in used for off in range(start & ~4095, stop, 4096)}
+    for board in (emulator, pixel):
+        mapped = board.sockets(base, radio["MAX_EXTENT"])
+        assert needed <= set(mapped), f"socket pages not mapped from {min(needed - set(mapped)):#x}"
+        assert hci not in mapped and hci + 0x1000 not in mapped, "the bridge has Bluetooth's pages"
+    mapped = emulator.sockets(base, radio["MAX_EXTENT"])
+    assert {off: physical + off for off in mapped} == mapped, "socket pages are mapped at another offset"
     assert physical + max(mapped) + 4096 <= 0x49300000, "the socket pages run into the report page"
-    assert hci in mapped and hci + 0x1000 in mapped and hci + 0x2000 not in mapped
 
-    loop = re.search(r"for \(unsigned off = 0; off < NET_EXTENT;\) \{\n\s*if \(off == (0x[0-9a-f]+)\) off = (0x[0-9a-f]+);(.*?)\n  \}", supervisor, re.S)
-    assert loop, "the handset's socket mapping loop was not found"
-    extents = re.search(
-        r"#ifdef VIOLET_FOGONA\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
-        r"#elif defined\(VIOLET_MOTO\)\n#define NET_EXTENT (0x[0-9a-f]+)u\n"
-        r"#else\n#define NET_EXTENT (0x[0-9a-f]+)u\n#endif",
-        supervisor,
-    )
-    assert extents, "the supervisor's NET_EXTENT was not found"
-    fogona_limit, wide_limit, limit = int(extents.group(1), 16), int(extents.group(2), 16), int(extents.group(3), 16)
-    skip_from, skip_to = (int(loop.group(i), 16) for i in (1, 2))
-    body = loop.group(3)
-    assert f"0x{0x0B000000:08x} + off" in body and f"0x{net['BASE']:08x} + off" in body
-    assert (skip_from, skip_to) == hole and limit % 0x10000 == 0 and limit >= end
+    limit = max(mapped) + 4096
+    assert limit % 0x10000 == 0 and limit >= end
     assert "SOCKETS: *mut u8 = 0x0b00_0000" in (ROOT / "targets/moto-g-pure/radio.rs").read_text()
     # The supervisor says how much it mapped (page 0, word 5) and Radio serves
     # the slots that fit: all of them here, 7 in the 49 pages older ones mapped.
-    said = re.findall(r"static const unsigned net_mapped\[6\] = \{0, 0, 0, 0, 0, (\w+)\};", supervisor)
-    assert said == ["NET_EXTENT"], "the supervisor does not say what it mapped"
-    assert "if (!off) fill_frame(frame, (const unsigned char *)net_mapped, sizeof net_mapped);" in body
-    assert "off += PAGE;" in body and "seL4_ARM_LargePageObject" not in body, "the control page must be a 4 KiB frame to be filled"
 
     def fitting(extent):
         offsets = [net["RINGS_A"] + i * stride if i < net["FIRST"] else net["RINGS_B"] + (i - net["FIRST"]) * stride for i in range(count)]
@@ -248,13 +256,13 @@ def main():
     assert "ASKS = APP_ASKS + ASKS_EACH" in sockets_c
     assert radio["APP_ASKS"] >= apps * radio["ASKS_EACH"]
     assert int(lwip["DNS_TABLE_SIZE"]) >= radio["APP_ASKS"] + radio["ASKS_EACH"] + 4
-    wide_end, stride_wide = check_wide(count, hole, wide_limit, stride_narrow=stride)
-    fogona_end = check_fogona_wide(count, hole, fogona_limit, stride_wide=stride_wide)
+    wide_end, stride_wide = check_wide(count, hole, pure, stride_narrow=stride)
+    fogona_end = check_fogona_wide(count, hole, play, stride_wide=stride_wide)
     print(f"socket layout: {count} slots, {end:#x} bytes ({wide_end:#x} Moto G Pure, {fogona_end:#x} Moto G Play), "
-          "consistent in net.rs, sockets.c, net_relay.py and supervisor.c")
+          "consistent in net.rs, sockets.c, net_relay.py and the supervisor")
 
 
-def check_wide(count, hole, limit, stride_narrow):
+def check_wide(count, hole, board, stride_narrow):
     """The Moto G Pure's layout: 64 KiB receive rings, the same headers."""
     names = ("BASE", "TX", "RX", "MAGIC", "HEADERS", "HEADER", "NAME", "RINGS_A", "FIRST", "RINGS_B")
     net = rust("runtime/open/net.rs", *names, variant="wide")
@@ -270,7 +278,7 @@ def check_wide(count, hole, limit, stride_narrow):
     assert net["RINGS_A"] + net["FIRST"] * stride <= hole[0] < net["RINGS_A"] + (net["FIRST"] + 1) * stride
     assert net["RINGS_B"] >= hole[1]
     end = net["RINGS_B"] + (count - net["FIRST"]) * stride
-    assert end == limit, f"the supervisor maps {limit:#x} bytes, the wide layout needs {end:#x}"
+    check_mapped(board, net, stride, hole, end, radio["MAX_EXTENT"])
     assert end <= radio["MAX_EXTENT"]
     host = re.search(r"#\[cfg\(wide_sockets\)\]\n\s*pub const BYTES: usize = (0x[0-9a-f]+);", (ROOT / "runtime/open/net.rs").read_text())
     assert host and int(host.group(1), 16) == end, "net.rs's host buffer is not the wide region"
@@ -285,7 +293,17 @@ def check_wide(count, hole, limit, stride_narrow):
     return end, stride
 
 
-def check_fogona_wide(count, hole, limit, stride_wide):
+def check_mapped(board, net, stride, hole, end, most):
+    """The supervisor maps every page the layout uses and nothing beyond it, and says so."""
+    mapped = set(board.sockets(net["BASE"], most))
+    needed = set(range(0, net["RINGS_A"] + net["FIRST"] * stride, 4096)) | set(range(net["RINGS_B"], end, 4096))
+    assert needed <= mapped, f"socket pages not mapped from {min(needed - mapped):#x}"
+    assert max(mapped) + 4096 == end, f"the supervisor maps {max(mapped) + 4096:#x} bytes, the layout needs {end:#x}"
+    assert not mapped & set(range(*hole, 4096)), "the bridge has Bluetooth's pages"
+    assert board.served(net["BASE"], most, 0x0B000000) == end, "Radio is told of another size"
+
+
+def check_fogona_wide(count, hole, board, stride_wide):
     """Moto G Play 2024's scaled layout: 256 KiB receive rings, TCP_RCV_SCALE=3."""
     names = ("BASE", "TX", "RX", "MAGIC", "HEADERS", "HEADER", "NAME", "RINGS_A", "FIRST", "RINGS_B")
     net = rust("runtime/open/net.rs", *names, variant="fogona")
@@ -302,7 +320,7 @@ def check_fogona_wide(count, hole, limit, stride_wide):
     assert net["RINGS_A"] + (net["FIRST"] + 1) * stride > hole[0]
     assert net["RINGS_B"] >= hole[1]
     end = net["RINGS_B"] + (count - net["FIRST"]) * stride
-    assert end == limit, f"the Fogona supervisor maps {limit:#x} bytes, needs {end:#x}"
+    check_mapped(board, net, stride, hole, end, radio["MAX_EXTENT"])
     assert end <= radio["MAX_EXTENT"]
     host = re.search(r"#\[cfg\(fogona_wide_sockets\)\]\n\s*pub const BYTES: usize = (0x[0-9a-f]+);", (ROOT / "runtime/open/net.rs").read_text())
     assert host and int(host.group(1), 16) == end, "net.rs's host buffer is not the Fogona wide region"
@@ -316,54 +334,34 @@ def check_fogona_wide(count, hole, limit, stride_wide):
     build = (ROOT / "image/packages/build.py").read_text()
     assert '"--cfg", "fogona_wide_sockets"] if target == "fogona" and name == "net" else []' in build
     assert '[*common, "-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS"]' in (ROOT / "targets/moto-g-play-2024/build.py").read_text()
-    check_fogona(net, stride, count, hole, end, radio["MAX_EXTENT"])
+    check_fogona(net, board, end, radio["MAX_EXTENT"])
     return end
 
 
-def check_fogona(net, stride, count, hole, end, max_extent):
-    """The Moto G Play maps the wide region from fixed rows of clean DRAM
-    (fogona_supervisor.h fg_ram_devices), which its loader zeroes."""
-    header = (ROOT / "targets/moto-g-play-2024/fogona_supervisor.h").read_text()
-    base = int(re.search(r"FG_PA_NET\s*=\s*(0x[0-9a-f]+)u", header).group(1), 16)
-    rows = [(int(pa, 16), int(va, 16), 1 << int(bits or 12)) for pa, va, bits in
-            re.findall(r"\{OPEN_RT, (0x[0-9a-f]+)u, (0x[0-9a-f]+)u, 0(?:, (\d+))?\}", header)]
-    rows = [r for r in rows if base <= r[0] < base + 0x1000000]
-    assert rows == sorted(rows) and rows[0][0] == base, "socket rows must come first, lowest address first"
-    table = header.index("static struct device_page fg_ram_devices[] = {")
-    first_row = header.index("{", table + len("static struct device_page fg_ram_devices[] = {"))
-    assert header[first_row:].startswith("{OPEN_RT, 0x%08xu" % base), "the socket rows open the table (ascending addresses)"
-    mapped = set()
-    for pa, va, size in rows:
-        assert pa - base == va - net["BASE"] and pa % size == 0 and va % size == 0, f"{pa:#x} at {va:#x}"
-        pages = set(range(pa - base, pa - base + size, 4096))
-        assert not pages & mapped
-        mapped |= pages
-    used = set(range(0, net["RINGS_A"] + net["FIRST"] * stride, 4096)) | set(range(net["RINGS_B"], end, 4096))
-    assert used <= mapped, f"fogona: socket pages not mapped from {min(used - mapped):#x}"
-    assert max(mapped) + 4096 == end and hole[0] in mapped and hole[0] + 0x1000 in mapped and hole[0] + 0x2000 not in mapped
+def check_fogona(net, board, end, max_extent):
+    """The Moto G Play maps the wide region from one run of clean DRAM
+    (devices.rs NET), which its loader zeroes."""
+    mapped = board.sockets(net["BASE"], max_extent)
+    base = mapped[0]
+    assert {off: base + off for off in mapped} == mapped, "the sockets are not one run of memory"
     assert base + end <= 0xc5000000, "the sockets run into the scratch region"
 
     # Radio also shares Audio's control page and publishes the accelerometer
     # sample. Keep both pages outside even the largest supported socket map.
-    board = ROOT / "targets/moto-g-play-2024"
+    folder = ROOT / "targets/moto-g-play-2024"
     layout = defines("targets/moto-g-play-2024/wlan/memory.h")
     controls = ("FG_RADIO_AUDIO_CONTROL_VA", "FG_RADIO_ACCEL_SAMPLE_VA")
     control_pages = [int(layout[name].rstrip("u"), 16) for name in controls]
-    radio_map = re.search(r"(0x[0-9a-f]+)u \+ d.va - 0x09400000u", header)
-    assert radio_map, "Fogona Radio socket base missing"
-    radio_socket_base = int(radio_map.group(1), 16)
     assert len(set(control_pages)) == len(control_pages), "Radio control pages must be distinct"
     for name, va in zip(controls, control_pages):
         assert va % 4096 == 0, f"{name} must start on a page boundary"
-        assert va >= radio_socket_base + max_extent, f"{name} overlaps the reserved socket range"
-    assert "procs[RADIO].task.pd, FG_RADIO_AUDIO_CONTROL_VA, seL4_AllRights" in header
-    assert "&procs[RADIO].task, FG_RADIO_ACCEL_SAMPLE_VA, seL4_AllRights" in header
-    assert "word(FG_RADIO_AUDIO_CONTROL_VA)" in (board / "wlan/audio_transport.c").read_text()
-    assert "(uintptr_t)FG_RADIO_ACCEL_SAMPLE_VA" in (board / "audio_glink.h").read_text()
+        assert va >= 0x0B000000 + max_extent, f"{name} overlaps the reserved socket range"
+        assert board.maps["RADIO", va][1] == 3, f"{name} is not Radio's to write"
+    assert "word(FG_RADIO_AUDIO_CONTROL_VA)" in (folder / "wlan/audio_transport.c").read_text()
+    assert "(uintptr_t)FG_RADIO_ACCEL_SAMPLE_VA" in (folder / "audio_glink.h").read_text()
     loader = (ROOT / "targets/moto-g-play-2024/loader/loader.c").read_text()
     assert f"#define NET_PA       {base:#x}ul" in loader and f"#define NET_SIZE     {end:#010x}ul" in loader
     assert "fast_zero(NET_PA, NET_SIZE);" in loader and "inv_range(NET_PA, NET_PA + NET_SIZE);" in loader
-    assert "((volatile unsigned *)0x0c0f0000u)[5] = NET_EXTENT;" in header
 
 
 if __name__ == "__main__":

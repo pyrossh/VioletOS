@@ -73,9 +73,4 @@ fn set(f:impl FnOnce(&mut H)){HW.with(|h|f(&mut h.borrow_mut()))}
   sys.path.insert(0,str(ROOT/'tools'));from run_unit_tests import resolve_rustc
   with tempfile.TemporaryDirectory()as tmp:
    p=Path(tmp);(p/'t.rs').write_text(text);subprocess.run([resolve_rustc(),'--edition=2021','--test','--cfg','fogona_vulkan',p/'t.rs','-o',p/'t'],check=True);subprocess.run([p/'t','--skip','gpu_flight::'],check=True)
- def test_gpu_timer_alias_never_grants_sentinel_a_timer(self):
-  h=ROOT/'system/supervisor/timekeeper_thread.h';f=block(h.read_text(),'static unsigned timekeeper_token(')
-  c='''#include <assert.h>\n#define VIOLET_FOGONA 1\nenum{GPU=31,SENTINEL=26,TK_CLIENTS=27,TK_LIVE=0x314b4954};static unsigned tk_ready=1;static struct{struct{void*page;}c[27];}tk;\n'''+f+'''\nint main(){tk.c[26].page=(void*)1;assert(timekeeper_token(GPU)==TK_LIVE);assert(!timekeeper_token(SENTINEL));assert(!timekeeper_token(32));tk.c[24].page=(void*)1;assert(timekeeper_token(24)==TK_LIVE);tk_ready=0;assert(!timekeeper_token(GPU));}\n'''
-  with tempfile.TemporaryDirectory()as tmp:
-   p=Path(tmp);(p/'t.c').write_text(c);subprocess.run([os.environ.get('CC') or 'cc','-O2','-Wall','-Wextra','-Werror',p/'t.c','-o',p/'t'],check=True);subprocess.run([p/'t'],check=True)
 if __name__=='__main__':unittest.main()

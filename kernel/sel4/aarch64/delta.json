@@ -214,24 +214,21 @@
     "platform/sel4/board/gic-single-core.py": "0cc1b1e716496bcf94af2b8ada1978ca876fc183615559bcb0af7242e55afb05",
     "kernel/sel4/aarch64/ellis-wifi.patch": "87d17dadba89c77c92afb2d6d6832328363eeb35088d970b79ca87180f5b7010",
     "kernel/sel4/aarch64/monitor.S": "7c07c8cd97cd4d215b39bf654bf16d8315c2747e54f8d72a5b4bb712358fc049",
-    "platform/sel4/board/wifi/invoke.h": "7983556c77feba77b6d0cfdfbd88ccdb0d8ddc4be66b572282d8394a9d0a3cac",
-    "platform/sel4/board/wifi/table.h": "cf983b0fbd432ab5b16ff93fc060e7f167c23b11ab86b99ec1e3f53610afce31",
+    "platform/sel4/board/wifi/invoke.h": "0320a7740acab00c26754e6e9ddec1397386e14b869758ba2eaeff64fa5b4e08",
+    "platform/sel4/board/wifi/table.h": "9c759223bc404057c42d06f2a44682f2c7437d269988bc3094f5f62971d30ded",
     "kernel/sel4/aarch64/ellis-timer.patch": "0600b277fd245c44c15259f7bf46a3ff405be67ce60e1ac9abd8e68ca7795358",
     "kernel/sel4/aarch64/ellis_timer.h": "610e579765c072164aa08edee1ec602507b6325a0d578071c62f7ff63d964358",
-    "kernel/sel4/aarch64/power_invoke.h": "cd81f4bec3e70af85d771e2f65deb3f8275d98478a032786c300ed1b2b0ebc8b",
-    "platform/sel4/board/wifi/power.h": "8fb8bbca56cfcaf6dfcdde7d71d7e7082474fb68ed3b5815083fbf0ea8a68085",
+    "kernel/sel4/aarch64/power_invoke.h": "ab3d0eb22dd83c3f7ee79b8371ea697a30a6ba1be2a2f67f319203871e8e20f5",
+    "platform/sel4/board/wifi/power.h": "1ff4520fb5888e25ac5fb081799f831bf60bc75d6d482d912d4740d084064760",
     "kernel/sel4/aarch64/ellis-park.patch": "e9756990d1af1335f8b17d8f418d88134bc72b773a33a5a2711e2b825d45d011",
     "platform/sel4/board/moto64-memory.dts": "d91bdc02830331da174214df20a6bb781940eab5b1cc3f4cdd55c5b89325c2b1",
-    "platform/sel4/board/qemu64-memory.dts": "bf48faec9309edb3545ceb74b5f2b835e94869b74cb05fbfca102ec10bf814b6",
+    "platform/sel4/board/qemu64-memory.dts": "bd7b8c38aca888b26f2afb69bdd97e275b84426ce2f33b30b60ff8b7659552c4",
     "kernel/sel4/aarch64/aarch64-8bit-asid.patch": "1fdd4cd9313a4f3dcf2fb2c9768476acdb74e999717cbcd52d91bdbc738f8dc5",
     "kernel/sel4/aarch64/ellis-dynamic-timer.patch": "e5c4324a5796dcc6abf2e27134afeb7d54e261f331dab7fa89cdc5ccee5b9826",
     "kernel/sel4/aarch64/gic-v3-mmio.py": "24f9ff9274122a345d77aaa6d3f92c0f6a15aca50852dd6936b8955d613475a9"
   },
   "not_in_kernel": {
-    "platform/sel4/board/memory.h": "The board memory map for the loader and the supervisor (user level).",
-    "platform/sel4/board/moto_pool.h": "The handset's app pool pieces, for the loader and the supervisor (user level).",
-    "platform/sel4/board/wifi/windows.h": "The connectivity window policy: when the window may be programmed and what the monitor's replies mean. Runs in the supervisor (user level).",
-    "platform/sel4/board/wifi/user.h": "The supervisor's side of the kernel extension: carries each monitor call windows.h makes to the kernel as one permitted operation, and filters the random words."
+    "platform/sel4/board/moto_pool.h": "The handset's app pool pieces, for the loader (user level)."
   },
   "options": {
     "CMAKE_TOOLCHAIN_FILE": {

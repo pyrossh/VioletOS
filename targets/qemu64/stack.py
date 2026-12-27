@@ -113,11 +113,11 @@ def build(out):
         common = [cc, *violet_arch.clang_flags(), "-mstrict-align", "-Oz", "-ffreestanding", "-fno-builtin",
                   "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
                   "-ffunction-sections", "-fdata-sections", *c_remap]
+        supervisor = module("violet_supervisor_build", REPO / "system/supervisor/build.py")
         platform_include = REPO / "platform/sel4/include"
         loader = REPO / "platform/sel4/loader"
         # Match kernel/sel4/aarch64/build.py `cores("qemu")` = board["cores"] (4) unless VIOLET_CORES overrides.
-        defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + str(image.cores(board)),
-                   "-DVIOLET_QEMU", *(["-DVIOLET_TEST_ISOLATION"] if isolation else [])]
+        defines = ["-DNDEBUG", f"-DROOT_BYTES={ROOT_BYTES:#x}", "-DVIOLET_CORES=" + str(image.cores(board))]
 
         def run(command, **kwargs):
             subprocess.run([str(c) for c in command], cwd=out, check=True, **kwargs)
@@ -134,7 +134,7 @@ def build(out):
         with ThreadPoolExecutor(len(shim_sources)) as pool:
             def _compile_shim(source):
                 obj = out / ("component-" + source.name + ".o")
-                run(common + incs + defines + ["-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
+                run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", source, "-o", obj])
                 return obj
             shims = list(pool.map(_compile_shim, shim_sources))
         packages.components(REPO, out, cc, common, incs, rustc, shims, only, None, None, "qemu")
@@ -152,6 +152,7 @@ def build(out):
         from build_tls import build as build_crypto
         bearssl_objs = build_crypto(REPO, out, common)
         rust = rust_flags(rustc, board, out)
+        os.environ["VIOLET_SEL4_RS"] = str(supervisor.sel4_numbers.write(cc, incs, out / "sel4_numbers.rs"))
         rustc_ver = cas.tool_version(rustc, "-vV")
         repo_res, out_res = REPO.resolve(), out.resolve()
 
@@ -190,7 +191,8 @@ def build(out):
                                 REPO / "system/package-manager/volume.rs", "volume.a", ("VIOLET_CATALOG_VOLUME_RS",))
             f_entry = pool.submit(run, common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader / "root64.S", "-o", "supervisor-entry.o"])
             f_strings = pool.submit(run, common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", loader / "strings.c", "-o", "strings.o"])
-            f_sup = pool.submit(run, common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", REPO / "system/supervisor/supervisor.c", "-o", "supervisor.o"])
+            f_sup = pool.submit(_cas_rust_step, "supervisor", supervisor.command("qemu64", ["test_isolation"] if isolation else []),
+                                REPO / supervisor.SOURCE, "supervisor.o", ("VIOLET_SEL4_RS",))
             f_loader_v = pool.submit(_cas_rust_step, "loader-verified", ["--crate-type=staticlib"],
                                      REPO / "boot/loader/verified_lib.rs", "loader-verified.a")
             for fut in (f_verify_c, f_pkg_v, f_vol, f_entry, f_strings, f_sup, f_loader_v):

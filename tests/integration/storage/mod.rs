@@ -143,7 +143,7 @@ pub fn apps(write: bool, first: usize, count: usize, buf: &mut [u8]) -> Result<u
     })
 }
 
-/// The memory Storage shares with the file bridge (supervisor.c): the window
+/// The memory Storage shares with the file bridge (supervisor.rs): the window
 /// and, after it, the page that says whose turn it is (turn.rs).
 pub fn shared() -> *mut u8 {
     thread_local!(static SHARED: std::cell::UnsafeCell<Box<[u64]>> = std::cell::UnsafeCell::new(vec![0; (vfsproto::WINDOW + 4096) / 8].into()));

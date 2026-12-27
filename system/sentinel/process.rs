@@ -41,7 +41,7 @@ use crate::protocol::*;
 use alloc::vec::Vec;
 use engine::common::{reply_words, REQ_MAGIC, V_BAD, WINDOW};
 
-/// The Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+/// The Open Runtime's badge on this endpoint (layout.rs OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME: u32 = 9;
 /// The request window: the Open Runtime writes, this process only reads.
 const REQUEST: usize = 0x0930_0000;
@@ -50,7 +50,7 @@ const REPLY: usize = 0x0931_0000;
 /// Zeroed private memory from the supervisor (prepare_process).
 const HEAP: usize = 0x0280_0000;
 const HEAP_BYTES: usize = 0x1_0000;
-/// QEMU: the device root key blob's page, read-only (supervisor.c SENTINEL_ROOT_KEY).
+/// QEMU: the device root key blob's page, read-only (layout.rs SENTINEL_ROOT_KEY).
 #[cfg(device_root_key)]
 const ROOT_KEY: usize = 0x0932_0000;
 

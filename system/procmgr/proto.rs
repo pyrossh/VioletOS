@@ -204,7 +204,7 @@ pub const ST_HEAP_FREE: usize = 8;
 /// A panic of the process manager (process.rs `panicked`): PANIC_MAGIC, then
 /// four words of the return addresses on its stack, two to a word (the low
 /// half first), each as (address - 0x100000) / 4. The supervisor keeps the
-/// four as the last fault's message words (supervisor.c last_fault).
+/// four as the last fault's message words (supervisor.rs last_fault).
 pub const ST_PANIC: usize = 9;
 pub const PANIC_MAGIC: u32 = 0x434e_4150; // "PANC"
 /// Per slot, three words from ST_SLOTS: pool pages owned, page tables, and 1

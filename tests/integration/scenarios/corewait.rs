@@ -1,5 +1,5 @@
 //! Waiting on core 0, where the Open Runtime and the services it calls run
-//! at 150 (supervisor.c OPEN_EVENT_PRIORITY) above Storage, Radio, USB
+//! at 150 (system/supervisor/layout.rs EVENT_PRIORITY) above Storage, Radio, USB
 //! Diagnostics, Runtime and the supervisor at 100. The handset (claude/
 //! gaps3-bt, November 29, 2026) stopped answering USB for an hour after
 //! request 0x6c timed out, while the Open Runtime's loop, through Display,
@@ -19,7 +19,7 @@
 //!   chain alone kept the phone from resetting; the supervisor's heartbeat
 //!   gate turns that into a reset. And the first boot after userdata is
 //!   claimed, when Storage takes minutes before it serves: the supervisor's
-//!   loop no longer waits in a call to it (supervisor.c storage_call), so
+//!   loop no longer waits in a call to it (storage.rs), so
 //!   the gate never closes on a healthy start.
 use crate::btservice::seed::{self, Cpu, Seeder};
 use crate::open::entropy::{self, Drbg};
@@ -141,19 +141,11 @@ fn drbg() -> Drbg {
     Drbg::new(crate::open::sha256)
 }
 
-extern "C" {
-    fn violet_fogona_usb_priority(timekeeper_ready: u32, polling_priority: u32) -> u32;
-    fn violet_fogona_trial_watchdog(w: *mut TrialWatchdog, now: u64, second: u64, on_trial: bool, mark: u32) -> i32;
-}
-
-/// targets/moto-g-play-2024/trial_watchdog.h.
-#[repr(C)]
-#[derive(Default)]
-struct TrialWatchdog {
-    first: u64,
-    trial: bool,
-    late: bool,
-}
+#[path = "../../../targets/moto-g-play-2024/boot_watchdog.rs"]
+pub(super) mod boot_watchdog;
+use boot_watchdog::{Do, Watchdog, TRIAL, TRIAL_WORD};
+/// The Moto G Play's USB worker (usb_rules.rs).
+use super::usb_access::rules::priority;
 
 /// One start of the Moto G Play as its AP watchdog sees it, second by
 /// second: `alive` is whether the supervisor's health check runs then,
@@ -162,17 +154,16 @@ struct TrialWatchdog {
 /// service), and whether the watchdog was switched off.
 pub fn fogona_start(seconds: u64, alive: impl Fn(u64) -> bool, on_trial: impl Fn(u64) -> bool, mark: impl Fn(u64) -> u32) -> (Option<u64>, bool) {
     const HZ: u64 = 19_200_000;
-    let (mut w, mut served) = (TrialWatchdog::default(), 0);
+    let (mut w, mut served) = (Watchdog::NEW, 0);
     for s in 0..seconds {
         if s - served >= 30 {
             return (Some(s), false);
         }
         if alive(s) {
-            match unsafe { violet_fogona_trial_watchdog(&mut w, (s + 1) * HZ, HZ, on_trial(s), mark(s)) } {
-                0 => served = s,
-                1 => return (None, true),
-                2 => {}
-                other => panic!("{other}"),
+            match w.step((s + 1) * HZ, HZ, on_trial(s), mark(s)) {
+                Do::Serve => served = s,
+                Do::Off => return (None, true),
+                Do::Bite => {}
             }
         }
     }
@@ -213,25 +204,20 @@ fn fogona_resets_a_start_that_stops_or_a_trial_that_never_becomes_healthy() {
     let (reset, off) = fogona_start(hour, always, |s| s % 25 >= 5, unasked);
     assert!(!off && reset.is_some_and(|s| (900..=931).contains(&s)), "{reset:?}");
 
-    // The shipped sources: the loop serves it before anything that can wait,
-    // and Storage says "trial" before its long work, in the agreed word.
-    let sup = std::fs::read_to_string("system/supervisor/supervisor.c").unwrap();
-    let check = &sup[sup.find("      if (!badge) {").unwrap()..];
-    assert!(check.find("fogona_watchdog_tick();").unwrap() < check.find("stalled(limit)").unwrap());
+    // The shipped Storage says "trial" before its long work, in the agreed word. (That the
+    // supervisor serves the watchdog whatever else waits: system/supervisor/test_supervisor.py.)
     let storage = std::fs::read_to_string("services/storage/storage.rs").unwrap();
     let task = &storage[storage.find("pub extern \"C\" fn storage_task()").unwrap()..];
-    let says = task.find("READY_PAGE.add(7).write_volatile(ON_TRIAL)").unwrap();
+    let says = task.find(&format!("READY_PAGE.add({TRIAL_WORD}).write_volatile(ON_TRIAL)")).unwrap();
     assert!(task.find("Disk::open_checked()").unwrap() < says && says < task.find("adopt_userdata()").unwrap());
-    let header = std::fs::read_to_string("targets/moto-g-play-2024/trial_watchdog.h").unwrap();
-    assert!(header.contains("TRIAL_WORD = 7, TRIAL_MARK = 0x41495254") && storage.contains("const ON_TRIAL: u32 = 0x4149_5254;"));
+    assert!(TRIAL == 0x4149_5254 && storage.contains("const ON_TRIAL: u32 = 0x4149_5254;"));
 }
 
 #[test]
 fn fogona_usb_without_the_timekeeper_lets_the_supervisor_and_services_run() {
-    // Timer probe/resource failure and VIOLET_TIMEKEEPER=0 all leave USB
-    // polling with seL4_Yield. A priority-160 poller would starve this tier.
+    // A timer probe or resource that fails leaves USB polling with a yield. A priority-160 poller would starve this tier.
     let mut core = Core0::new(vec![service("supervisor", 1), service("storage", 2), busy("runtime-lane")]);
-    core.set_priority(unsafe { violet_fogona_usb_priority(0, 100) });
+    core.set_priority(priority(false, 100));
     for _ in 0..3 {
         core.yield_now();
     }
@@ -244,7 +230,7 @@ fn fogona_usb_without_the_timekeeper_lets_the_supervisor_and_services_run() {
 #[test]
 fn fogona_usb_with_the_timekeeper_preempts_busy_services_until_it_blocks() {
     let mut core = Core0::new(vec![Other { priority: 150, ..hog("open-runtime") }]);
-    core.set_priority(unsafe { violet_fogona_usb_priority(1, 100) });
+    core.set_priority(priority(true, 100));
     core.yield_now();
     assert_eq!(core.other("open-runtime").turns, 0, "USB must keep its low-latency priority when it can block");
     assert!(core.priority < 255, "the timekeeper must still preempt USB");
@@ -280,9 +266,7 @@ fn the_bluetooth_seed_lets_the_services_on_its_core_run_and_gathers_their_jitter
     let process = std::fs::read_to_string("services/bluetooth/process.rs").unwrap();
     assert!(!process.contains("entropy::gather"), "process.rs gathers only through seed.rs");
     assert!(process.contains("(*core::ptr::addr_of_mut!(SEEDER)).ensure(drbg(), &mut Core)"));
-    let sup = std::fs::read_to_string("system/supervisor/supervisor.c").unwrap();
-    assert!(sup.contains("check(seL4_TCB_SetMCPriority(procs[BT].task.thread, seL4_CapInitThreadTCB, OPEN_EVENT_PRIORITY));"));
-    assert!(sup.contains("check(seL4_CNode_Copy(procs[BT].task.caps, BT_SLOT_TCB, CAP_BITS, seL4_CapInitThreadCNode,"));
+    // (That it may come back to 150: test_supervisor.py.)
 }
 
 #[test]
@@ -429,7 +413,7 @@ const DUAL_TOPRGU_MS: u64 = 2 * LK_TOPRGU_MS;
 const TOPRGU: [u64; 2] = [LK_TOPRGU_MS, DUAL_TOPRGU_MS];
 
 /// The handset's chain, in 10 ms steps: the supervisor counts its
-/// heartbeat (supervisor.c TOUCH_HEARTBEAT); the Open Runtime's loop asks
+/// heartbeat (targets/moto-g-pure/supervisor.rs HEARTBEAT); the Open Runtime's loop asks
 /// Display, which asks Touch, every 500 ms (runtime/open/mod.rs
 /// `liveness`); Touch kicks TOPRGU at most every 100 ms (watchdog.rs),
 /// through the gate when `gated`; TOPRGU resets the phone `toprgu_ms`
@@ -449,7 +433,7 @@ fn chain(total_ms: u64, sup: &dyn Fn(u64) -> Sup, gated: bool, usb_ms: u64, topr
         match state {
             Sup::Running { tick_ms } => {
                 if was_asleep {
-                    // suspend.h: put back as it was, and kicked.
+                    // sleep.rs: put back as it was, and kicked.
                     last_kick = ms;
                     was_asleep = false;
                 }
@@ -463,7 +447,7 @@ fn chain(total_ms: u64, sup: &dyn Fn(u64) -> Sup, gated: bool, usb_ms: u64, topr
             }
             Sup::Asleep => {
                 was_asleep = true;
-                // The sleep's own watchdog (31 s, suspend.h) covers it.
+                // The sleep's own watchdog (31 s, sleep.rs) covers it.
                 last_kick = ms;
                 continue;
             }
@@ -528,10 +512,10 @@ fn a_healthy_supervisor_is_never_reset_by_its_gate() {
 
 /// The supervisor's loop on a boot whose Storage serves from `serves_ms`
 /// (storage.rs: after adopt_userdata and the volume's open): its health
-/// tick every 100 ms, and once it has run healthy for 20 s (supervisor.c
-/// `limit`), the running slot's mark (the shipped ota.rs `Mark`) asked of
+/// tick every 100 ms, and once it has run healthy for 20 s (supervisor.rs
+/// `run`), the running slot's mark (the shipped ota.rs `Mark`) asked of
 /// Storage, a read and a write once it serves. `checks`: the loop calls
-/// only once Storage serves (supervisor.c storage_serving); before, it
+/// only once Storage serves (storage.rs); before, it
 /// called as soon as the mark was due and waited in seL4_Call until
 /// Storage read the request. The spans it was stopped in that call (ms).
 fn first_boot(serves_ms: u64, checks: bool) -> Vec<(u64, u64)> {
@@ -577,22 +561,12 @@ fn a_storage_still_starting_never_stops_the_supervisors_heartbeat() {
             assert_eq!(chain(600_000, &timeline(stopped.clone()), true, 0, toprgu), (None, true), "Storage serving at {serves} ms");
         }
     }
-    // The shipped sources: Storage says it serves only once everything
-    // before its first request is done, and the supervisor makes no call
-    // to Storage but through storage_call, which makes none before that.
+    // The shipped Storage says it serves only once everything before its
+    // first request is done. (That the supervisor asks it nothing before that:
+    // system/supervisor/test_supervisor.py.)
     let storage = std::fs::read_to_string("services/storage/storage.rs").unwrap();
     let task = &storage[storage.find("pub extern \"C\" fn storage_task()").unwrap()..];
     let ready = task.find("READY_PAGE.write_volatile(SERVING)").expect("Storage writes its serving word");
     assert!(task.find("adopt_userdata()").unwrap() < ready && task.find("data().open(device)").unwrap() < ready);
     assert!(ready < task.find("Message::receive(2)").unwrap());
-    let sup = std::fs::read_to_string("system/supervisor/supervisor.c").unwrap();
-    assert_eq!(sup.matches("seL4_Call(procs[STORAGE].ep").count(), 1, "one call site, in storage_call");
-    let call = &sup[sup.find("static seL4_MessageInfo_t storage_call(unsigned words) {").unwrap()..];
-    let guard = call.find("if (!storage_serving()) return seL4_MessageInfo_new(0, 0, 0, 0);").unwrap();
-    assert!(guard < call.find("seL4_Call(procs[STORAGE].ep").unwrap());
-    // The mark is not even counted as a try before Storage serves.
-    assert_eq!(sup.matches("procs[STORAGE].package && storage_serving() && ota_mark_due(settled && !open_stopped, ticks())").count(), 2);
-    // Every other call of the loop's that a start-up can make long: the
-    // flush before a reset is refused (nothing suspended) until Storage serves.
-    assert!(sup.contains("} else if (key == 0x65 && storage_serving()) {"));
 }

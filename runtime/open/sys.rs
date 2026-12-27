@@ -37,7 +37,7 @@ extern "C" {
 }
 
 /// The timer the supervisor wires to a notification bound to this thread
-/// (supervisor.c, open_runtime): an IRQ handler and that notification.
+/// (wiring.rs, open_runtime): an IRQ handler and that notification.
 pub const SLOT_TIMER: u32 = 10;
 pub const SLOT_WAKE: u32 = 11;
 const SLOT_PROBE: u32 = 12;
@@ -71,7 +71,7 @@ pub fn gpu_probe() -> bool {
 }
 
 /// The supervisor's mark that it mapped the hot-swap window (`HOTSWAP`): a
-/// read-only copy of its first frame here (supervisor.c `open_runtime`,
+/// read-only copy of its first frame here (wiring.rs `open_runtime`,
 /// clear of timekeeper slots 29/30 and reply slot 31, below `SLOT_DYNAMIC = 64`).
 pub const SLOT_HOTSWAP: u32 = 32;
 
@@ -177,7 +177,7 @@ pub fn copy_words(dst: *mut u8, src: *const u8, n: usize) {
     unsafe { open_copy(dst, src, n as u32) }
 }
 
-/// Capability slots the supervisor fills (see open_runtime() in supervisor.c).
+/// Capability slots the supervisor fills (layout.rs OPEN_SLOT_*).
 pub const SLOT_RUNTIME: u32 = 2;
 pub const SLOT_CNODE: u32 = 3;
 pub const SLOT_PD: u32 = 4;
@@ -207,7 +207,7 @@ pub use pages::*;
 /// showing it as the display engine's layer. This process does not map
 /// scanout.
 pub const FRAMEBUFFER: usize = 0x0800_0000;
-/// The Moto G Play 2024 has three, in the same 16 MiB (supervisor.c `open_surface`).
+/// The Moto G Play 2024 has three, in the same 16 MiB (wiring.rs `open_surface`).
 pub const FRAMEBUFFER1: usize = if cfg!(fogona_board) { 0x0860_0000 } else { 0x0880_0000 };
 pub const FRAMEBUFFER2: usize = 0x08b0_0000;
 /// Where a surface begins in its first page (services/display/process.rs `OPEN_SURFACE`).
@@ -219,7 +219,7 @@ pub const FILES_WINDOW: usize = 0x091b_0000;
 pub const GPU_WINDOW: usize = 0x091d_0000;
 pub const INITFS: usize = 0x1000_0000;
 pub const INITFS_BYTES: usize = 0x0600_0000;
-/// The emulator's hot-swap window (hotswap.rs, supervisor.c `open_runtime`):
+/// The emulator's hot-swap window (hotswap.rs, wiring.rs `open_runtime`):
 /// 16 MiB of guest RAM the Mac writes, cached and never executable. Mapped
 /// on the AArch64 emulator only.
 pub const HOTSWAP: usize = 0x1800_0000;
@@ -366,7 +366,7 @@ pub fn tier_thread(tier: Tier, slot: usize) -> Tier {
     }
     Tier { core: super::cores::family(slot - 1, cores()), ..tier }
 }
-/// SchedControl capabilities for cores 1-7 (supervisor.c): slots 20 to 26.
+/// SchedControl capabilities for cores 1-7 (MCS): slots 20 to 26.
 const SLOT_SCHED_CORES: u32 = 20;
 
 static CORES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);

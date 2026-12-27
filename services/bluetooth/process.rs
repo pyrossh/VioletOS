@@ -37,17 +37,17 @@ pub mod server;
 pub use crate::protocol::Message;
 pub use hci::mux;
 
-/// The Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+/// The Open Runtime's badge on this endpoint (layout.rs OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME: u32 = 9;
-/// Capability slots (supervisor.c BT): the endpoint (server side), Display's.
+/// Capability slots (layout.rs BT): the endpoint (server side), Display's.
 const SLOT_SERVER: u32 = 1;
 const SLOT_DISPLAY: u32 = 2;
-/// supervisor.c BT_HEAP, BT_HEAP_BYTES, BT_WINDOW (the 1 MiB section's
+/// layout.rs PRIVATE, BT_HEAP_BYTES, WINDOW (the 1 MiB section's
 /// last 64 KiB are the stack).
 const HEAP: usize = 0x0280_0000;
 const HEAP_BYTES: usize = 0xf_0000;
 const WINDOW_VA: usize = 0x0930_0000;
-/// supervisor.c BT_SEAL_KEY: the sealing key Storage derives from the
+/// layout.rs BT_SEAL_KEY: the sealing key Storage derives from the
 /// device root key (storage.rs publish_bluetooth_key), zero until /data opens.
 const SEAL_KEY: usize = 0x0932_0000;
 /// server.rs `Board::generation`: static, so a restart after a fault keeps it.
@@ -56,14 +56,14 @@ static mut GENERATION: u32 = 0;
 static mut PROMPT_UP: bool = false;
 
 /// Starts of this thread: the supervisor starts it again at its entry after
-/// a fault (supervisor.c `bt_warm_restart`), with memory as the fault left it.
+/// a fault (supervisor.rs `fault`), with memory as the fault left it.
 static STARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 extern "C" {
     /// transport.rs: give the core to another thread of the same priority.
     fn yield_cpu();
     /// transport.rs: this thread's priority (its TCB is slot 12,
-    /// supervisor.c BT_SLOT_TCB, allowed up to 150). Nonzero: refused.
+    /// layout.rs BT_SLOT_TCB, allowed up to 150). Nonzero: refused.
     fn set_own_priority(priority: u32) -> i32;
 }
 

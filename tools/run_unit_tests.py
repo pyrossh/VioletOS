@@ -952,7 +952,6 @@ def integration_prep(out: Path, cas: CompileCAS, cc_bin: str, jobs: int) -> None
         "libpackagecrypto.a": bearssl_pkg_items(src),
         "libwifitls.a": bearssl_wifitls_items(src),
         "libbtcrypto.a": [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(src / "inc")])],
-        "libfogonausb.a": [(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])],
     }
 
     def run_archive(name: str, items: list[tuple[Path, list[str]]]) -> None:
@@ -1280,11 +1279,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         lambda: cas.archive_c(cc_bin, [(REPO / "services/bluetooth/crypto.c", ["-O2", "-Wall", "-Wextra", "-I", str(ensure_bearssl() / "inc")])], int_out / "libbtcrypto.a")[:2],
         deps=["prep:bearssl"], priority=3,
     )
-    dag.add(
-        "prep:libfogonausb",
-        lambda: cas.archive_c(cc_bin, [(REPO / "tests/integration/kernel/fogona_usb.c", ["-O2", "-Wall", "-Wextra", "-I", str(REPO / "targets/moto-g-play-2024")])], int_out / "libfogonausb.a")[:2],
-        priority=3,
-    )
     def gen_wifi_pki(pki: Path) -> tuple[bool, str]:
         ensure_wifi_pki(pki)
         return True, ""
@@ -1333,7 +1327,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                     ["--edition=2021", "--test", "-O", *ep, "tests/integration/main.rs",
                      "-L", str(int_out),
                      "-l", "static=packagecrypto", "-l", "static=btcrypto", "-l", "static=wifitls",
-                     "-l", "static=fogonausb",
                      "--extern", f"violet_verify={int_out / 'libviolet_verify.rlib'}"],
                     outp, cwd=REPO, extra_env=env, cc_bin=cc_bin, mode=0o755,
                 )
@@ -1343,7 +1336,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         dag.add(
             cname,
             make_comp(extra, bin_path),
-            deps=["compile:libviolet_verify", "prep:libwifitls", "prep:libbtcrypto", "prep:libfogonausb"],
+            deps=["compile:libviolet_verify", "prep:libwifitls", "prep:libbtcrypto"],
             priority=1,
         )
         dag.add(
@@ -1588,6 +1581,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("hotswap_host", "runtime/open/tests/hotswap_host.rs", "build/tests/hotswap/hotswap_host", [], [], None, 10),
         ("overlay_host", "runtime/open/tests/overlay_host.rs", "build/tests/overlay/overlay_host", [], [], None, 10),
         ("twin_host", "runtime/open/tests/twin_host.rs", "build/tests/twin/twin_host", [], [], None, 10),
+        ("supervisor_rules", "system/supervisor/tests/rules_test.rs", "build/tests/supervisor/rules", ["--cfg", "sel4_traced", "-D", "warnings"], [], None, 12),
         ("sentinel_host", "system/sentinel/tests/sentinel_host.rs", "build/tests/sentinel/sentinel_host", ["-A", "dead_code"], [], None, 12),
     ]
     for name, src, outp, flags, rargs, d, prio in standalone_rust:
@@ -1648,21 +1642,13 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("sockets_c", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c", sock_flags),
         ("sockets_c_wide", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c_wide", ["-DVIOLET_WIDE_SOCKETS", *sock_flags]),
         ("sockets_c_fogona", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c_fogona", ["-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS", *sock_flags]),
-        ("timekeeper_test", ["system/supervisor/tests/timekeeper_test.c"], "build/tests/power2/timekeeper_test", [*sys_c_flags, "-I", "platform/sel4/include"]),
-        ("suspend_test", ["system/supervisor/tests/suspend_test.c"], "build/tests/power2/suspend_test", [*sys_c_flags, "-Werror"]),
-        ("memory_test", ["system/supervisor/tests/memory_test.c"], "build/tests/aarch64-supervisor/memory_test", [*sys_c_flags, "-I", "system/supervisor/tests/model", "-I", "platform/sel4/include"]),
-        ("service_core", ["system/supervisor/tests/service_core_test.c"], "build/tests/aarch64-supervisor/service_core_test", sys_c_flags),
-        ("service_core_fogona", ["system/supervisor/tests/service_core_test.c"], "build/tests/aarch64-supervisor/service_core_fogona_test", [*sys_c_flags, "-DVIOLET_FOGONA"]),
         ("ssc_wire", ["targets/moto-g-play-2024/ssc_wire.c", "targets/moto-g-play-2024/test_ssc_wire.c"], "build/tests/power2/ssc_wire_test", [*sys_c_flags, "-Werror"]),
         ("fastrpc_vfs", ["targets/moto-g-play-2024/fastrpc_vfs.c", "targets/moto-g-play-2024/test_fastrpc_vfs.c"], "build/tests/power2/fastrpc_vfs_test", [*sys_c_flags, "-Werror"]),
-        ("gpu_ceiling", ["targets/moto-g-play-2024/test_gpu_ceiling.c"], "build/tests/gpu-ceiling", [*sys_c_flags, "-Werror"]),
         ("gpu_votes", ["targets/moto-g-play-2024/wlan/test_gpu_votes.c"], "build/tests/gpu-votes", [*sys_c_flags, "-Werror"]),
         ("power_left", ["targets/moto-g-play-2024/wlan/test_power_left.c"], "build/tests/power-left", [*sys_c_flags, "-Werror", "-DFOGONA_RADIO", "-DFOGONA_GPU_GOVERNOR", "-I", "targets/moto-g-play-2024/wlan"]),
         ("gpu_pm4", ["targets/moto-g-play-2024/test_gpu_pm4.c"], "build/tests/power2/gpu_pm4_test", [*sys_c_flags, "-Werror"]),
-        ("open_recover", ["system/supervisor/test_open_recover.c"], "build/tests/tcbsplit/open_recover", sys_c_flags),
-        ("ellis_smc", ["targets/moto-g-pure/test_ellis_smc.c", "targets/moto-g-pure/test_ellis_reference.c"], "build/tests/bootchain/ellis-smc", [*sys_c_flags, "-Werror"]),
+        ("ellis_smc", ["targets/moto-g-pure/test_ellis_smc.c"], "build/tests/bootchain/ellis-smc", [*sys_c_flags, "-Werror"]),
         ("ellis_park", ["targets/moto-g-pure/test_ellis_park.c"], "build/tests/bootchain/ellis-park", [*sys_c_flags, "-Werror", "-pthread"]),
-        ("radio_memory", ["targets/moto-g-pure/test_radio_memory.c"], "build/tests/bootchain/radio-memory", ["-std=c11", "-Wall", "-Wextra", "-Werror"]),
         ("fogona_mmu", ["targets/moto-g-play-2024/test_fg_mmu.c"], "build/tests/bootchain/fogona-mmu", ["-std=c11", "-Wall", "-Wextra", "-Werror"]),
     ]
     for name, srcs, outp, flags in c_tests:

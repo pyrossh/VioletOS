@@ -19,26 +19,6 @@ class Rights(IntFlag):
     SEND_CALL = WRITE | GRANT_REPLY
     ALL = READ | WRITE | GRANT | GRANT_REPLY
 
-    @classmethod
-    def from_sel4_new(
-        cls,
-        grant_reply: int,
-        grant: int,
-        read: int,
-        write: int,
-    ) -> "Rights":
-        """Matches seL4_CapRights_new(allowGrantReply, allowGrant, allowRead, allowWrite)."""
-        r = cls.NONE
-        if grant_reply:
-            r |= cls.GRANT_REPLY
-        if grant:
-            r |= cls.GRANT
-        if read:
-            r |= cls.READ
-        if write:
-            r |= cls.WRITE
-        return r
-
     def to_short_list(self) -> List[str]:
         out: List[str] = []
         if self & Rights.READ:
@@ -84,8 +64,6 @@ class CapObject:
     paddr: Optional[int] = None
     size_bytes: Optional[int] = None
     size_bits: Optional[int] = None
-    owner_hint: Optional[str] = None
-    source: str = ""
     tags: FrozenSet[str] = field(default_factory=frozenset)
     is_device: bool = False
 
@@ -107,14 +85,12 @@ class CapEdge:
     subject: str
     obj_id: str
     rights: Rights
-    mechanism: str  # "page_map", "cnode_mint", "cnode_copy", "cnode_move", "bound_ntfn", "root_cap", "dynamic_model"
+    mechanism: str  # "page_map", "cap", "bound_ntfn", "at_run_time" (an open app's)
     slot: Optional[int] = None
     badge: Optional[int] = None
     vaddr: Optional[int] = None
     cached: Optional[bool] = None
     executable: Optional[bool] = None
-    source: str = ""
-    note: str = ""
 
     def effective_page_rights(self) -> Rights:
         """On seL4 ARM frames, only Read and Write apply."""
@@ -133,19 +109,6 @@ class Component:
     tcb_id: str
     cnode_bits: int = 5
     bound_notification: Optional[str] = None
-    conditional: Optional[str] = None
-    dynamic: bool = False
-    source: str = ""
-
-
-@dataclass(frozen=True)
-class DynamicNote:
-    """Explicit documentation of conditional or runtime-dynamic wiring."""
-
-    category: str
-    subject: str
-    summary: str
-    source: str
 
 
 @dataclass
@@ -153,61 +116,21 @@ class CapGraph:
     """Complete extracted seL4 capability graph for a Fogona configuration."""
 
     target: str
-    features: Dict[str, int]
+    features: List[str]
     components: Dict[str, Component] = field(default_factory=dict)
     objects: Dict[str, CapObject] = field(default_factory=dict)
     edges: List[CapEdge] = field(default_factory=list)
-    constants: Dict[str, int] = field(default_factory=dict)
-    dynamic_notes: List[DynamicNote] = field(default_factory=list)
-    source_hashes: Dict[str, str] = field(default_factory=dict)
-    warnings: List[str] = field(default_factory=list)
 
     def add_component(self, comp: Component) -> None:
         self.components[comp.name] = comp
 
-    def add_object(self, obj: CapObject) -> CapObject:
+    def add_object(self, obj: CapObject) -> None:
         if obj.obj_id in self.objects:
-            existing = self.objects[obj.obj_id]
-            merged_tags = existing.tags | obj.tags
-            if merged_tags != existing.tags:
-                obj = CapObject(
-                    obj_id=existing.obj_id,
-                    kind=existing.kind,
-                    name=existing.name,
-                    paddr=existing.paddr if existing.paddr is not None else obj.paddr,
-                    size_bytes=existing.size_bytes if existing.size_bytes is not None else obj.size_bytes,
-                    size_bits=existing.size_bits if existing.size_bits is not None else obj.size_bits,
-                    owner_hint=existing.owner_hint or obj.owner_hint,
-                    source=existing.source or obj.source,
-                    tags=merged_tags,
-                    is_device=existing.is_device or obj.is_device,
-                )
-                self.objects[obj.obj_id] = obj
-            return self.objects[obj.obj_id]
+            raise ValueError(f"two objects are named {obj.obj_id}")
         self.objects[obj.obj_id] = obj
-        return obj
 
     def add_edge(self, edge: CapEdge) -> None:
         self.edges.append(edge)
-
-    def remove_edges(
-        self,
-        *,
-        subject: Optional[str] = None,
-        obj_id: Optional[str] = None,
-        mechanism: Optional[str] = None,
-    ) -> int:
-        before = len(self.edges)
-        self.edges = [
-            e
-            for e in self.edges
-            if not (
-                (subject is None or e.subject == subject)
-                and (obj_id is None or e.obj_id == obj_id)
-                and (mechanism is None or e.mechanism == mechanism)
-            )
-        ]
-        return before - len(self.edges)
 
     def edges_for_subject(self, subject: str) -> List[CapEdge]:
         return [e for e in self.edges if e.subject == subject]

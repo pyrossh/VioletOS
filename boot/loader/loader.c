@@ -506,7 +506,7 @@ void prepare(const void *dt)
     // phone's DRAM keeps them through the watchdog's reset: measured).
     uint32_t crumbs[32];
     for (unsigned i = 0; i < 32; i++) crumbs[i] = ((volatile uint32_t *)0x43fffa00)[i];
-    // And the watch words (platform/sel4/include/watch.h, 128 at
+    // And the watch words (targets/moto-g-pure/watch.rs, 128 at
     // 0x43ffe000 and their copy at 0x43ffe400): where every thread stood
     // when the last boot ended. They become the previous boot's (at +0x200
     // and +0x600) and the live ones start empty.

@@ -10,7 +10,6 @@ from .model import (
     CapGraph,
     CapObject,
     Component,
-    DynamicNote,
     ObjectKind,
     Rights,
 )
@@ -28,7 +27,6 @@ __all__ = [
     "CapGraph",
     "CapObject",
     "Component",
-    "DynamicNote",
     "FogonaConfig",
     "ObjectKind",
     "Rights",

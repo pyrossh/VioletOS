@@ -1,5 +1,5 @@
 // SHA-256 and P-256 ECDSA verification for the Sentinel, from the same pinned
-// BearSSL the supervisor uses for signed catalogs (system/supervisor/supervisor.c).
+// BearSSL the supervisor uses for signed catalogs (system/supervisor/supervisor.rs).
 #include <stddef.h>
 #include <stdint.h>
 #include "bearssl.h"

@@ -42,7 +42,7 @@ impl Runtime {
             }
             #[allow(unused_mut)]
             let mut down = key.value & 1 != 0;
-            // A test image's cable may hold the key (usb_access.h FG_USB_KEY).
+            // A test image's cable may hold the key (usb_rules.rs KEY).
             #[cfg(cable_key)]
             {
                 down |= unsafe { (0x0950_0000 as *const u32).add(57).read_volatile() } == 1;

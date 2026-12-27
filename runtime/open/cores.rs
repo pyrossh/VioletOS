@@ -6,13 +6,12 @@
 //! and background apps share every core from 2 up. The app in front's other
 //! processes (a browser's render and network processes) run on core 1 with
 //! it: with four cores or more Storage and Radio leave core 0 for cores 2
-//! and 3 (system/supervisor/service_core.h), where an app at their priority
+//! and 3 (system/supervisor/cores.rs), where an app at their priority
 //! waited seconds for its turn, and the handset's second cluster (4-7)
 //! stays at its slowest clock. With one or two cores a tier's core
 //! folds onto the ones that exist (sys.rs `tcb_schedule`).
 
-/// The most cores the Open Runtime places threads on. The supervisor hands
-/// it a SchedControl capability per core up to this many (supervisor.c).
+/// The most cores the Open Runtime places threads on.
 pub const MAX: u32 = 8;
 
 /// The cores of the first cluster: the services', the app in front's and
@@ -30,7 +29,7 @@ pub fn background(app: usize, cores: u32) -> u32 {
 /// The Moto G Play's SM6225 starts its four Cortex-A73s first (its loader's
 /// head.S: logical cores 1-4; 0 and 5-7 are Cortex-A53s). There this
 /// process and the services that wait on it run on the A73 1 and Storage
-/// and Radio on the A53s 5 and 6 (system/supervisor/service_core.h); the
+/// and Radio on the A53s 5 and 6 (system/supervisor/cores.rs); the
 /// app in front on the A73 4 (`front`), its other processes on the A73s 2
 /// and 3, and background apps on the A53s 5-7. On core 1 alone, Ladybird's
 /// browser, renderer, GPU, network and image processes took turns on one
@@ -61,7 +60,7 @@ pub fn background_on(app: usize, cores: u32, big_first: bool) -> u32 {
 
 /// The core for process `app` of the app in front, other than the one on
 /// screen: core 1, with it. Cores 2 and 3 carry Storage and Radio at the
-/// same priority (system/supervisor/service_core.h); there a browser's
+/// same priority (system/supervisor/cores.rs); there a browser's
 /// helpers loaded one shared library every 0.3 s, and Ladybird's second
 /// process started 16 s after its first; on core 1, 1 s after.
 pub fn family(app: usize, cores: u32) -> u32 {

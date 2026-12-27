@@ -49,7 +49,7 @@ build() {
     HOST_RUSTC="$RUSTC" "$PYTHON" tools/run_unit_tests.py --cas-rustc "$dest" -- \
     --edition=2021 --test -O ${cfgs[@]+"${cfgs[@]}"} "$@" tests/integration/main.rs -L "$out" \
     -l static=packagecrypto -l static=btcrypto -l static=wifitls \
-    -l static=fogonausb --extern violet_verify="$out/libviolet_verify.rlib"
+    --extern violet_verify="$out/libviolet_verify.rlib"
 }
 build "$out/integration" &
 small=$!

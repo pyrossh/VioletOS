@@ -1,4 +1,4 @@
-//! The phone's registers in a service: only the pages the supervisor gave it (pixel_devices.h).
+//! The phone's registers in a service: only the pages the supervisor gave it (supervisor.rs).
 
 use super::regs::Regs;
 use core::arch::asm;

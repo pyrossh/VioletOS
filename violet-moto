@@ -271,7 +271,7 @@ def prepare_image(directory, *, rebuild):
     with BUILD_CACHE.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         key = checkout_key()
-        # A test image (usb_access.h) is made for one command, and never kept for another.
+        # A test image (usb_rules.rs) is made for one command, and never kept for another.
         test_image = os.environ.get("VIOLET_TEST_USB_PROMPTS", "") not in ("", "0")
         rebuild = rebuild or test_image
         if not rebuild:

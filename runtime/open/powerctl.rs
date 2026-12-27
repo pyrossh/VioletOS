@@ -246,11 +246,7 @@ pub fn command(pid: u32, name: &str, line: &str) -> String {
             }
             out
         }
-        // The watch words (platform/sel4/include/watch.h): where each thread
-        // stood when the last boot ended (a watchdog reset), or now ("live"),
-        // one line a slot that has notes: its notes, kind, argument, the time
-        // in ms and the message.
-        // The watch words (platform/sel4/include/watch.h): where each thread
+        // The watch words (targets/moto-g-pure/watch.rs): where each thread
         // stood when the last boot ended (a watchdog reset), or now ("live"),
         // one line a slot that has notes: its notes, kind, argument, the time
         // in ms and the message; "?" and the copy's words where the slot's
@@ -367,12 +363,12 @@ pub fn command(pid: u32, name: &str, line: &str) -> String {
             if r.op == OK { alloc::format!("ok runs={}\n", r.value) } else { String::from("error\n") }
         }
         // Start the SPM's firmware as the factory kernel does at boot
-        // (system/supervisor/suspend.h suspend_spm_start).
+        // (targets/moto-g-pure/sleep.rs `start_spm`).
         (Some("power"), Some("spm-start"), None) => {
             let r = request_with(EXECUTE, POWER, POWER_SUSPEND_FIRMWARE | 0x80, 0);
             if r.op == OK { alloc::format!("ok {:08x}\n", r.value) } else { String::from("error\n") }
         }
-        // Bring-up: the other cores parked and straight back (suspend.h).
+        // Bring-up: the other cores parked and straight back (sleep.rs).
         (Some("power"), Some("spm-park"), mcdi) => {
             // "mcdi": the masks around it; "linux": in Linux's hotplug order;
             // "sram": that after MCDI's SRAM is zeroed.
@@ -386,7 +382,7 @@ pub fn command(pid: u32, name: &str, line: &str) -> String {
             let r = request_with(EXECUTE, POWER, POWER_SUSPEND_FIRMWARE | op, 0);
             if r.op == OK { alloc::format!("ok {:08x}\n", r.value) } else { String::from("error\n") }
         }
-        // Bring-up: the MCDI masks (suspend.h suspend_mcdi): 0 Linux's start,
+        // Bring-up: the MCDI masks (sleep.rs): 0 Linux's start,
         // 1 only the boot core available, 2 every core available.
         (Some("power"), Some("spm-mcdi"), Some(n)) => {
             let Some(n) = n.parse::<u32>().ok().filter(|&n| n < 3) else { return String::from("error\n") };

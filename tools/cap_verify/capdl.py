@@ -88,13 +88,9 @@ def export_capdl(graph: CapGraph) -> str:
     lines: List[str] = [
         "/*",
         f" * VioletOS seL4 CapDL specification — target: {graph.target}",
-        " * Generated directly from C sources by tools/cap_verify/capdl.py.",
-        " * Source SHA-256 provenance:",
+        " * What the supervisor (system/supervisor) makes: written by tools/cap_verify/capdl.py.",
+        f" * Built with: {', '.join(graph.features) or 'nothing more'}",
     ]
-    for path, digest in sorted(graph.source_hashes.items()):
-        lines.append(f" *   {path}: {digest[:16]}")
-    active_feats = [k for k, v in sorted(graph.features.items()) if v and k.startswith("FOGONA_")]
-    lines.append(f" * Active Fogona features: {', '.join(active_feats) if active_feats else '(none)'}")
     lines.append(" */")
     lines.append("")
     lines.append("arch aarch64")
@@ -104,8 +100,7 @@ def export_capdl(graph: CapGraph) -> str:
     # Sort objects deterministically by kind then obj_id
     ordered_objs = sorted(graph.objects.values(), key=lambda o: (o.kind.value, o.paddr or 0, o.obj_id))
     for obj in ordered_objs:
-        comment = f" /* {obj.name} [{obj.source}] */" if obj.name else ""
-        lines.append(f"{_format_object_decl(obj)}{comment}")
+        lines.append(_format_object_decl(obj))
 
     lines.append("}")
     lines.append("")
@@ -151,8 +146,7 @@ def export_capdl(graph: CapGraph) -> str:
                 if e.badge is not None and e.badge != 0:
                     attrs.append(f"badge: {e.badge:#x}")
                 attr_s = f" ({', '.join(attrs)})" if attrs else ""
-                note = f" /* {e.source} */" if e.source else ""
-                seen_entries.append((slot, f"    {slot:#x}: {target}{attr_s}{note}"))
+                seen_entries.append((slot, f"    {slot:#x}: {target}{attr_s}"))
             for _, row_text in sorted(seen_entries, key=lambda x: (x[0], x[1])):
                 lines.append(row_text)
             lines.append("  }")
@@ -174,8 +168,7 @@ def export_capdl(graph: CapGraph) -> str:
                 if e.executable is False:
                     attrs.append("xn")
                 attr_s = f" ({', '.join(attrs)})" if attrs else ""
-                note = f" /* {e.source} */" if e.source else ""
-                v_entries.append((va, f"    {va:#010x}: {target}{attr_s}{note}"))
+                v_entries.append((va, f"    {va:#010x}: {target}{attr_s}"))
             for _, row_text in sorted(v_entries, key=lambda x: (x[0], x[1])):
                 lines.append(row_text)
             lines.append("  }")

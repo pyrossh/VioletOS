@@ -1,6 +1,6 @@
 //! The M4U, the IOMMU between the display engine's memory port (SMI larb0)
 //! and memory, as the supervisor sets it up on the handset before Display
-//! starts (supervisor.c `display_iommu`).
+//! starts (engine.rs).
 //!
 //! The bootloader leaves the M4U as it comes out of reset (no table:
 //! PT_BASE 0) and larb0's display ports (DISP_OVL0, OVL0_2L, RDMA0, WDMA0)
@@ -168,8 +168,8 @@ pub fn enable(m4u: &mut impl Regs, larb: &mut impl Regs, pt_base: u32, protect: 
 
 /// Put larb0's display ports back on physical addresses and the M4U's
 /// PT_BASE back to 0, as the bootloader leaves them: before the supervisor
-/// frees the table's memory to rebuild the system (supervisor.c
-/// `display_engine_release`), so the M4U never walks freed memory. The
+/// frees the table's memory to rebuild the system (engine.rs
+/// `release`), so the M4U never walks freed memory. The
 /// ports first, then the table, then a full TLB invalidate. Returns the
 /// display ports still translated (a mask, 0 when it worked).
 pub fn disable(m4u: &mut impl Regs, larb: &mut impl Regs) -> u32 {
@@ -186,7 +186,7 @@ pub fn disable(m4u: &mut impl Regs, larb: &mut impl Regs) -> u32 {
     on
 }
 
-/// The supervisor's entries (supervisor.c `display_iommu`).
+/// The supervisor's entries (engine.rs).
 #[cfg(not(test))]
 mod root {
     use super::*;

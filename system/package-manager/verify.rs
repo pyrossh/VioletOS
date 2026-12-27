@@ -1,6 +1,6 @@
 //! Publisher signatures and version floors for VPK2 packages.
 //!
-//! The root task (system/supervisor/supervisor.c) links this as an object, and
+//! The root task (system/supervisor/supervisor.rs) links this as an object, and
 //! catalog.rs asks it about every package, so the factory catalog, an installed
 //! catalog bank and the install inbox all pass through it. A record is
 //!
@@ -300,7 +300,7 @@ impl Trial {
 }
 
 /// An ASN.1 ECDSA signature, SEQUENCE { INTEGER r, INTEGER s }, as r[32] | s[32].
-/// For the developer's detached USB signature (supervisor.c, signed_update).
+/// For the developer's detached USB signature (developer.rs, signed).
 pub fn der_signature(der: &[u8]) -> Option<[u8; 64]> {
     if der.len() < 8 || der[0] != 0x30 || der[1] & 0x80 != 0 || der[1] as usize != der.len() - 2 {
         return None;
@@ -359,7 +359,7 @@ mod root {
         core::slice::from_raw_parts(data, len as usize)
     }
 
-    /// What differs from board to board (supervisor.c `board_rules`).
+    /// What differs from board to board (hooks.rs `rules`).
     #[repr(C)]
     struct Rules {
         /// 1: the Moto G Pure; 2: a Radio with a WLAN loader; 4: Bluetooth.
@@ -473,7 +473,7 @@ mod root {
     pub fn system_rules() -> super::ota::Rules<'static> {
         super::ota::Rules { target: TARGET, keys: KEYS, floor: SYSTEM_VERSION, sha256, p256 }
     }
-    /// supervisor.c `ota_storage`: a request to Storage and its 48 bytes of answer.
+    /// storage.rs: a request to Storage and its 48 bytes of answer.
     type AskStorage = unsafe extern "C" fn(op: u32, value: u32, data: *const [u32; 8], answer: *mut [u32; 12]) -> bool;
     fn storage(ask: AskStorage) -> impl FnMut(u32, u32, &[u8; 32]) -> Option<(u32, [u8; 40])> {
         move |op, value, data| {

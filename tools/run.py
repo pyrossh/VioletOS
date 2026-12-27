@@ -179,7 +179,7 @@ def machine(image=None, watchdog=False, scenario=0, disk=None, catalogs=(None,No
         source=Path(inbox).resolve()
         inspect(source.read_bytes())
         cmd+=["-device",f"loader,file={str(source).replace(',', ',,')},addr=0x49800000,force-raw=on"]
-    # Two MiB per catalog are reserved (supervisor.c).
+    # Two MiB per catalog are reserved (supervisor.rs).
     from package_format import catalog_limit
     for address,path in zip(("0x49400000","0x49600000"),catalogs):
         if path:

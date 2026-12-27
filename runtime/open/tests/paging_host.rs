@@ -941,18 +941,9 @@ fn the_shipped_cspaces_hold_every_page_one_mapping_of_each_and_the_objects() {
         let need = sys::slots_needed(pages::pool_pages(pool), pages::HEAP_PAGES);
         assert!(need <= 1 << bits, "board {board}: {need} slots needed, 2^{bits} made");
     }
-    // The supervisor makes the process manager's CSpace those sizes
-    // (PROCMGR_BITS: emulator, then the handsets), and the Open Runtime's its own
-    // small one (OPEN_BITS, pages.rs RUNTIME_CNODE_BITS).
-    let c = include_str!("../../../system/supervisor/supervisor.c");
-    let bits = |name: &str| -> Vec<u32> {
-        let at = format!("enum {{ {name} = ");
-        c.match_indices(at.as_str()).map(|(i, m)| c[i + m.len()..].split(' ').next().unwrap().parse().unwrap()).collect()
-    };
-    assert!(c.contains("#if defined(VIOLET_QEMU) && !defined(VIOLET_FOGONA) && !defined(VIOLET_PIXEL)\nenum { PROCMGR_BITS = "), "the emulator's PROCMGR_BITS comes first");
-    assert_eq!(bits("PROCMGR_BITS"), pages::BOARD_CNODE_BITS, "supervisor.c PROCMGR_BITS and pages.rs disagree");
-    assert_eq!(bits("OPEN_BITS"), [pages::RUNTIME_CNODE_BITS], "supervisor.c OPEN_BITS and pages.rs RUNTIME_CNODE_BITS disagree");
-    // Fogona's pool: 2.0 GiB across 6 pieces matching fg_pool[] in fogona_supervisor.h,
+    // That the supervisor makes the CSpaces those sizes, and hands over those pieces:
+    // system/supervisor/test_supervisor.py.
+    // Fogona's pool: 2.0 GiB across 6 pieces (targets/moto-g-play-2024/supervisor.rs POOL),
     // fitting below SLOT_REPLY (31) and holding all three heaps inside piece 0.
     for fg_pool in [pages::BOARD_POOL_BITS_FOGONA, pages::BOARD_POOL_BITS_FOGONA_VULKAN] {
     let fg_pages = pages::pool_pages(fg_pool);
@@ -966,35 +957,6 @@ fn the_shipped_cspaces_hold_every_page_one_mapping_of_each_and_the_objects() {
     assert!(sys::slots_needed(fg_pages, fg_rt_heap) <= 1 << fg_cnode, "Fogona slots_needed exceeds 2^{fg_cnode}");
     assert!(16 + fg_pool.len() <= sys::SLOT_REPLY as usize, "Fogona pool slots reach SLOT_REPLY");
     }
-    let fg_h = include_str!("../../../targets/moto-g-play-2024/fogona_supervisor.h");
-    let fg_start = fg_h.find("} fg_pool[] = {").expect("fg_pool[] in fogona_supervisor.h");
-    let fg_block = &fg_h[fg_start..fg_start + fg_h[fg_start..].find("};").unwrap()];
-    // The pieces of a Vulkan image, or of any other.
-    let fg_bits = |vulkan: bool| -> Vec<u32> {
-        let mut side = None;
-        fg_block
-        .lines()
-        .filter(|line| {
-            match line.trim() {
-                "#ifdef FOGONA_VULKAN" => side = Some(true),
-                "#else" => side = Some(false),
-                "#endif" => side = None,
-                _ => {}
-            }
-            side.map_or(true, |s| s == vulkan)
-        })
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with("{0x") {
-                trimmed.split(',').nth(1)?.trim().trim_end_matches('}').trim().parse().ok()
-            } else {
-                None
-            }
-        })
-        .collect()
-    };
-    assert_eq!(fg_bits(true), pages::BOARD_POOL_BITS_FOGONA_VULKAN, "fogona_supervisor.h's Vulkan pool and pages.rs disagree");
-    assert_eq!(fg_bits(false), pages::BOARD_POOL_BITS_FOGONA, "fogona_supervisor.h fg_pool[] and pages.rs BOARD_POOL_BITS_FOGONA disagree");
     // 4 KiB pages, unless built for the earlier 64 KiB setting.
     assert_eq!(sys::PAGE_BITS, if cfg!(page64) { 16 } else { 12 });
 }

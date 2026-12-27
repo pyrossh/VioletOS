@@ -1,7 +1,7 @@
 """The phone's wiring as a TLA+ module, for Phone.tla: which part can tell which other what.
 
-Taken from the supervisor's own source by tools/cap_verify, for the Moto G Play 2024 with everything
-on, the build with the most parts. A channel is memory two parts share, an endpoint one serves and
+Taken from what the supervisor itself does, by tools/cap_verify, for the Moto G Play 2024 with
+everything on, the build with the most parts. A channel is memory two parts share, an endpoint one serves and
 others call, or the devices a part has for itself, and is named after who holds it. So whoever gets
 at something new makes a channel Phone.tla does not know, and it says so.
 
@@ -16,15 +16,17 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.cap_verify import FogonaConfig, ObjectKind, Rights, extract_fogona_graph  # noqa: E402
+from tools.cap_verify.extract import supervisor_build  # noqa: E402,F401  (test_tla.py's)
 
 MEMORY = {ObjectKind.FRAME, ObjectKind.DEVICE_MMIO}
 CONTROL = {ObjectKind.CNODE, ObjectKind.VSPACE, ObjectKind.TCB}
 
 
-def wiring(supervisor=None):
-    """(the parts, {channel: {part: its rights}}, {(who, whom it can change)}); `supervisor`: another file for its source."""
-    graph = extract_fogona_graph(ROOT, FogonaConfig.full(), supervisor_path=supervisor)
-    parts = set(graph.components) - {"SUPERVISOR"}
+def wiring(tree=ROOT):
+    """(the parts, {channel: {part: its rights}}, {(who, whom it can change)}) of the supervisor in `tree`."""
+    graph = extract_fogona_graph(tree, FogonaConfig.full())
+    # (Identities that no package has today are left out.)
+    parts = {name for name in graph.components if name != "SUPERVISOR" and not name.startswith("APP_")}
     channels, changes = defaultdict(lambda: defaultdict(lambda: Rights.NONE)), set()
     for name, thing in graph.objects.items():
         held = [e for e in graph.edges_for_object(name) if e.subject in parts]

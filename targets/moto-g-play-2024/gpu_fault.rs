@@ -23,7 +23,7 @@ pub const BAD_PACKET: u32 = 5;
 pub const NO_HALT: u32 = 6;
 pub const NO_PROOF: u32 = 7;
 /// The service itself ends by an address fault, and the supervisor starts it
-/// again (supervisor.c `gpu_warm_restart`). Right after the kick, with the
+/// again (supervisor.rs `fault`). Right after the kick, with the
 /// game's thread still waiting for its answer; or `delay` later, on the timer,
 /// when nobody waits.
 pub const EXIT_WAITING: u32 = 8;

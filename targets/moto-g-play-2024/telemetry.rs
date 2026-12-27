@@ -1,15 +1,15 @@
 //! The page Power shares with the supervisor and Audio, where more than one
 //! writer in Power meets. The other words: gauge.rs, power.rs `publish_diag`,
-//! and fogona_supervisor.h `fg_power_sample`.
+//! and usb_status.rs.
 
 /// The keys, as Audio reads them: 4 valid, 1 up, 2 down.
 pub const KEYS: usize = 1;
-/// Counts the battery's readings (fogona_supervisor.h `FG_POWER_SAMPLES`).
+/// Counts the battery's readings (gpu_guard.rs `POWER_SAMPLES`).
 pub const SAMPLES: usize = 17;
 
 /// A reading: charge and voltage, temperature, current, vendor. Then the
 /// count, so that a service that stopped is told from a battery that does not
-/// change (gpu_ceiling.h).
+/// change (gpu_guard.rs).
 pub unsafe fn battery(page: *mut u32, [packed, temp, ma, vendor]: [u32; 4]) {
     page.add(0).write_volatile(packed);
     page.add(2).write_volatile(temp);

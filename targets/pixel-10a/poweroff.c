@@ -1,6 +1,6 @@
 #include <sel4/sel4.h>
 
-// Power's two firmware calls (pixel_supervisor.h): each capability is for one function of PSCI.
+// Power's two firmware calls (supervisor.rs): each capability is for one function of PSCI.
 static void firmware(seL4_CPtr cap, seL4_Word function) {
     seL4_ARM_SMCContext args = { .x0 = function }, answer = {0};
     __asm__ volatile("dsb sy" ::: "memory");

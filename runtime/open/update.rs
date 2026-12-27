@@ -42,7 +42,7 @@
 //! "error trying a system" until it is kept or the phone has restarted.
 //!
 //! A refusal answers "error refused=N system=S sectors=N key=K" (N as in
-//! ota_verify, supervisor.c). The answer to a prompt is only told here: what
+//! ota_verify, supervisor.rs). The answer to a prompt is only told here: what
 //! the supervisor goes by is the approval Display itself left in Storage, for
 //! that one manifest, gone after a restart. The Agent takes its systems from
 //! the paired Mac, so it may write and apply only one the person approved:

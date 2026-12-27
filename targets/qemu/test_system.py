@@ -428,7 +428,7 @@ def install(name, expect, timeout):
     tap(360, rows[len(rows) // 2])
     until(f"{name}: {expect}", lambda: everything().count("settings: update ") > before and expect in everything()[-4000:], timeout)
     print(f"update: {name}: {expect} ({time.monotonic() - began:.1f} s)", file=sys.stderr)
-# The supervisor's own check (verify.rs ota_verify, called by supervisor.c
+# The supervisor's own check (verify.rs ota_verify, called by supervisor.rs
 # with this build's floor, keys and target, and on apply with the digest
 # Storage read back) refuses an older release and a swapped image.
 install("old.vota", "older than this system", 120)

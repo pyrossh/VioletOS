@@ -72,7 +72,7 @@ extern "C" {
     /// Radio only: run above every other thread (1) or as before (0); see transport.rs.
     pub fn hold_cpu(on: u32);
 }
-/// A note in the watch words (platform/sel4/include/watch.h): slot `slot`
+/// A note in the watch words (targets/moto-g-pure/watch.rs): slot `slot`
 /// (31: Radio's steps), `kind` (WATCH_STEP is 8), an argument and a detail
 /// word. Kept across a SoC reset on the AArch64 handset, read after it with
 /// `power watch`; nothing elsewhere, and on a host.
@@ -203,7 +203,7 @@ pub const POWER_CHARGE_NO_TEMPERATURE: u32 = 6;
 pub const POWER_CHARGE_FAULT: u32 = 7;
 pub const POWER_CHARGE_IDLE: u32 = 8;
 // A timekeeper deadline arriving as a receive's badge (runtime/transport.rs,
-// platform/sel4/include/timekeeper.h TK_BADGE): no message, nothing to reply to.
+// system/supervisor/deadlines.rs BADGE): no message, nothing to reply to.
 pub const TIMER_BADGE: u32 = 1 << 27;
 // Why a POWER_LOCK was DENIED, in the reply's arg: the lock table is full, or
 // an app asked with the screen off (a new lock, or past its allowance).
@@ -540,7 +540,7 @@ pub const CAMERA_DVDD: u32 = 0x4071;
 pub const OPEN_APPS: u32 = 9;
 pub const OPEN_COMPONENT: u32 = 24;
 /// The file bridge (component 29, services/files, AArch64): Runtime's client
-/// under this badge (supervisor.c FILES_RUNTIME_BADGE; Runtime's own number,
+/// under this badge (layout.rs FILES_RUNTIME_BADGE; Runtime's own number,
 /// which no client of Runtime is), for Storage's lane (APPSTORE) and nothing
 /// else. While it runs (its inventory bit), the Open Runtime gets no APPSTORE.
 pub const FILES_BRIDGE: u32 = 3;
@@ -741,7 +741,7 @@ pub const SCREEN_VAULT_QUERY: u32 = 0x5c11;
 /// status page: USB_TAG and the USB_* bits. Each bit is a permission, so a
 /// blank page, a word from something else or a Display that has not got there
 /// yet all mean no. Display alone writes it; the USB worker reads it for
-/// every request (targets/moto-g-play-2024/usb_access.h has the same numbers).
+/// every request (targets/moto-g-play-2024/usb_rules.rs has the same numbers).
 pub const USB_WORD: usize = 451;
 pub const USB_TAG: u32 = 0x5553_4200;
 /// USB access is on, and /data is open (before that nobody knows).

@@ -90,13 +90,13 @@ pub struct Record {
 
 pub const RECORDS: usize = 32;
 
-/// The supervisor refused (system/supervisor/suspend.h SUSPEND_REFUSED, or
+/// The supervisor refused (targets/moto-g-pure/sleep.rs REFUSED, or
 /// no answer: 0xff): REFUSED | result.
 pub const REFUSED: u32 = 0x100;
-/// A deadline was due within a second (suspend.h SUSPEND_DEFERRED): no sleep.
+/// A deadline was due within a second (sleep.rs DEFERRED): no sleep.
 pub const DEFERRED: u32 = REFUSED | 2;
 /// A core the kernel parked for the sleep did not come back, or never
-/// answered the park (suspend.h SUSPEND_LOST): a failure even when the
+/// answered the park (sleep.rs LOST): a failure even when the
 /// kernel's core resumed, and the supervisor refuses every later sleep.
 pub const CORES_LOST: u32 = REFUSED | 3;
 /// The PSCI call returned instead of the core resuming at the kernel's entry.
@@ -110,7 +110,7 @@ pub const CANNOT_SLEEP: u32 = 0x1000;
 /// power.h ELLIS_SLEEP_REPLY_FAILED's bit 9: the core resumed.
 pub const KERNEL_RESUMED: u32 = 1 << 9;
 
-/// A sleep's outcome from the supervisor's result and its ten words (suspend.h
+/// A sleep's outcome from the supervisor's result and its ten words (sleep.rs
 /// suspend_sleep: [0-3] the kernel's reply, [4] the milliseconds the counter
 /// advanced), the SPM's wake bits and raw status, and the power key's status.
 pub fn outcome(result: u32, w: &[u32; 10], r12: u32, raw: u32, key: u32) -> Outcome {
@@ -223,7 +223,7 @@ impl Run {
     }
 }
 
-/// The longest sleep (system/supervisor/suspend.h SUSPEND_MAX_S, which
+/// The longest sleep (targets/moto-g-pure/sleep.rs MOST_SECONDS, which
 /// refuses longer ones): the SoC watchdog, armed at 31 s for every sleep,
 /// resets a phone whose sleep does not come back. With nothing due the
 /// system wakes this often and sleeps again.

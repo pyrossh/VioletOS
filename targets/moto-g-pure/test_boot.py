@@ -28,7 +28,7 @@ from package_format import HANDSET_LIMIT, HEADER, code_word, pack, unpack
 import sign
 
 moto = repo / "build/sel4/moto-aarch64"
-CATALOG_PA = 0x43c00000  # supervisor.c: the installed catalog, then the Diagnostics trial's scratch
+CATALOG_PA = 0x43c00000  # supervisor.rs INSTALLED_PA: the installed catalog, then the Diagnostics trial's scratch
 TRIAL_PA = CATALOG_PA + HANDSET_LIMIT
 BRANCH_TO_SELF = 0x14000000
 UNDEFINED = 0x00000000
@@ -58,7 +58,7 @@ def run(*command, cwd):
     subprocess.run([str(c) for c in command], cwd=cwd, check=True)
 
 
-# Name to address; where files share a static's name, the first (supervisor.c is linked first).
+# Name to address; where files share a static's name, the first (the supervisor is linked first).
 symbols = {name: int(address, 16) for address, _, name in
            (line.split() for line in reversed(subprocess.check_output(
                [cc.with_name("llvm-nm"), "--defined-only", "--no-sort", moto / "root.elf"], text=True).splitlines()))}
@@ -208,8 +208,11 @@ with TemporaryDirectory() as tmp:
         def word(address):
             return int(monitor(f"xp /1wx {address:#x}").strip().rsplit(None, 1)[1], 16)
 
-        def variable(name):
-            return word(build64.ROOT_PA + offset(name))
+        def variable(name, at=0):
+            return word(build64.ROOT_PA + offset(name) + 4 * at)
+
+        def generation():
+            return variable("handset_report", 2)
 
         def wait(what, test, seconds=20):
             deadline = time.monotonic() + seconds
@@ -250,13 +253,13 @@ with TemporaryDirectory() as tmp:
             # A confirmed trial ends when the process manager has the whole
             # pool mapped: hundreds of thousands of pages to take back, each
             # with an interrupt to every core. That is most of a minute here.
-            wait(lambda: "the USB trial did not finish: " + ", ".join(f"{name}={variable(name)}" for name in (
-                    "generation", "usb_trial_bytes", "volume_bank", "boot_stages")),
-                 lambda: variable("generation") >= 2 and variable("boot_stages") == 15, 180)
+            wait(lambda: "the USB trial did not finish: " + f"generation={generation()}, " + ", ".join(
+                    f"{name}={variable(name)}" for name in ("usb_trial_bytes", "volume_bank", "boot_stages")),
+                 lambda: generation() >= 2 and variable("boot_stages") == 15, 180)
             assert variable("usb_trial_generation") == 1, "candidate was never selected"
             assert variable("usb_trial_bytes") == 0
             if args.diagnostics_trial == "confirm":
-                assert variable("volume_bank") == 1 and variable("source") == 3
+                assert variable("volume_bank") == 1 and variable("handset_report", 3) == 3
                 active = out / "active-catalog.bin"
                 monitor(f'pmemsave {CATALOG_PA:#x} {(moto / "catalog.bin").stat().st_size} "{active}"')
                 assert unpack(active.read_bytes(), HANDSET_LIMIT)[21] == trial

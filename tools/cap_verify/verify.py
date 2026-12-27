@@ -8,7 +8,7 @@ plus direct/mediated information-flow analysis.
 CLI usage:
     python3 -m tools.cap_verify.verify
     python3 -m tools.cap_verify.verify --profile daily --capdl tools/cap_verify/fogona.cdl
-    python3 -m tools.cap_verify.verify --fogona-header /tmp/mutated.h --supervisor /tmp/mutated.c
+    python3 -m tools.cap_verify.verify --tree /tmp/changed-violetos
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import sys
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from .capdl import export_capdl
-from .extract import FogonaConfig, extract_fogona_graph
+from .extract import FRAMEBUFFERS, FRAMEBUFFER_BYTES, FogonaConfig, extract_fogona_graph
 from .model import CapEdge, CapGraph, CapObject, ObjectKind, Rights
 
 
@@ -138,7 +138,7 @@ def compute_authority_closure(
             continue
         desc = (
             f"direct {edge.mechanism}({edge.subject} --[{edge.rights.format_rights()}]--> "
-            f"{obj.obj_id} '{obj.name}' @ {edge.source})"
+            f"{obj.obj_id})"
         )
         kind = obj.kind
         if kind in (ObjectKind.FRAME, ObjectKind.DEVICE_MMIO):
@@ -388,7 +388,6 @@ class Violation:
     summary: str
     subject: str = ""
     obj_id: str = ""
-    source: str = ""
     witness: List[str] = field(default_factory=list)
 
 
@@ -430,7 +429,6 @@ class VerificationReport:
             "objects": len(self.graph.objects),
             "edges": len(self.graph.edges),
             "closure_iterations": self.closure.iterations,
-            "source_hashes": self.graph.source_hashes,
             "theorems": [
                 {
                     "id": t.theorem_id,
@@ -443,7 +441,6 @@ class VerificationReport:
                             "summary": v.summary,
                             "subject": v.subject,
                             "obj_id": v.obj_id,
-                            "source": v.source,
                             "witness": v.witness,
                         }
                         for v in t.violations
@@ -451,15 +448,6 @@ class VerificationReport:
                     "notes": t.notes,
                 }
                 for t in self.theorems
-            ],
-            "dynamic_notes": [
-                {
-                    "category": d.category,
-                    "subject": d.subject,
-                    "summary": d.summary,
-                    "source": d.source,
-                }
-                for d in self.graph.dynamic_notes
             ],
         }
 
@@ -469,15 +457,14 @@ class VerificationReport:
 # of any other MMIO page, remains a hard Theorem A violation.
 _AUDITED_RO_SHARED_MMIO: Dict[int, Tuple[str, Set[str]]] = {
     # SM6225 MDSS INTF_1 (0x05e6b000): DISPLAY is sole R|W owner; OPEN_RT maps RO
-    # at FG_OPEN_INTF_VA for frame-pacing line/VSync reads (PROCMGR/OPEN_APP inherit
+    # for frame-pacing line/VSync reads (PROCMGR/OPEN_APP inherit
     # RO transitively via OPEN_RT's VSpace).
     0x05E6B000: ("DISPLAY", {"OPEN_RT", "PROCMGR", "OPEN_APP"}),
 }
 
 
 def _check_theorem_a_exclusive_mmio(graph: CapGraph, closure: AuthorityClosure) -> TheoremResult:
-    """Theorem A: Every device MMIO page in fg_low_devices[] (and GPU/Radio/MDSS MMIO)
-    is mapped into at most one non-supervisor component, except audited RO timing
+    """Theorem A: Every page of device registers is mapped into at most one non-supervisor component, except audited RO timing
     registers where the hardware owner remains the sole writer and all other holders
     are strictly read-only."""
     violations: List[Violation] = []
@@ -485,8 +472,6 @@ def _check_theorem_a_exclusive_mmio(graph: CapGraph, closure: AuthorityClosure) 
         o
         for o in graph.objects.values()
         if o.kind == ObjectKind.DEVICE_MMIO
-        or "fg_low_devices" in o.tags
-        or "fg_gpu_low_devices" in o.tags
     ]
     checked = 0
     for obj in sorted(mmio_objs, key=lambda o: (o.paddr or 0, o.obj_id)):
@@ -495,7 +480,7 @@ def _check_theorem_a_exclusive_mmio(graph: CapGraph, closure: AuthorityClosure) 
         direct_holders = {
             e.subject
             for e in graph.edges_for_object(obj.obj_id)
-            if e.subject != "SUPERVISOR" and e.mechanism in ("page_map", "cnode_copy", "cnode_mint")
+            if e.subject != "SUPERVISOR" and e.mechanism in ("page_map", "cap")
         }
         # Also check transitive non-supervisor Read/Write holders
         writers = {
@@ -520,10 +505,9 @@ def _check_theorem_a_exclusive_mmio(graph: CapGraph, closure: AuthorityClosure) 
             w = closure.witness(sample_subj, AUTH_WRITE, obj.obj_id) or closure.witness(sample_subj, AUTH_READ, obj.obj_id)
             violations.append(
                 Violation(
-                    summary=f"MMIO {obj.name} (pa={obj.paddr:#x}) has multiple non-supervisor owners: {sorted(holders)}",
+                    summary=f"MMIO {obj.name} has multiple non-supervisor owners: {sorted(holders)}",
                     subject=",".join(sorted(holders)),
                     obj_id=obj.obj_id,
-                    source=obj.source,
                     witness=w,
                 )
             )
@@ -547,20 +531,16 @@ def _check_theorem_a_exclusive_mmio(graph: CapGraph, closure: AuthorityClosure) 
                             ),
                             subject=",".join(sorted(combined)),
                             obj_id=f"{a.obj_id}+{b.obj_id}",
-                            source=f"{a.source}, {b.source}",
                         )
                     )
 
-    fg_low_count = sum(1 for o in mmio_objs if "fg_low_devices" in o.tags)
-    gpu_mmio_count = sum(1 for o in mmio_objs if "fg_gpu_low_devices" in o.tags)
     passed = len(violations) == 0
     return TheoremResult(
         theorem_id="A",
         name="Exclusive Hardware MMIO Ownership",
         passed=passed,
         summary=(
-            f"Checked {checked} MMIO regions ({fg_low_count} fg_low_devices, {gpu_mmio_count} fg_gpu_low_devices, "
-            f"plus Radio/Supervisor MMIO): {'each owned by at most 1 non-supervisor component' if passed else f'{len(violations)} overlap/multi-owner violation(s)'}."
+            f"Checked {checked} regions of device registers: {'each owned by at most 1 non-supervisor component' if passed else f'{len(violations)} overlap/multi-owner violation(s)'}."
         ),
         checked_count=checked,
         violations=violations,
@@ -568,28 +548,14 @@ def _check_theorem_a_exclusive_mmio(graph: CapGraph, closure: AuthorityClosure) 
 
 
 def _check_theorem_b_scanout_integrity(graph: CapGraph, closure: AuthorityClosure) -> TheoremResult:
-    """Theorem B: Only DISPLAY (and SUPERVISOR) has Write authority to FG_PA_FB / FG_PA_FB1;
+    """Theorem B: Only DISPLAY (and SUPERVISOR) has Write authority to the two framebuffers;
     OPEN_RT and OPEN_APP have zero direct or transitive Write (or Read) authority."""
     violations: List[Violation] = []
-    fb_pa = graph.constants.get("FG_PA_FB", 0x5C000000)
-    fb1_pa = graph.constants.get("FG_PA_FB1")
-    fb_size = ((720 * 1600 * 4 + 65535) // 65536) * 65536
-    fb_objs = [
-        o
-        for o in graph.objects.values()
-        if "framebuffer" in o.tags
-        or o.overlaps_pa(fb_pa, fb_size)
-        or (fb1_pa is not None and o.overlaps_pa(fb1_pa, fb_size))
-    ]
-
-    if not any(o.overlaps_pa(fb_pa, fb_size) for o in fb_objs):
-        violations.append(
-            Violation(summary=f"No framebuffer objects extracted covering FG_PA_FB ({fb_pa:#x}) — check extractor!")
-        )
-    if fb1_pa is not None and not any(o.overlaps_pa(fb1_pa, fb_size) for o in fb_objs):
-        violations.append(
-            Violation(summary=f"No framebuffer objects extracted covering FG_PA_FB1 ({fb1_pa:#x}) — check extractor!")
-        )
+    fb_objs = graph.objects_by_tag("framebuffer")
+    for pa in FRAMEBUFFERS:
+        covered = sum(o.size_bytes or 0 for o in fb_objs if o.overlaps_pa(pa, FRAMEBUFFER_BYTES))
+        if covered < FRAMEBUFFER_BYTES:
+            violations.append(Violation(summary=f"The framebuffer at {pa:#x} is not all mapped ({covered:#x} bytes)"))
 
     allowed_writers = {"DISPLAY", "SUPERVISOR"}
     untrusted = graph.untrusted_subjects()
@@ -598,10 +564,9 @@ def _check_theorem_b_scanout_integrity(graph: CapGraph, closure: AuthorityClosur
         for w in sorted(writers - allowed_writers):
             violations.append(
                 Violation(
-                    summary=f"Unauthorized Write authority to scanout {obj.name} (pa={obj.paddr:#x}) by {w}",
+                    summary=f"Unauthorized Write authority to scanout {obj.name} by {w}",
                     subject=w,
                     obj_id=obj.obj_id,
-                    source=obj.source,
                     witness=closure.witness(w, AUTH_WRITE, obj.obj_id),
                 )
             )
@@ -610,10 +575,9 @@ def _check_theorem_b_scanout_integrity(graph: CapGraph, closure: AuthorityClosur
                 if closure.has(u, auth, obj.obj_id):
                     violations.append(
                         Violation(
-                            summary=f"Untrusted {u} has {auth} authority to scanout {obj.name} (pa={obj.paddr:#x})",
+                            summary=f"Untrusted {u} has {auth} authority to scanout {obj.name}",
                             subject=u,
                             obj_id=obj.obj_id,
-                            source=obj.source,
                             witness=closure.witness(u, auth, obj.obj_id),
                         )
                     )
@@ -627,7 +591,6 @@ def _check_theorem_b_scanout_integrity(graph: CapGraph, closure: AuthorityClosur
                     summary=f"DISPLAY unexpectedly has Write authority to untrusted {surf.name}",
                     subject="DISPLAY",
                     obj_id=surf.obj_id,
-                    source=surf.source,
                     witness=closure.witness("DISPLAY", AUTH_WRITE, surf.obj_id),
                 )
             )
@@ -635,10 +598,10 @@ def _check_theorem_b_scanout_integrity(graph: CapGraph, closure: AuthorityClosur
     passed = len(violations) == 0
     return TheoremResult(
         theorem_id="B",
-        name="Scanout Integrity (FG_PA_FB)",
+        name="Scanout Integrity",
         passed=passed,
         summary=(
-            f"Checked {len(fb_objs)} FG_PA_FB scanout object(s) & {len(surfaces)} open_surface(s): "
+            f"Checked {len(fb_objs)} scanout object(s) & {len(surfaces)} open_surface(s): "
             + ("only DISPLAY and SUPERVISOR have Write authority; OPEN_RT/OPEN_APP have zero direct or transitive access."
                if passed else f"{len(violations)} scanout integrity violation(s).")
         ),
@@ -649,7 +612,7 @@ def _check_theorem_b_scanout_integrity(graph: CapGraph, closure: AuthorityClosur
 
 def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure) -> TheoremResult:
     """Theorem C: OPEN_RT, OPEN_APP, and PROCMGR have zero direct or transitive
-    Read/Write authority to FG_PA_ROOT_KEY, Touch SPI/GPIO/mbox, Display<->Storage
+    Read/Write authority to the root key, Touch SPI/GPIO/mbox, Display<->Storage
     passcode page, UFSHCI/UFS DMA, Sentinel private/key memory, BT seal key, and
     Fingerprint MMIO/TA/SHM/SMC/DB window. No component but DISPLAY can ask TOUCH where
     the finger is or read its reports, so a passcode typed on Display's pad passes
@@ -662,20 +625,12 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
     forbidden_subjects = graph.untrusted_subjects() | ({"PROCMGR"} if "PROCMGR" in graph.components else set())
 
     sensitive_categories: List[Tuple[str, List[CapObject], Set[str]]] = [
-        ("FG_PA_ROOT_KEY", graph.objects_by_tag("root_key"), {"STORAGE", "SENTINEL"}),
-        ("Touch SPI (FG_PA_QUP_SPI0)", graph.objects_by_tag("touch_spi"), {"TOUCH"}),
-        ("Touch GPIO80 (FG_PA_TLMM_GPIO80)", graph.objects_by_tag("touch_gpio"), {"TOUCH"}),
-        ("Touch mailbox (FG_PA_TOUCH_MBOX)", graph.objects_by_tag("touch_mbox"), {"TOUCH", "SUPERVISOR"}),
+        ("Root key", graph.objects_by_tag("root_key"), {"STORAGE", "SENTINEL"}),
+        ("Touch SPI", graph.objects_by_tag("touch_spi"), {"TOUCH"}),
+        ("Touch GPIO80", graph.objects_by_tag("touch_gpio"), {"TOUCH"}),
+        ("Touch mailbox", graph.objects_by_tag("touch_mbox"), {"TOUCH", "SUPERVISOR"}),
         ("Touch's endpoint", [o for o in graph.objects.values() if o.obj_id == "ep_touch"], {"TOUCH", "DISPLAY"}),
-        (
-            "Touch's report ring",
-            [
-                o
-                for o in graph.objects.values()
-                if o.kind == ObjectKind.FRAME and {"TOUCH", "DISPLAY"} <= set(graph.holders_of_object(o.obj_id))
-            ],
-            {"TOUCH", "DISPLAY"},
-        ),
+        ("Touch's report ring", graph.objects_by_tag("touch_ring"), {"TOUCH", "DISPLAY"}),
         ("Display<->Storage passcode page", graph.objects_by_tag("passcode_page"), {"DISPLAY", "STORAGE"}),
         ("UFSHCI controller (0x04804000)", graph.objects_by_tag("ufshci"), {"STORAGE"}),
         ("UFS DMA buffers", graph.objects_by_tag("ufs_dma"), {"STORAGE"}),
@@ -683,26 +638,21 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
         ("Bluetooth sealing key (STORAGE_BT_KEY)", graph.objects_by_tag("storage_bt_key"), {"STORAGE", "BT"}),
     ]
 
-    if graph.features.get("FOGONA_FP_SERVICE"):
-        fp_storage_wins = [
-            o
-            for o in graph.objects_by_tag("fp_shared")
-            if "STORAGE" in graph.holders_of_object(o.obj_id)
-        ]
+    if "fp_service" in graph.features:
         sensitive_categories.extend(
             [
                 ("Fingerprint MMIO GPIOs", graph.objects_by_tag("fp_mmio"), {"FINGERPRINT"}),
-                ("Fingerprint TA (FG_PA_FP_TA)", graph.objects_by_tag("fp_ta"), {"FINGERPRINT"}),
-                ("Fingerprint SHMBridge (FG_PA_FP_SHM)", graph.objects_by_tag("fp_shm"), {"FINGERPRINT"}),
+                ("Fingerprint TA", graph.objects_by_tag("fp_ta"), {"FINGERPRINT"}),
+                ("Fingerprint SHMBridge", graph.objects_by_tag("fp_shm"), {"FINGERPRINT"}),
                 ("Fingerprint private image/stack", graph.objects_by_tag("fp_private"), {"FINGERPRINT"}),
-                ("Fingerprint<->Storage template DB window", fp_storage_wins, {"FINGERPRINT", "STORAGE"}),
+                ("Fingerprint<->Storage template DB window", graph.objects_by_tag("fp_storage_window"), {"FINGERPRINT", "STORAGE"}),
             ]
         )
 
     checked = 0
     for cat_name, objs, expected_holders in sensitive_categories:
         if not objs:
-            violations.append(Violation(summary=f"Expected sensitive asset category '{cat_name}' extracted 0 objects!"))
+            violations.append(Violation(summary=f"Expected sensitive asset category '{cat_name}' has no object: is it still where extract.py looks?"))
             continue
         for obj in objs:
             checked += 1
@@ -714,7 +664,6 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
                                 summary=f"{subj} has {auth} authority to {cat_name} ({obj.obj_id})",
                                 subject=subj,
                                 obj_id=obj.obj_id,
-                                source=obj.source,
                                 witness=closure.witness(subj, auth, obj.obj_id),
                             )
                         )
@@ -733,7 +682,6 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
                         summary=f"Unexpected component {u} has authority to {cat_name} ({obj.obj_id}); expected only {sorted(expected_holders)}",
                         subject=u,
                         obj_id=obj.obj_id,
-                        source=obj.source,
                         witness=closure.witness(u, AUTH_READ, obj.obj_id) or closure.witness(u, AUTH_WRITE, obj.obj_id),
                     )
                 )
@@ -744,7 +692,7 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
     for name, tag in between:
         objs = graph.objects_by_tag(tag)
         if not objs:
-            violations.append(Violation(summary=f"Expected sensitive asset category '{name}' extracted 0 objects!"))
+            violations.append(Violation(summary=f"Expected sensitive asset category '{name}' has no object: is it still where extract.py looks?"))
         for obj in objs:
             reach = closure.subjects_with(AUTH_READ, obj.obj_id) | closure.subjects_with(AUTH_WRITE, obj.obj_id)
             others = (reach - forbidden_subjects) | set(graph.holders_of_object(obj.obj_id))
@@ -754,12 +702,11 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
                         summary=f"{subj} has authority to {name} ({obj.obj_id}); expected only STORAGE and FILES",
                         subject=subj,
                         obj_id=obj.obj_id,
-                        source=obj.source,
                         witness=closure.witness(subj, AUTH_READ, obj.obj_id) or closure.witness(subj, AUTH_WRITE, obj.obj_id),
                     )
                 )
 
-    # Extra check: FG_PA_ROOT_KEY must be Read-Only everywhere (zero Write authority even for Storage/Sentinel!)
+    # Extra check: the root key must be Read-Only everywhere (zero Write authority even for Storage/Sentinel!)
     for rk in graph.objects_by_tag("root_key"):
         for w in sorted(closure.subjects_with(AUTH_WRITE, rk.obj_id)):
             if w != "SUPERVISOR":
@@ -768,7 +715,6 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
                         summary=f"Root key {rk.obj_id} is writable by {w} (must be strictly Read-Only)",
                         subject=w,
                         obj_id=rk.obj_id,
-                        source=rk.source,
                         witness=closure.witness(w, AUTH_WRITE, rk.obj_id),
                     )
                 )
@@ -799,13 +745,12 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
                         summary=f"Sentinel shared window {sw.obj_id} is RW in both OPEN_RT and SENTINEL (expected one-way RW/RO split)",
                         subject="OPEN_RT,SENTINEL",
                         obj_id=sw.obj_id,
-                        source=sw.source,
                     )
                 )
 
     # Note trusted declassification channels cleanly
     notes.append(
-        "Direct 0-hop authority confinement holds for all secrets; multi-hop data flow from FG_PA_ROOT_KEY "
+        "Direct 0-hop authority confinement holds for all secrets; multi-hop data flow from the root key "
         "to OPEN_RT is mediated exclusively by trusted declassifiers STORAGE (via FILES) and SENTINEL (via SENTINEL_REPLY)."
     )
 
@@ -824,6 +769,10 @@ def _check_theorem_c_confidentiality(graph: CapGraph, closure: AuthorityClosure)
         violations=violations,
         notes=notes,
     )
+
+
+# The endpoint open apps' threads fault to: the Open Runtime receives there.
+FAULTS = "ep_open_rt"
 
 
 def _check_theorem_d_no_grant_smuggling(graph: CapGraph, closure: AuthorityClosure) -> Tuple[TheoremResult, TheoremResult]:
@@ -859,22 +808,10 @@ def _check_theorem_d_no_grant_smuggling(graph: CapGraph, closure: AuthorityClosu
                     ),
                     subject=edge.subject,
                     obj_id=obj.obj_id,
-                    source=edge.source,
-                    witness=[
-                        f"{edge.mechanism} at {edge.source} grants {edge.rights.format_rights()} on {obj.obj_id} to {edge.subject}",
-                        *(
-                            [
-                                "Because both PROCMGR and OPEN_RT hold seL4_AllRights on ep_fault_ep, Take-Grant closure "
-                                "propagates PROCMGR's capabilities (fg_pool[], PM_SLOT_KERNEL, PM_SLOT_ASID, PM_SLOT_FILES_PD) "
-                                "to OPEN_RT unless Grant (and PROCMGR Read) are stripped via seL4_CNode_Mint."
-                            ]
-                            if obj.obj_id == "ep_fault_ep"
-                            else []
-                        ),
-                    ],
+                    witness=[f"{edge.mechanism} gives {edge.rights.format_rights()} on {obj.obj_id} to {edge.subject}"],
                 )
                 all_violations.append(v)
-                if obj.obj_id != "ep_fault_ep":
+                if obj.obj_id != FAULTS:
                     service_ep_violations.append(v)
 
     t_d1 = TheoremResult(
@@ -889,15 +826,6 @@ def _check_theorem_d_no_grant_smuggling(graph: CapGraph, closure: AuthorityClosu
         violations=service_ep_violations,
     )
 
-    notes: List[str] = []
-    if all_violations and not service_ep_violations:
-        notes.append(
-            "REAL FINDING in system/supervisor/supervisor.c:1529-1531: procmgr_setup() copies fault_ep with "
-            "seL4_AllRights via give_open(OPEN_SLOT_FAULT_EP, fault_ep) and give_pm(PM_SLOT_FAULT_EP, fault_ep). "
-            "Recommended fix: mint OPEN_SLOT_FAULT_EP with seL4_CapRights_new(1, 0, 1, 1) (R|W|GReply, no Grant) "
-            "and PM_SLOT_FAULT_EP with seL4_CapRights_new(1, 0, 0, 1) (W|GReply, no Read/Grant)."
-        )
-
     t_d = TheoremResult(
         theorem_id="D",
         name="No Capability Smuggling Across Untrusted Boundary (Strict, All Endpoints)",
@@ -908,14 +836,13 @@ def _check_theorem_d_no_grant_smuggling(graph: CapGraph, closure: AuthorityClosu
         ),
         checked_count=checked_edges,
         violations=all_violations,
-        notes=notes,
     )
     return t_d, t_d1
 
 
 def _check_theorem_e_physical_disjointness(graph: CapGraph) -> TheoremResult:
     """Theorem E: Distinct physical regions (MMIO, FB, root key, WLAN windows,
-    Camera, GPU, Fingerprint, /apps, surfaces, fg_pool[] untypeds) are pairwise disjoint."""
+    Camera, GPU, Fingerprint, /apps, surfaces, the apps' memory) are pairwise disjoint."""
     pa_objs = sorted(
         [o for o in graph.objects.values() if o.paddr is not None and o.size_bytes is not None],
         key=lambda o: (o.paddr or 0, o.size_bytes or 0, o.obj_id),
@@ -936,7 +863,6 @@ def _check_theorem_e_physical_disjointness(graph: CapGraph) -> TheoremResult:
                         f"and {b.obj_id} [{b.paddr:#x}, {b_end:#x})"
                     ),
                     obj_id=f"{a.obj_id}+{b.obj_id}",
-                    source=f"{a.source}, {b.source}",
                 )
             )
     passed = len(violations) == 0
@@ -945,7 +871,7 @@ def _check_theorem_e_physical_disjointness(graph: CapGraph) -> TheoremResult:
         name="Physical Memory & App-Pool Region Disjointness",
         passed=passed,
         summary=(
-            f"Checked {len(pa_objs)} extracted physical regions (MMIO, DRAM, FB, fg_pool[] 2 GiB): "
+            f"Checked {len(pa_objs)} physical regions (registers, memory, framebuffers, the apps' 2 GiB): "
             + ("all pairwise disjoint." if passed else f"{len(violations)} physical overlap(s) detected.")
         ),
         checked_count=len(pa_objs),
@@ -957,17 +883,13 @@ def verify_fogona(
     repo_root: Path,
     config: Optional[FogonaConfig] = None,
     *,
-    supervisor_path: Optional[Path] = None,
-    fogona_header_path: Optional[Path] = None,
+    graph: Optional[CapGraph] = None,
     include_vspace_integrity: bool = True,
 ) -> VerificationReport:
+    """Every theorem over the supervisor in `repo_root`, or over a graph of it."""
     cfg = config or FogonaConfig.full()
-    graph = extract_fogona_graph(
-        repo_root,
-        cfg,
-        supervisor_path=supervisor_path,
-        fogona_header_path=fogona_header_path,
-    )
+    if graph is None:
+        graph = extract_fogona_graph(repo_root, cfg)
     closure = compute_authority_closure(graph, include_vspace_integrity=include_vspace_integrity)
     t_a = _check_theorem_a_exclusive_mmio(graph, closure)
     t_b = _check_theorem_b_scanout_integrity(graph, closure)
@@ -1001,23 +923,17 @@ def format_report(report: VerificationReport, *, dump_graph: bool = False) -> st
         lines.append(f"[{status}] Theorem {t.theorem_id}: {t.name}")
         lines.append(f"       {t.summary}")
         for v in t.violations:
-            lines.append(f"       ! VIOLATION: {v.summary} ({v.source})")
+            lines.append(f"       ! VIOLATION: {v.summary}")
             for step in v.witness:
                 lines.append(f"           -> {step}")
         for note in t.notes:
             lines.append(f"       * {note}")
-    lines.append("")
-    lines.append("Dynamic & Conditional Wiring Notes:")
-    for dn in g.dynamic_notes:
-        lines.append(f"  - [{dn.category}] {dn.subject}: {dn.summary} ({dn.source})")
-
     if dump_graph:
         lines.append("")
         lines.append("--- Extracted Components ---")
         for c in sorted(g.components.values(), key=lambda x: (-1 if x.proc_id is None else x.proc_id, x.name)):
             trust = "TRUSTED" if c.trusted else "UNTRUSTED"
-            cond = f" [{c.conditional}]" if c.conditional else ""
-            lines.append(f"  {c.name:<18} id={str(c.proc_id):<4} {trust:<9} cnode_bits={c.cnode_bits}{cond}")
+            lines.append(f"  {c.name:<18} id={str(c.proc_id):<4} {trust:<9} cnode_bits={c.cnode_bits}")
         lines.append("")
         lines.append("--- Cross-Boundary Edges Involving OPEN_RT / OPEN_APP ---")
         for e in g.edges:
@@ -1027,7 +943,7 @@ def format_report(report: VerificationReport, *, dump_graph: bool = False) -> st
                 slot_s = f" slot={e.slot}" if e.slot is not None else ""
                 badge_s = f" badge={e.badge:#x}" if e.badge else ""
                 lines.append(
-                    f"  {e.subject:<8} --[{e.rights.format_rights():<14}]--> {obj.obj_id:<28} ({obj.kind.value}){slot_s}{badge_s}{va_s} [{e.source}]"
+                    f"  {e.subject:<8} --[{e.rights.format_rights():<14}]--> {obj.obj_id:<28} ({obj.kind.value}){slot_s}{badge_s}{va_s}"
                 )
     return "\n".join(lines)
 
@@ -1037,9 +953,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Source-driven seL4 capability-graph & authority-confinement verifier for VioletOS Fogona."
     )
     default_repo = Path(__file__).resolve().parents[2]
-    parser.add_argument("--repo", type=Path, default=default_repo, help="VioletOS repository root")
-    parser.add_argument("--supervisor", type=Path, default=None, help="Override path to supervisor.c")
-    parser.add_argument("--fogona-header", type=Path, default=None, help="Override path to fogona_supervisor.h")
+    parser.add_argument("--tree", type=Path, default=default_repo, help="the VioletOS sources to check (this repository)")
     parser.add_argument(
         "--profile",
         choices=("full", "governor", "daily", "minimal"),
@@ -1057,12 +971,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "daily": FogonaConfig.daily,
         "minimal": FogonaConfig.minimal,
     }
-    report = verify_fogona(
-        args.repo,
-        cfg_map[args.profile](),
-        supervisor_path=args.supervisor,
-        fogona_header_path=args.fogona_header,
-    )
+    report = verify_fogona(args.tree, cfg_map[args.profile]())
     print(format_report(report, dump_graph=args.dump_graph))
 
     if args.capdl is not None:

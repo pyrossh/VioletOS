@@ -3,7 +3,7 @@
 //! `make test-unit`. Both are plain data with no kernel calls. The ledger
 //! inside the real process manager, against stand-in hardware, is tested in
 //! memprot_host.rs ("the frame ledger"); the supervisor's side of containment
-//! (how often it restarts the runtime) in system/supervisor/test_open_recover.c.
+//! (how often it restarts the runtime) in system/supervisor/tests/rules_test.rs.
 //!
 //! Every test makes its own state: they run in parallel.
 #![allow(dead_code)]

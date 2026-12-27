@@ -46,7 +46,7 @@ pub trait Link {
 mod wire {
     use super::proto::WINDOW;
     use crate::protocol::Message;
-    /// supervisor.c OPEN_SLOT_PROCMGR, OPEN_PM_WINDOW, OPEN_PM_STATUS.
+    /// layout.rs OPEN_SLOT_PROCMGR, OPEN_PM_WINDOW, OPEN_PM_STATUS.
     const SLOT: u32 = 18;
     const WINDOW_VA: usize = 0x0918_0000;
     const STATUS_VA: usize = 0x0917_0000;

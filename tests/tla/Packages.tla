@@ -15,7 +15,7 @@
 (*   signature, floors,  system/package-manager/verify.rs                  *)
 (*     trial                                                               *)
 (*   what asks them      system/package-manager/catalog.rs: parse, update. *)
-(*                       The restart loop of supervisor.c is written out   *)
+(*                       The restart loop of supervisor.rs is written out  *)
 (*                       again in conform/packages.rs.                     *)
 (*                                                                         *)
 (* Assumed, not checked: signatures cannot be forged, and the boot image   *)

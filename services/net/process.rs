@@ -25,11 +25,11 @@ pub use crate::protocol::Message;
 /// Apps the Open Runtime can run at once (runtime/open/mod.rs QUOTA_APPS: apps, not their processes):
 /// every one keeps its floor of slots (slots.rs).
 pub const MAX_APPS: usize = 12;
-/// The Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+/// The Open Runtime's badge on this endpoint (layout.rs OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME: u32 = 9;
-/// Capability slot of the endpoint (supervisor.c `grant`, server side).
+/// Capability slot of the endpoint (wiring.rs `grant`, server side).
 const SLOT_SERVER: u32 = 1;
-/// supervisor.c NET_HEAP, NET_HEAP_BYTES, NET_WINDOW. 1 MiB: the
+/// layout.rs PRIVATE, HEAP_BYTES, WINDOW. 1 MiB: the
 /// resolver's whole table (names.rs BYTES, 612 KiB, taken at start) and one
 /// request's worst (a DNS question's live addresses, 64 KiB); every other
 /// request moves bytes between the rings and the window directly.
@@ -40,7 +40,7 @@ const WINDOW_VA: usize = 0x0930_0000;
 const _: () = assert!(names::BYTES + 4 * proto::LIVE_MAX + 0x4_0000 <= HEAP_BYTES);
 
 /// Starts of this thread: the supervisor starts it again at its entry after
-/// a fault (supervisor.c `net_warm_restart`), with memory as the fault left it.
+/// a fault (supervisor.rs `fault`), with memory as the fault left it.
 static STARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 pub mod sys {

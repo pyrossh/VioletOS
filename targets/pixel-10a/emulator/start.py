@@ -25,7 +25,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 # The memory the phone shares with the Mac: 16 MiB of its own, with the apps' sockets in it, then 256 KiB no phone has
-# (violetos.patch, pixel_devices.h): Radio's page, the sound card's, and the window for installs from the Mac.
+# (violetos.patch, supervisor.rs): Radio's page, the sound card's, and the window for installs from the Mac.
 SHARED, EXTRA = 16 << 20, 256 << 10
 SOCKETS, RADIO, INSTALL = 0x230000, SHARED, SHARED + 0x10000
 DISK = 512 << 20

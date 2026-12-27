@@ -79,7 +79,7 @@ def _read_cpio_newc_entries(cpio_path: Path) -> list[dict]:
 
 class UsbTestImageTests(unittest.TestCase):
     """VIOLET_TEST_USB_PROMPTS lets a computer answer the phone's own questions: never by
-    default and never in a release (targets/moto-g-play-2024/usb_access.h)."""
+    default and never in a release (targets/moto-g-play-2024/usb_rules.rs)."""
 
     BOARD = REPO_ROOT / "targets/moto-g-play-2024"
 
@@ -89,14 +89,14 @@ class UsbTestImageTests(unittest.TestCase):
         spec.loader.exec_module(build)
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            return build.usb_test_defines(environ), said.getvalue()
+            return build.usb_test_options(environ), said.getvalue()
 
     def test_only_a_build_that_asks_for_it_has_it_and_a_release_cannot(self) -> None:
         for environ in ({}, {"VIOLET_TEST_USB_PROMPTS": ""}, {"VIOLET_TEST_USB_PROMPTS": "0"},
                         {"VIOLET_RELEASE": "1"}, {"VIOLET_RELEASE": "1", "VIOLET_TEST_USB_PROMPTS": "0"}):
             self.assertEqual(self.defines(**environ), ([], ""), environ)
         defines, said = self.defines(VIOLET_TEST_USB_PROMPTS="1")
-        self.assertEqual(defines, ["-DFOGONA_USB_TEST_PROMPTS"])
+        self.assertEqual(defines, ["usb_test_prompts"])
         self.assertIn("TEST IMAGE", said)
         with self.assertRaisesRegex(SystemExit, "release"):
             self.defines(VIOLET_TEST_USB_PROMPTS="1", VIOLET_RELEASE="1")
@@ -176,21 +176,22 @@ class UsbTestImageTests(unittest.TestCase):
                 packages.shader_key(REPO_ROOT, dest, {})
 
     def test_nothing_else_can_turn_it_on(self) -> None:
-        tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "grep", "-l", "FOGONA_USB_TEST_PROMPTS"],
+        tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "grep", "-l", "--untracked", "usb_test_prompts"],
                                  capture_output=True, text=True, check=True).stdout.split()
-        self.assertEqual(sorted(set(tracked) - {"tools/test_release_invariants.py"}),
-                         ["targets/moto-g-play-2024/build.py", "targets/moto-g-play-2024/usb_access.h"])
+        # (check_aarch64.py compiles such a supervisor, for no image.)
+        self.assertEqual(sorted(set(tracked) - {"tools/test_release_invariants.py", "services/check_aarch64.py"}),
+                         ["targets/moto-g-play-2024/build.py", "targets/moto-g-play-2024/usb_rules.rs"])
         with tempfile.TemporaryDirectory() as tmp:
-            for flags, want in ([], "0"), (["-DFOGONA_USB_TEST_PROMPTS"], "1"):
-                source = Path(tmp) / "image.c"
-                source.write_text('#include "usb_access.h"\n#include <stdio.h>\n'
-                                  'int main(void) { static unsigned char text[4096]; '
-                                  'fg_usb_health_text(text, sizeof text, &(struct fg_usb_health){0}); '
-                                  'return printf("%d %s", FG_USB_TEST_IMAGE, text) < 0; }\n')
-                subprocess.run(["cc", "-O2", *flags, "-I", str(self.BOARD), str(source), "-o", f"{tmp}/image"], check=True)
+            source = Path(tmp) / "image.rs"
+            source.write_text(f'#[allow(dead_code, unused_imports)] #[path = "{self.BOARD}/usb_rules.rs"] mod rules;\n'
+                              "fn main() { let mut out = [0; 4096]; let mut text = rules::Text::new(&mut out); "
+                              "rules::Health::default().write(&mut text); let n = text.len(); "
+                              'print!("{} {}", rules::TEST_IMAGE, std::str::from_utf8(&out[..n]).unwrap()); }\n')
+            for flags, want in ([], "false"), (["--cfg=usb_test_prompts"], "true"):
+                subprocess.run([rut.resolve_rustc(), "--edition=2021", "-O", *flags, source, "-o", f"{tmp}/image"], check=True)
                 said = subprocess.run([f"{tmp}/image"], capture_output=True).stdout
-                self.assertTrue(said.startswith(want.encode()) and (ota_bundle.TEST_MARK in said) == (want == "1"))
-                self.assertEqual(ota_bundle.TEST_MARK in Path(f"{tmp}/image").read_bytes(), want == "1")
+                self.assertTrue(said.startswith(want.encode()) and (ota_bundle.TEST_MARK in said) == (want == "true"))
+                self.assertEqual(ota_bundle.TEST_MARK in Path(f"{tmp}/image").read_bytes(), want == "true")
 
     def test_the_release_key_signs_no_test_image(self) -> None:
         note = ota_bundle.VERSION_NOTE + struct.pack("<2I", 3, 3 ^ 0xFFFFFFFF)

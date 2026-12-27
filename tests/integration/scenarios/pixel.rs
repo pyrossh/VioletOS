@@ -709,13 +709,11 @@ fn no_two_uses_of_the_memory_meet_and_all_who_name_it_agree() {
         }
     }
     assert!(memory::KERNEL.start <= memory::ROOT.start && memory::ROOT.end <= memory::KERNEL.end);
-    const SUPERVISOR: &str = include_str!("../../../targets/pixel-10a/pixel_supervisor.h");
-    const DEVICES: &str = include_str!("../../../targets/pixel-10a/pixel_devices.h");
+    // It takes the memory itself from memory.rs.
+    const SUPERVISOR: &str = include_str!("../../../targets/pixel-10a/supervisor.rs");
     const BOARD: &str = include_str!("../../../targets/pixel-10a/board.dts");
     const KERNEL: &str = include_str!("../../../targets/pixel-10a/kernel.py");
     const LOADER: &str = include_str!("../../../targets/pixel-10a/loader/main.rs");
-    const ADDRESSES: &str = include_str!("../../../platform/sel4/board/memory.h");
-    const PAGES: &str = include_str!("../../../system/supervisor/supervisor.c");
     const RUNTIME: &str = include_str!("../../../runtime/open/timesync.rs");
     let number = |s: &str| {
         let s = s.trim().replace('_', "");
@@ -724,28 +722,18 @@ fn no_two_uses_of_the_memory_meet_and_all_who_name_it_agree() {
             None => s.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().unwrap(),
         }
     };
-    // The value after a name, in C or Rust.
+    // The value after a name.
     let value = |text: &str, name: &str| {
         let after = text.split(name).skip(1).find(|t| !t.starts_with(|c: char| c == '_' || c.is_alphanumeric())).unwrap_or_else(|| panic!("no {name}"));
         let after = after.trim_start_matches(|c: char| !c.is_ascii_digit());
         number(after.split(|c: char| c == ',' || c == ';' || c == '\n' || c == ' ' || c == ')').next().unwrap())
     };
-    let c = |name: &str| value(SUPERVISOR, name);
-    let span = |start: u64, bytes: u64| Span { start, end: start + bytes };
-    assert_eq!(span(c("PIXEL_PICTURE"), c("PIXEL_PICTURE_BYTES")), memory::PICTURE);
-    for n in 0..2 {
-        assert_eq!(span(c("PIXEL_PANEL") + n * c("PIXEL_PANEL_STEP"), c("PIXEL_PANEL_BYTES")), memory::PANEL[n as usize]);
-    }
-    assert_eq!(span(c("PIXEL_POOL"), 4 << 29), memory::POOL);
-    assert_eq!(span(c("PIXEL_DISK"), c("PIXEL_DISK_BYTES")), memory::DISK);
-    assert_eq!(c("PIXEL_FRAME_IRQ"), dpu::START_IRQ as u64);
-    assert_eq!(c("PIXEL_KEYS"), keys::PINS as u64);
+    assert_eq!(value(SUPERVISOR, "FRAME_IRQ: u32"), dpu::START_IRQ as u64);
     // The page with the time: where the loader writes it, the supervisor maps it and the Open Runtime reads it.
-    let (page, seen_at) = (c("PIXEL_TIME"), value(RUNTIME, "OWN_CLOCK: *const [u64; 2]"));
+    let (page, seen_at) = (value(SUPERVISOR, "TIME: u64"), value(RUNTIME, "OWN_CLOCK: *const [u64; 2]"));
     assert_eq!(memory::SHARED.start + value(LOADER, "TIME_PAGE: u64"), page + memory::FROM_QEMU);
-    assert!(PAGES.contains(&format!("#ifdef VIOLET_PIXEL\n    // What the phone's own clock said, from the loader. Read-only.\n    {{OPEN_RT, {page:#010x}, {seen_at:#010x}, 0}},\n#endif")));
+    assert_eq!((seen_at, SUPERVISOR.contains("pages(OPEN_RT, TIME, 0x0950_0000, 1).read_only()")), (0x0950_0000, true));
     assert!(LOADER.contains("*b\"OWNCLOCK\"") && RUNTIME.contains("*b\"OWNCLOCK\""));
-    assert_eq!(value(ADDRESSES, "PIXEL_FROM_QEMU"), memory::FROM_QEMU);
     // The kernel's RAM and the processors' parts of the interrupt controller.
     let row = |s: &str| BOARD.lines().any(|l| l.contains(s));
     let ram = memory::KERNEL;
@@ -754,41 +742,7 @@ fn no_two_uses_of_the_memory_meet_and_all_who_name_it_agree() {
     let parts = (value(LOADER, "REDISTRIBUTORS: u32"), value(LOADER, "REDISTRIBUTOR: u32"));
     assert!(row(&format!("<0x0 {:#x} 0x0 {:#x}>;", parts.0, 8 * parts.1)));
     assert!(KERNEL.contains(&format!("[0x{:X} + n * {:#x} for n in range(CORES)]", parts.0, parts.1)));
-    // Each page a driver uses is one the supervisor maps for that service, at the same address.
-    let given: Vec<(String, u64, u64)> = DEVICES.lines().filter_map(|l| {
-        let mut f = l.trim().strip_prefix('{')?.split(',').map(str::trim);
-        Some((f.next()?.to_string(), number(f.next()?), number(f.next()?)))
-    }).collect();
-    assert!(given.len() == 7 && given.windows(2).all(|w| w[0].0 != w[1].0 || w[0].1 < w[1].1));
-    let named = |name: &str| match name {
-        "spi::PORT" => spi::PORT,
-        "PINS" => touch_power::INTERRUPT.bank,
-        "keys::PINS" => keys::PINS,
-        "i2c::PORT" => i2c::PORT,
-        "dpu::DECON" => dpu::DECON,
-        "dpu::DPP" => dpu::DPP,
-        "dpu::DSIM" => dpu::DSIM,
-        other => panic!("{other}?"),
-    } as u64;
-    for (service, source) in [
-        ("TOUCH", include_str!("../../../targets/pixel-10a/touch.rs")),
-        ("POWER", include_str!("../../../targets/pixel-10a/power.rs")),
-        ("DISPLAY", include_str!("../../../targets/pixel-10a/panel.rs")),
-        ("AUDIO", include_str!("../../../targets/pixel-10a/audio.rs")),
-    ] {
-        let list = source.split("static PAGES").nth(1).unwrap().split("= [").nth(1).unwrap().split("];").next().unwrap();
-        let mut uses: Vec<_> = list.split('(').skip(1).map(|p| {
-            let mut p = p.split(')').next().unwrap().split(',');
-            (named(p.next().unwrap().trim()), number(p.next().unwrap()))
-        }).collect();
-        let mut maps: Vec<_> = match service {
-            "AUDIO" => vec![(c("PIXEL_KEYS"), c("PIXEL_AUDIO_KEYS"))],
-            _ => given.iter().filter(|g| g.0 == service).map(|g| (g.1, g.2)).collect(),
-        };
-        uses.sort();
-        maps.sort();
-        assert_eq!(uses, maps, "{service}");
-    }
+    // Each page a driver uses is one the supervisor maps for that service: system/supervisor/test_supervisor.py.
 }
 
 #[test]

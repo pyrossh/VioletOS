@@ -5,7 +5,7 @@
 // a caller picks a query by number, an SPM firmware by number, or a sleep's
 // length in seconds; no other value it supplies reaches the monitor.
 // Shared by the kernel (kernel/sel4/aarch64/power_invoke.h), the supervisor
-// (system/supervisor/suspend.h) and the host test
+// (targets/moto-g-pure/sleep.rs) and the host test
 // (targets/moto-g-pure/test_ellis_smc.c). No dependencies.
 //
 // Where the calls come from: the factory kernel's SPM driver (Linux 4.19,

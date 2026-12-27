@@ -21,7 +21,7 @@
 //! phone: 0x2d GPIO2, 0x2e GPIO6, 0x2f GPIO9, then 0x95..=0x9a GPIO1, 3, 4,
 //! 5, 7, 8; the stock bootloader's SPMI channel table and the live table
 //! agree). So before the first write, every boot, Power reads the whole
-//! table in the arbiter's core (mapped read-only, fogona_supervisor.h),
+//! table in the arbiter's core (mapped read-only, devices.rs),
 //! finds the APIDs whose entry names PM6125 GPIO9 (PPID 0x0c8: SID 0,
 //! peripheral 0xc8), and drives the motor only if there is exactly one and it
 //! is MOTOR, the APID whose write channel and observer page the supervisor

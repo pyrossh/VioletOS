@@ -7,7 +7,7 @@
 //! after it, 0xc4000000 to 0xd7ffffff. The loader compares this list with the device tree the
 //! bootloader hands over, and does not start on a phone where one of them is somebody else's.
 //!
-//! Also in board.dts (the kernel's RAM) and pixel_supervisor.h (each page a service gets);
+//! Also in board.dts (the kernel's RAM) and supervisor.rs (each page a service gets);
 //! tests/integration checks that the three agree.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub const PANEL_H: usize = 2424;
 pub const PANEL_STRIDE: usize = 4352;
 const _: () = assert!((PANEL_STRIDE * PANEL_H) as u64 <= PANEL[0].bytes() && PANEL_STRIDE % 64 == 0 && PANEL_STRIDE >= 4 * PANEL_W);
 /// The pages services share with each other, the apps' files and the surfaces: where QEMU has them,
-/// plus this. The supervisor names them by QEMU's addresses on both (platform/sel4/board/memory.h).
+/// plus this. The supervisor names them by QEMU's addresses on both (system/supervisor/memory.rs).
 pub const FROM_QEMU: u64 = 0x7b00_0000;
 pub const SHARED: Span = span(0x4900_0000 + FROM_QEMU, 0x100_0000);
 /// The open apps' files (/apps).

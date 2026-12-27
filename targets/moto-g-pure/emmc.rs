@@ -228,7 +228,7 @@ fn stop() {
 /// controller's PIO bit cleared for the transfer, DMA started once the data
 /// command is answered, then XFER_COMPL, the DMA stopped and seen idle.
 ///
-/// The window is the supervisor's (supervisor.c `storage_dma`): 68 KiB of
+/// The window is the supervisor's (supervisor.rs `storage_dma`): 68 KiB of
 /// DRAM at a physical address the loader found free of reservations, mapped
 /// cacheable at DESC, the descriptors in its first page and the run's 64 KiB
 /// after it. The controller is not coherent with the caches, so every line

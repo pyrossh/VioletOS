@@ -106,7 +106,7 @@ const REDISTRIBUTORS: u32 = 0x1044_0000;
 const REDISTRIBUTOR: u32 = 0x2_0000;
 /// The page with the root key, among the shared ones (system/supervisor: ROOT_KEY_PAGE).
 const ROOT_KEY_PAGE: u64 = memory::SHARED.start + 0x3000;
-/// And the one with the time (pixel_supervisor.h PIXEL_TIME, runtime/open/timesync.rs).
+/// And the one with the time (supervisor.rs TIME, runtime/open/timesync.rs).
 const TIME_PAGE: u64 = memory::SHARED.start + 0x10_0000;
 
 const CPU_ON: u64 = 0xc400_0003;

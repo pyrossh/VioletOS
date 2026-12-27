@@ -44,7 +44,7 @@ const EARNED: u32 = 600;
 /// (The counter runs at 19.2 MHz.)
 const REGAIN: u64 = proto::GPU_REGAIN_MS * 19_200;
 
-/// What came of it, for the status text (fogona_supervisor.h `vk_recover`).
+/// What came of it, for the status text (usb_status.rs).
 const WORDS: u32 = HANDOFF_PA + 0x600;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
@@ -119,7 +119,7 @@ impl Gpu {
         }
     }
     /// Hardware recovery when the service starts again after a fault
-    /// (supervisor.c `gpu_warm_restart`, services/gpu/process.rs).
+    /// (supervisor.rs `fault`, services/gpu/process.rs).
     /// Halts and isolates any work the lost predecessor left behind, resets
     /// and proves the GPU at 320 MHz, and wipes stale private tables only once
     /// quiescence and recovery are proven. If recovery cannot be proven, leaves

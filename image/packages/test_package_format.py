@@ -246,11 +246,11 @@ class Format(unittest.TestCase):
             inspect(for_qemu[:-TRAILER] + for_handset[-TRAILER:-68] + b"QEMU" + for_handset[-64:], self.keys.points, "qemu")
 
     def test_only_64_bit_packages_are_taken(self):
-        # 0x64 in the ABI word's top byte, as supervisor.c ABI_ARCH and catalog.rs ARCH.
+        # 0x64 in the ABI word's top byte, as the supervisor's package.rs and catalog.rs have it (ARCH).
         self.assertEqual([package_format.package_abi(i) for i in (1, 3, 7)], [0x64000001, 0x64000002, 0x64000001])
         self.assertEqual([package_format.radio_abi(r) for r in (3, 4, 5)], [0x64000003, 0x64000004, 0x64000005])
-        self.assertIn("#define ABI_ARCH 0x64000000u", (REPO / "system/supervisor/supervisor.c").read_text())
-        self.assertIn("const ARCH: u32 = 0x6400_0000;", (REPO / "system/package-manager/catalog.rs").read_text())
+        for source in ("system/supervisor/package.rs", "system/package-manager/catalog.rs"):
+            self.assertIn("const ARCH: u32 = 0x6400_0000;", (REPO / source).read_text())
         with self.assertRaises(ValueError):
             package_format.radio_abi(6)
         # A package of the retired 32-bit system (nothing in that byte) is refused by
@@ -282,7 +282,7 @@ class Format(unittest.TestCase):
 
     def test_zeros_a_package_leaves_out(self):
         """Blank memory at the end, and the code's padding, are counted in the header."""
-        def memory(image, word):  # as supervisor.c prepare_process lays it out
+        def memory(image, word):  # as the supervisor's process.rs lays it out
             code, blank, padding = package_format.split_code(word)
             whole = image[:code - padding].ljust(code, b"\0") + image[code - padding:]
             return whole.ljust((len(whole) + 4095) // 4096 * 4096 + blank * 4096, b"\0")
@@ -362,7 +362,7 @@ class Format(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds boot window"):
             pack(big + [self.keys.dev.sign(unsigned(3, size=0x38000), 1)])
         # The handset's banks take 1.4375 MiB, QEMU's 1.9375 MiB
-        # (catalog_volume.rs, supervisor.c CATALOG_LIMIT), twice in the 4 MiB
+        # (catalog_volume.rs, the board's CATALOG_LIMIT), twice in the 4 MiB
         # package disk of tools/run.py. The generic unpack default remains one MiB.
         self.assertEqual((package_format.catalog_limit("moto"), package_format.catalog_limit("qemu")),
                          (package_format.HANDSET_LIMIT, package_format.QEMU_LIMIT))

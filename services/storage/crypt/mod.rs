@@ -44,12 +44,12 @@ const BATCH: usize = 8 * SECTOR;
 pub const DATA_BATCH: usize = 32 * SECTOR;
 
 /// On target the scratch buffer is DATA_BATCH bytes of zeroed private RAM
-/// the supervisor maps at this address for Storage alone (supervisor.c
+/// the supervisor maps at this address for Storage alone (layout.rs
 /// STORAGE_SCRATCH).
 #[cfg(target_os = "none")]
 const SCRATCH: *mut u8 = 0x0280_0000 as *mut u8;
 #[cfg(target_os = "none")]
-const _: () = assert!(DATA_BATCH == 4 * 4096, "supervisor.c STORAGE_SCRATCH_PAGES maps 16 KiB");
+const _: () = assert!(DATA_BATCH == 4 * 4096, "layout.rs STORAGE_SCRATCH_PAGES maps 16 KiB");
 
 /// The device above sees plaintext sectors `0..sectors()`; the device below
 /// holds their ciphertext from sector `base` on. A sector's number above is

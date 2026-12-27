@@ -1,24 +1,16 @@
-// Host test for the Ellis kernel extension after its policy moved to user
-// level. It compiles the kernel's real invocation code (wifi/invoke.h, with
-// the few kernel names it uses defined here) and the supervisor's real
-// user-level half (wifi/user.h, wifi/windows.h) against a model of the
-// MediaTek monitor, and checks
-//  - the kernel accepts exactly the four operations of wifi/table.h, makes no
-//    monitor call for anything else, and every monitor call it can make has
-//    one of the fixed argument sets;
-//  - over 1536 monitor states and requests, the new path issues the same
-//    monitor calls in the same order, and gives the same result and raw
-//    replies, as windows.h calling the monitor directly (test_ellis_reference.c).
+// Host test for the Ellis kernel extension. It compiles the kernel's real
+// invocation code (wifi/invoke.h, with the few kernel names it uses defined
+// here) against a model of the MediaTek monitor, and checks that the kernel
+// accepts exactly the four operations of wifi/table.h, makes no monitor call
+// for anything else, and that every monitor call it can make has one of the
+// fixed argument sets. (When the supervisor makes them, and what it makes of the
+// answers, is radio_window.rs, tested in system/supervisor/tests/boards/pure.rs.)
 // Built and run by `make test-unit`; under a second.
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
 // --- A model of the monitor, recording every call. ---
-struct entry { unsigned sa, ea, apc[2]; };
-static struct entry slots[32];
-static int deny, primary_unavailable, offset_available, stale;
-static unsigned random_reply[4];
 struct call { unsigned function, x, y, z, w; };
 static struct call trace[64];
 static unsigned calls;
@@ -26,38 +18,21 @@ static void record(unsigned function, unsigned x, unsigned y, unsigned z, unsign
   assert(calls < 64);
   trace[calls++] = (struct call){function, x, y, z, w};
 }
-static unsigned set_region(unsigned start, unsigned end, unsigned permissions) {
-  if (deny) return ~0u;
-  struct entry *e = &slots[(start >> 24) & 31];
-  if (e->apc[0] >> 31) return ~0u;  // locked
-  e->sa = (start & 0xffff) - 0x4000;
-  e->ea = (end & 0xffff) - 0x4000;
-  e->apc[(end >> 24) & 1] = permissions;
-  return 0;
-}
 unsigned monitor_call(unsigned operation, unsigned x, unsigned y, unsigned z) {
   record(1, operation, x, y, z);
-  if (primary_unavailable) return ~0u;
-  if (operation == 2) {
-    const struct entry *e = &slots[y & 31];
-    return x == 0 ? e->sa : x == 1 ? e->ea : e->apc[z & 1];
-  }
-  return operation == 0 ? set_region(x, y, z) : ~0u;
+  return 0;
 }
 unsigned monitor_read_offset(unsigned offset) {
   record(2, offset, 0, 0, 0);
-  if (!offset_available) return ~0u;
-  if (stale) return 0;
-  const struct entry *e = &slots[((offset & 0xff) / 4) & 31];
-  return offset < 0x200 ? e->sa : offset < 0x300 ? e->ea : e->apc[((offset >> 8) - 3) & 1];
+  return 0;
 }
 unsigned monitor_set_window(unsigned start, unsigned end, unsigned permissions) {
   record(3, start, end, permissions, 0);
-  return offset_available ? set_region(start, end, permissions) : ~0u;
+  return 0;
 }
 void monitor_random(unsigned words[4]) {
   record(4, 0, 0, 0, 0);
-  memcpy(words, random_reply, sizeof random_reply);
+  memset(words, 0, 4 * sizeof *words);
 }
 
 // --- The kernel's side: invoke.h, with the kernel names it uses. ---
@@ -108,15 +83,14 @@ static int invoke(unsigned label, unsigned length, unsigned a, unsigned b, unsig
   return (int)count;
 }
 
-// --- The supervisor's side: user.h over that invocation. ---
-static int ellis_smc(unsigned label, unsigned length, unsigned a, unsigned b, unsigned reply[4]) {
-  return invoke(label, length, a, b, reply, 1);
+// Three bits for each of eight domains: read and write for all, but in the
+// lower word for domains 0 and 2.
+static unsigned reference_permissions(unsigned upper) {
+  unsigned p = 0;
+  for (unsigned d = 0; d < 8; ++d)
+    if (upper || (d != 0 && d != 2)) p |= 5u << (3 * d);
+  return p;
 }
-#include "../../platform/sel4/board/wifi/user.h"
-
-unsigned reference_request(int prepare, unsigned reader, unsigned raw[8]);
-unsigned reference_permissions(unsigned group);
-
 static int permitted_monitor_call(const struct call *c) {
   const unsigned end = (0x42000000u + 0x700000u - 1) >> 16, start = (25u << 24) | 0x4200;
   const unsigned high = reference_permissions(1), low = reference_permissions(0) | 1u << 31;
@@ -167,91 +141,6 @@ static void kernel_accepts_exactly_the_table(void) {
   // Label numbers outside the 12 bits swept above, including the old interface's 1, 2 and 3.
   for (unsigned label = 1; label; label <<= 1)
     if (label < ELLIS_EMI_READ || label > ELLIS_RANDOM) assert(invoke(label, 2, 0, 25, reply, 1) == -1);
-}
-
-static void set_slots(unsigned radio, unsigned secure) {
-  static const struct entry programmed = {0x200, 0x26f, {0x00b6da28u | 1u << 31, 0x00b6db6d}};
-  static const struct entry tee = {0x3fc0, 0x3fdf, {0xb69b69, 0xb69d6d}};
-  memset(slots, 0, sizeof slots);
-  if (radio == 1) slots[25] = programmed;
-  if (radio == 2) slots[25].apc[0] = 0x123;
-  if (radio == 3) memset(&slots[25], 0xff, sizeof slots[25]);
-  if (secure == 1) slots[29] = tee;
-  if (secure == 2) slots[29] = (struct entry){0x245, 0x245, {1, 1}};
-  if (secure == 3) slots[29] = (struct entry){0x400, 0x3ff, {1, 1}};
-}
-
-static void same_monitor_calls_as_before(void) {
-  unsigned scenarios = 0, programmed = 0, writes = 0;
-  for (unsigned n = 0; n < 4 * 4 * 2 * 2 * 2 * 2 * 2 * 3; ++n) {
-    unsigned v = n, radio = v % 4, secure = (v /= 4) % 4;
-    deny = (v /= 4) % 2, primary_unavailable = (v /= 2) % 2, offset_available = (v /= 2) % 2, stale = (v /= 2) % 2;
-    int prepare = (v /= 2) % 2;
-    unsigned reader = (v /= 2) % 3;
-    struct call before[64];
-    struct entry after[32];
-    unsigned raw_before[8], raw[8];
-    set_slots(radio, secure);
-    calls = 0;
-    unsigned expected = reference_request(prepare, reader, raw_before);
-    unsigned expected_calls = calls;
-    memcpy(before, trace, sizeof before);
-    memcpy(after, slots, sizeof after);
-
-    set_slots(radio, secure);
-    calls = 0;
-    ellis_smc_refused = 0;
-    unsigned result = radio_windows_request(prepare, reader);
-    for (unsigned i = 0; i < 8; ++i) raw[i] = radio_window_raw[i / 4][i % 4];
-    if (result != expected || calls != expected_calls || memcmp(before, trace, calls * sizeof trace[0]) ||
-        memcmp(raw, raw_before, sizeof raw) || memcmp(after, slots, sizeof after) || ellis_smc_refused) {
-      printf("scenario %u: result %#x (reference %#x), %u calls (reference %u), %u refused\n", n, result, expected,
-             calls, expected_calls, ellis_smc_refused);
-      assert(0);
-    }
-    for (unsigned i = 0; i < calls; ++i) {
-      assert(permitted_monitor_call(&trace[i]));
-      writes += trace[i].function == 3 || (trace[i].function == 1 && trace[i].x == 0);
-    }
-    scenarios++;
-    programmed += result == 1 && radio == 0;
-  }
-  // The sweep reached the programming path, not only refusals.
-  assert(scenarios == 1536 && programmed > 0 && writes > 0);
-}
-
-static void user_side_refuses_what_the_kernel_would_not_do(void) {
-  // windows.h asking for anything but the kernel's own two steps is an error
-  // here, not a silently different monitor call.
-  calls = 0, ellis_smc_refused = 0;
-  assert(moto_emi_set_window(ELLIS_SET_START, ELLIS_SET_END, ELLIS_PERMISSIONS_HIGH) == ~0u);
-  assert(moto_emi_set_window(ELLIS_SET_START + 1, ELLIS_SET_END, ELLIS_PERMISSIONS_LOW | 1u << 31) == ~0u);
-  assert(moto_emi_call(EMI_SET, (26u << 24) | 0x4200, ELLIS_SET_END, ELLIS_PERMISSIONS_LOW | 1u << 31) == ~0u);
-  assert(moto_emi_call(EMI_READ, 0, 25, 1) == ~0u && moto_emi_call(EMI_READ, 3, 25, 0) == ~0u);
-  assert(moto_emi_call(1, 0, 25, 0) == ~0u && moto_emi_read_offset(0x500 + 25 * 4) == ~0u);
-  assert(moto_emi_read_offset(0x100 + 25 * 4 + 1) == ~0u && moto_emi_read_offset(25 * 4) == ~0u);
-  assert(calls == 0 && ellis_smc_refused == 9);
-  // A region the kernel does not serve: the kernel refuses, and that is counted.
-  assert(moto_emi_call(EMI_READ, 0, 26, 0) == ~0u && moto_emi_read_offset(0x100 + 24 * 4) == ~0u);
-  assert(calls == 0 && ellis_smc_refused == 11);
-}
-
-static void random_words_are_filtered_at_user_level(void) {
-  static const struct { unsigned reply[4]; int usable; } cases[] = {
-      {{0x11111111, 0x22222222, 0x33333333, 0x44444444}, 1},
-      {{0, 0x22222222, 0x33333333, 0x44444444}, 1},
-      {{0xffffffff, 0x74726e67, 0, 0}, 0},  // an error status and the untouched arguments
-      {{0, 0, 0, 0}, 0},                    // the QEMU fixture
-      {{5, 7, 7, 7}, 0},
-      {{5, 7, 0, 9}, 0},
-  };
-  for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
-    unsigned words[4] = {0};
-    memcpy(random_reply, cases[i].reply, sizeof random_reply);
-    calls = 0;
-    assert(ellis_random(words) == cases[i].usable && calls == 1 && trace[0].function == 4);
-    assert(!memcmp(words, cases[i].reply, sizeof words));
-  }
 }
 
 // --- The power operations: power_invoke.h against a model of the GIC, the
@@ -481,10 +370,7 @@ static void power_operations(void) {
 
 int main(void) {
   kernel_accepts_exactly_the_table();
-  same_monitor_calls_as_before();
-  user_side_refuses_what_the_kernel_would_not_do();
-  random_words_are_filtered_at_user_level();
   power_operations();
-  puts("ellis kernel extension: table, 1536 monitor scenarios, user-level checks, entropy filter and power operations ok");
+  puts("ellis kernel extension: table and power operations ok");
   return 0;
 }

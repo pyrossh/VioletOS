@@ -3,7 +3,7 @@
 //!
 //! Interrupt-driven touch (docs/8ms-frame-pipeline-rfc.md): the supervisor binds the controller's
 //! interrupt to this thread, maps a ring shared read-only with Display, and gives a capability
-//! that signals Display (supervisor.c). Each report is read once, as it arrives, and Display
+//! that signals Display (wiring.rs). Each report is read once, as it arrives, and Display
 //! routes it (system/compositor/server.rs), waking the Open Runtime only for touches on its rows.
 //! Where there is no interrupt, Display's samples do the same more slowly.
 use crate::protocol::Message;
@@ -175,7 +175,7 @@ mod driver {
 ///   0 the supervisor's mark, 1 LIVE while interrupts drive it, 2 samples written, 3 interrupts,
 ///   4.. the last 64 samples: x, y, flags, the counter's low word when it was latched;
 ///   260 MULTI_MAGIC, 261 reports written, 262 how many it holds, 264.. the last 32 reports, each
-///   as SAMPLE_MULTI answers it; 1023 the supervisor's heartbeat (supervisor.c TOUCH_HEARTBEAT).
+///   as SAMPLE_MULTI answers it; 1023 the supervisor's heartbeat (the Moto G Pure's supervisor.rs).
 pub struct Ring(pub *mut u32);
 const GIVEN: u32 = 0x3151_5249; // "IRQ1"
 const LIVE: u32 = 0x4556_494c; // "LIVE"
@@ -483,7 +483,7 @@ impl Touch {
 const ROUNDS: u32 = if cfg!(moto_board) { 4 } else { 8 };
 
 pub fn touch_task() -> ! {
-    // SAFETY: the supervisor mapped both pages before this process began (supervisor.c).
+    // SAFETY: the supervisor mapped both pages before this process began (supervisor.rs).
     let mut touch = unsafe { Touch::start(Ring(0x0900_7000 as *mut u32), 0x0900_5000 as *mut u32) };
     loop {
         let (badge, m) = Message::receive(ENDPOINT);

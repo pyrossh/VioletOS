@@ -3,7 +3,7 @@
 
 use super::regs::{open_gate, Regs};
 
-/// The port (pixel_devices.h).
+/// The port (supervisor.rs).
 pub const PORT: u32 = 0x108d_0000;
 /// Bit 0: I2C, 3: master, 6: receive, 7: send.
 const CONTROL: u32 = PORT;

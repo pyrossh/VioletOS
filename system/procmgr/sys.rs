@@ -1,5 +1,5 @@
-//! The process manager's seL4 calls (sel4.c beside this file), the
-//! capability layout the supervisor hands it (supervisor.c `procmgr`) and
+//! The process manager's seL4 calls (sel4.rs beside this file), the
+//! capability layout the supervisor hands it (wiring.rs `procmgr`) and
 //! its memory map. procmgr.rs and pool.rs call these by the names
 //! runtime/open/sys.rs gives the Open Runtime's.
 extern "C" {
@@ -21,7 +21,7 @@ extern "C" {
     fn pm_yield();
 }
 
-/// Capability slots the supervisor fills (supervisor.c, PM_SLOT_*).
+/// Capability slots the supervisor fills (layout.rs, PM_SLOT_*).
 pub const SLOT_SERVER: u32 = 1;
 pub const SLOT_CNODE: u32 = 3;
 pub const SLOT_PD: u32 = 4;
@@ -40,12 +40,12 @@ pub const SLOT_FILES_PD: u32 = 11;
 /// Dedicated 8 MiB untyped for pool/view page tables when provided by supervisor.
 pub const SLOT_TABLES: u32 = 12;
 /// Additional app-slice kernel untypeds on Fogona (32 + 16 + 16 MiB = 16 more 4 MiB slices).
-/// Slot 15 is FAULT_SLOT in supervisor.c, so KERNEL4 uses free slot 24 (clear of POOL 16..21 and REPLY 31).
+/// Slot 15 is FAULT_SLOT in layout.rs, so KERNEL4 uses free slot 24 (clear of POOL 16..21 and REPLY 31).
 pub const SLOT_KERNEL2: u32 = 13;
 pub const SLOT_KERNEL3: u32 = 14;
 pub const SLOT_KERNEL4: u32 = 24;
 /// The pool untypeds, one slot each: from 16, or on the Moto G Pure,
-/// whose 21 pieces would reach SLOT_REPLY, from 32 (supervisor.c PM_SLOT_POOL).
+/// whose 21 pieces would reach SLOT_REPLY, from 32 (hooks.rs PM_SLOT_POOL).
 pub const SLOT_POOL: u32 = if cfg!(moto_board) { 32 } else { 16 };
 pub const SLOT_REPLY: u32 = 31;
 #[path = "../../runtime/open/pages.rs"]

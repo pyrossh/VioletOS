@@ -4,7 +4,7 @@ Component 29: open apps' `/data` and its write-back to Storage, in an address sp
 
 ## What it holds
 
-The supervisor ([supervisor.c](../../system/supervisor/supervisor.c) `FILES`) gives this process:
+The supervisor ([system/supervisor](../../system/supervisor/README.md)) gives this process:
 
 - Storage's 64 KiB window (at 0x0d300000 in Storage, 0x09310000 here), which the Open Runtime mapped at 0x09130000 before: `/data`'s requests to Storage's filesystem server and the installed apps' sectors go through it;
 - a page beside that window (at 0x0d310000 in Storage, 0x09320000 here), of these two alone as well: what the bridge asks, what came of it, and whose turn it is with the window ([turn.rs](../storage/turn.rs));
@@ -45,7 +45,7 @@ The owner a request names is the Open Runtime's word: it guards against the runt
 
 ## Faults
 
-A fault in the bridge (a panic is `udf`) restarts it alone: the supervisor starts its thread again at its entry on a fresh stack (`files_warm_restart`, under the Open Runtime's limits in [open_recover.h](../../system/supervisor/open_recover.h): three in a row, eight per boot). The bridge answers the request it was serving with `EIO` (the Open Runtime is waiting in that call), hears the write-back's request with Storage if one is on its way, takes back one that Storage has not begun, and starts its heap, the write-back and the sync allowance afresh, `/data` unloaded. Every answer carries how many times it has started; the Open Runtime sees the new number and reads `/data` into it again (`LOAD`) before it asks anything else, and logs `files: the file bridge faulted and was started again (N since boot): that request failed (EIO); /data read again: F saved files, status S`. What fsync said was stored is there; a write not yet written back when it faulted is lost; a sync that was waiting is answered `EIO`. Open descriptors name their path, so they go on. Past the limits a bridge fault is handled as any component's: the system is wired again.
+A fault in the bridge (a panic is `udf`) restarts it alone: the supervisor starts its thread again at its entry on a fresh stack (under the Open Runtime's limits in [restart.rs](../../system/supervisor/restart.rs): three in a row, eight per boot). The bridge answers the request it was serving with `EIO` (the Open Runtime is waiting in that call), hears the write-back's request with Storage if one is on its way, takes back one that Storage has not begun, and starts its heap, the write-back and the sync allowance afresh, `/data` unloaded. Every answer carries how many times it has started; the Open Runtime sees the new number and reads `/data` into it again (`LOAD`) before it asks anything else, and logs `files: the file bridge faulted and was started again (N since boot): that request failed (EIO); /data read again: F saved files, status S`. What fsync said was stored is there; a write not yet written back when it faulted is lost; a sync that was waiting is answered `EIO`. Open descriptors name their path, so they go on. Past the limits a bridge fault is handled as any component's: the system is wired again.
 
 ## Requests
 

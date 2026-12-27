@@ -35,7 +35,7 @@
         reg = <0x0 0xfd3ff000 0x0 0x10000>;
     };
     /* The kernel's own RAM; every other page reaches the supervisor as a
-     * device page, by its address (pixel_supervisor.h). Also in kernel.patch
+     * device page, by its address (supervisor.rs). Also in kernel.patch
      * (the kernel's window) and memory.rs (the loader's check). */
     memory@a0000000 {
         device_type = "memory";

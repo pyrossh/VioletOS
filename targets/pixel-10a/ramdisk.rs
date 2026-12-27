@@ -10,7 +10,7 @@ use crate::journal::Sector;
 #[path = "../../services/storage/extent.rs"]
 pub mod extent;
 
-/// Where the supervisor maps it, and how much (pixel_supervisor.h). The loader cleared it.
+/// Where the supervisor maps it, and how much (supervisor.rs). The loader cleared it.
 const MEMORY: usize = 0x4000_0000;
 const BYTES: usize = 0x2000_0000;
 const APPS: usize = 4096;

@@ -203,7 +203,7 @@ trampoline64:
     tlbi    vmalle1
     dsb     sy
     isb
-// SMP notes (USB requests 0x5b and 0x5c, through supervisor.c): sixteen
+// SMP notes (USB requests 0x5b and 0x5c, through supervisor.rs): sixteen
 // blocks of eight words at 0x43fffc00, word n of each block core n's. The
 // boot core writes the first cache line (the CPU_ON answers; a probe's
 // N_SEEN) and word 0 of N_TIME, with its data cache off; the secondaries

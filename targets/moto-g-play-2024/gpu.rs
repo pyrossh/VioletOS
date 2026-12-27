@@ -67,7 +67,7 @@ extern "C" {
     fn worker_signal(cap: u32);
 }
 
-/// Supervisor-mapped VAs in `services/gpu` (supervisor.c).
+/// Supervisor-mapped VAs in `services/gpu` (supervisor.rs).
 const MMIO_BASE: usize = 0x0a00_0000;
 const DRAM_BASE: usize = 0x1000_0000;
 const GPU_SLOT_IRQ: u32 = 2;
@@ -137,7 +137,7 @@ const STAGE_SLOT_STRIDE: u32 = 0x0047_0000; // >= 720*1600*4 (0x465000), 64 KiB 
 
 /// 20 MiB GEM BO pool mapped 1:1 in CB0 (`0xf2c0_0000..0xf3ff_ffff`). The
 /// 12 MiB below it (`0xf200_0000..0xf2bf_ffff`) is the Fingerprint service's
-/// TA and SHMBridge (fogona_supervisor.h): neither this service nor CB0 maps it.
+/// TA and SHMBridge (devices.rs): neither this service nor CB0 maps it.
 #[cfg(not(fogona_vulkan))]
 const GEM_POOL_PA: u32 = 0xf2c0_0000;
 // Three 2 MiB blocks are private to the developer Vulkan path.
@@ -4598,7 +4598,7 @@ impl Gpu {
     fn flight_signal(&mut self) { unsafe { worker_signal(GPU_SLOT_OPEN_WAKE) } }
 }
 
-/// The supervisor's page (gpu_ceiling.h), read whole or not at all.
+/// The supervisor's page (gpu_guard.rs), read whole or not at all.
 #[cfg(fogona_gpu_governor)]
 fn ceiling_page() -> [u32; 16] {
     let page = 0x0942_0000 as *const u32;

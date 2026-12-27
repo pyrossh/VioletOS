@@ -38,7 +38,7 @@ pub struct Kernel {
 /// The CSpace holds the pool's pages, one mapping of every page the apps
 /// may hold (each is held by one address space and mapped once there, so
 /// repeated mappings of a screen cannot use slots up), and the kernel
-/// objects (pages.rs `slots_needed`, sys::CNODE_BITS, supervisor.c OPEN_BITS).
+/// objects (pages.rs `slots_needed`, sys::CNODE_BITS, layout.rs OPEN_BITS).
 const _: () = assert!(slots_needed(POOL_PAGES, super::HEAP_PAGES) <= 1 << POOL_CNODE_BITS);
 
 /// The last slot: handed out when every other is in use, to every caller

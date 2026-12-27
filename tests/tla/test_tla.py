@@ -411,11 +411,9 @@ def harness():
 
 def before_december():
     """The wiring as it was until December 2026: Runtime's touch worker called Touch itself, and heard the passcode being typed."""
-    now, then = "procs[lane == TOUCH ? DISPLAY : lane].ep", "procs[lane].ep"
-    before, source, after = (ROOT / "system/supervisor/supervisor.c").read_text().partition(now)
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, "supervisor.c").write_text(before + (source and then) + after)
-        return wiring.module(*wiring.wiring(Path(tmp, "supervisor.c")))
+        return wiring.module(*wiring.wiring(wiring.supervisor_build().changed(
+            tmp, ("system/supervisor/wiring.rs", "if lane == TOUCH { DISPLAY } else { lane }", "lane"))))
 
 
 def show(model, constants, broken=""):

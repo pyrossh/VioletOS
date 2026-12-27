@@ -17,10 +17,10 @@ What it proves, in seconds and without a kernel build or an emulator:
    (build/sel4/qemu64, made by `make kernel`) is absent.
 3. Link. Each package (but the Moto's Radio, whose firmware tools are not here) links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
    the supervisor gives that identity (package_format.package_window).
-4. Supervisors. system/supervisor/supervisor.c compiles for every board, with the
-   defines its image build passes and against the same headers. The Moto G Play's
-   image needs Motorola's firmware, so neither CI nor most machines build it:
-   only this notices a change that breaks its supervisor.
+4. Supervisors. system/supervisor/supervisor.rs compiles for every board, with the
+   options its image build passes, and links with the rest of the root task. The
+   Moto G Play's image needs Motorola's firmware, so neither CI nor most machines
+   build it: only this notices a change that breaks its supervisor.
 
 Nothing it writes leaves build/tests/aarch64-services. It changes no build:
 the packages are made by image/packages/build.py (through
@@ -65,15 +65,21 @@ SECTIONS {
  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.eh_frame_hdr*) }
 }"""
 
-# Each board's supervisor: its folder in targets/ and the defines its image build
-# passes (targets/qemu64/stack.py, targets/moto-g-pure/build64.py and the others' build.py).
-# CONFIG_PRINTING: the last two print through their kernels; the headers used here are of one that cannot.
+# The Moto G Play's options: everything its daily image has, then what only a developer's does.
+PLAY = ["fogona_wlan", "daily_audio", "fp_service", "fogona_gpu", "fogona_vulkan", "fogona_gpu_governor"]
+PLAY_TESTS = [*PLAY, "usb_test_prompts", "fogona_audio_bench", "fogona_gpu_rate_diag", "fogona_gpu_vote_release", "fogona_usb_host"]
+VOLUME = ("system/package-manager/volume.rs", "--cfg", "package_volume")
+# Each board's supervisor (its name in targets/board), the options its image build passes and the
+# other Rust and C in its root task, as targets/qemu64/stack.py, targets/moto-g-pure/build64.py
+# and the others' build.py link it.
 SUPERVISORS = {
-    "qemu": ["-DVIOLET_QEMU"],
-    "moto-g-pure": ["-DVIOLET_MOTO", "-DVIOLET_DISPLAY_OVERLAY"],
-    "moto-g-play-2024": ["-DVIOLET_QEMU", "-DVIOLET_FOGONA", "-DVIOLET_FOGONA_TIMEOUT_SEC=0", "-DFOGONA_WLAN_LOADER",
-                         "-DFOGONA_DAILY_AUDIO", "-DFOGONA_GPU", "-DFOGONA_FP_SERVICE", "-DCONFIG_PRINTING=1"],
-    "pixel-10a": ["-DVIOLET_QEMU", "-DVIOLET_PIXEL", "-DCONFIG_PRINTING=1"],
+    "qemu": ("qemu64", [], [(*VOLUME, "--cfg", "large_catalog")], []),
+    "moto-g-pure": ("xt2163dl", ["display_overlay", "developer_key"],
+                    [("targets/moto-g-pure/boot_trace.rs", "--cfg", "boot_trace", "--cfg", "package_catalog"), ("system/supervisor/m4u.rs",)],
+                    ["targets/moto-g-pure/spi_mmio.c"]),
+    "moto-g-play-2024": ("fogona", PLAY, [VOLUME], []),
+    "moto-g-play-2024 tests": ("fogona", PLAY_TESTS, [VOLUME, ("targets/moto-g-play-2024/usb_host.rs",)], []),
+    "pixel-10a": ("pixel", [], [("targets/pixel-10a/volume.rs",)], []),
 }
 
 # Package identities (image/catalog/components.json, plus the two build.py adds).
@@ -328,7 +334,7 @@ def compile_glue(tool, cc, incs, out, with_open):
 def compile_c(cas, common, incs, out, glue, target):
     """Compile every C file the packages link; return (component objects, per-package extras, failures)."""
     include = REPO / "platform/sel4/include"
-    defines = ["-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=1", "-DVIOLET_QEMU" if target == "qemu" else "-DVIOLET_MOTO"]
+    defines = ["-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=1"]
     # What drives the board's touch controller (targets/qemu64/stack.py, targets/moto-g-pure/build64.py).
     driver = REPO / ("targets/qemu/fixture.c" if target == "qemu" else "targets/moto-g-pure/spi_mmio.c")
     sys.path.insert(0, str(REPO / "services/touch"))
@@ -349,7 +355,7 @@ def compile_c(cas, common, incs, out, glue, target):
 
     base_specs = []
     for s in (driver, REPO / "platform/sel4/loader/strings.c"):
-        base_specs.append((s, [*incs, *defines, "-DVIOLET_COMPONENT", "-I", out, "-I", include, "-std=gnu11"], "component-" + s.name))
+        base_specs.append((s, [*incs, *defines, "-I", out, "-I", include, "-std=gnu11"], "component-" + s.name))
 
     bearssl = REPO / "build/sel4/bearssl-0.6"
     free = ["-I", REPO / "services/radio/freestanding"]
@@ -396,24 +402,58 @@ def compile_c(cas, common, incs, out, glue, target):
     return [glue["transport" if target == "qemu" else "transport-watch"], *objs[:2]], extras, failures
 
 
-def compile_supervisors(cas, common, incs, out):
-    """Compile the supervisor for every board; return what failed."""
-    flags = [*common[1:], *incs, "-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=8", "-I", out,
-             "-I", REPO / "platform/sel4/include", "-std=gnu11"]
+def compile_supervisors(cas, tool, common, incs, out, env, crypto):
+    """Compile the supervisor for every board and link its root task (without `crypto`, the
+    verifier's objects, only compile); return what failed."""
+    sys.path.insert(0, str(REPO / "system/supervisor"))
+    import build as supervisor
+    key = out / "developer_key.rs"
+    write_if_changed(key, b"pub const DEVELOPER_KEY: [u8; 65] = [4; 65];\n")
+    env = {name: env[name] for name in ("VIOLET_CATALOG_VOLUME_RS", "VIOLET_PACKAGE_KEYS_RS")} | {
+        "VIOLET_SEL4_RS": str(supervisor.sel4_numbers.write(common[0], incs, out / "sel4_numbers.rs")),
+        "VIOLET_DEVELOPER_KEY_RS": str(key), "VIOLET_FOGONA_TIMEOUT_SEC": "0", "FOGONA_GPU_TRIP_REHEARSAL": "0"}
+    loader = REPO / "platform/sel4/loader"
+    c = [*common[1:], *incs, "-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=8",
+         "-I", REPO / "platform/sel4/include", "-I", out, "-std=gnu11"]
+    script = out / "root.ld"
+    write_if_changed(script, LINK_SCRIPT.replace("image_end", "writable_start = .; image_end", 1).encode())
 
-    def job(board):
-        name = f"supervisor-{board}"
-        ok, stderr, _ = cas.compile_cc(
-            str(common[0]),
-            [str(a) for a in (*flags, *SUPERVISORS[board], "-I", REPO / "targets" / board,
-                              "-c", REPO / "system/supervisor/supervisor.c")],
-            out / (name + ".o"), cwd=REPO, mode=0o644, log_path=out / (name + ".log"))
-        if ok:
+    def job(item):
+        name, (board, options, rust, more_c) = item
+        folder = out / ("supervisor-" + name.replace(" ", "-"))
+        folder.mkdir(exist_ok=True)
+        objects = []
+
+        def failed(what, errors):
+            return f"supervisor for {name}: {what}: " + ("; ".join(x for x in errors.splitlines() if "error" in x) or "failed")
+
+        own = ["--crate-type=rlib", *(f for f in supervisor.command(board, options) if not f.startswith(("--crate-type", "--emit")))]
+        sources = [(supervisor.SOURCE, *own), ("system/package-manager/verify.rs", "--crate-type=rlib")]
+        sources += [(source, "--crate-type=" + ("rlib" if source.endswith(("m4u.rs", "usb_host.rs")) else "staticlib"), *flags) for source, *flags in rust]
+        for source, *flags in sources:
+            objects.append(folder / (Path(source).stem + ".a"))
+            ok, stderr, _ = cas.compile_rustc(
+                tool, ["--edition=2021", "--target=" + TARGET, "-Cpanic=abort", "-Copt-level=s", "-Ccodegen-units=1", *flags, str(source)],
+                objects[-1], cwd=REPO, extra_env=env, log_path=folder / (Path(source).stem + ".log"), mode=0o644)
+            if not ok:
+                return failed(source, stderr)
+        for source in (loader / "root64.S", loader / "strings.c", *(REPO / s for s in more_c)):
+            objects.append(folder / (source.name + ".o"))
+            ok, stderr, _ = cas.compile_cc(str(common[0]), [*map(str, c), "-c", str(source)], objects[-1], cwd=REPO, mode=0o644,
+                                           log_path=folder / (source.name + ".log"))
+            if not ok:
+                return failed(source.name, stderr)
+        if not crypto:
             return None
-        return f"supervisor for {board}: " + next((x for x in stderr.splitlines() if "error:" in x), "failed")
+        # The catalog and the touch controller's firmware are the image's.
+        absent = [f"--defsym={name}=0x100000" for name in ("builtin_catalog", "builtin_catalog_end", "recovery_manager", "touch_assets", "touch_assets_end")]
+        host = ["-u" + symbol for symbol in ("serial_ms", "serial_wait", "serial_permitted") if "fogona_usb_host" in options]
+        run = subprocess.run([Path(common[0]).with_name("ld.lld"), "--gc-sections", "-z", "max-page-size=4096", "-T", script, "-e", "_start",
+                              *absent, *host, *objects, *crypto, "-o", folder / "root.elf"], capture_output=True, text=True)
+        return failed("link", run.stderr) if run.returncode else None
 
     with ThreadPoolExecutor(min(len(SUPERVISORS), os.cpu_count() or 4)) as pool:
-        return [failure for failure in pool.map(job, SUPERVISORS) if failure]
+        return [failure for failure in pool.map(job, SUPERVISORS.items()) if failure]
 
 
 def link(cc, out, name, identity, objects, extras):
@@ -502,10 +542,14 @@ def main():
             for target in target_data:
                 objects, extras, wrong = compile_c(cas, c_flags(cc), incs, target_data[target][0], glue, target)
                 sets[target] = (objects, extras)
+                if target == "qemu":
+                    verifier = [target_data[target][0] / "verify_crypto.c.o", *extras["bluetooth"][1:]] if "bluetooth" in extras else []
                 failures += [f"{target} {failure}" for failure in wrong]
-            supervisors = compile_supervisors(cas, c_flags(cc), incs, out)
-            for failure in failures + supervisors:
+            supervisors = compile_supervisors(cas, tool, c_flags(cc), incs, out, generated(out), verifier)
+            for failure in failures:
                 print("C FAILED:", failure)
+            for failure in supervisors:
+                print("SUPERVISOR FAILED:", failure)
             failed += failures + supervisors
             print(f"supervisor: {f'{len(supervisors)} failed' if supervisors else 'ok'} ({', '.join(SUPERVISORS)})")
             print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (touch drivers, BearSSL and its glue, Sentinel and verifier crypto)")

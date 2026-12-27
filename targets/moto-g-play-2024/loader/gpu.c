@@ -393,7 +393,7 @@ static int gpu_smmu_cb0_init(void (*logx)(const char *, uint64_t), uint32_t *err
     }
     for (uint32_t b = 1u; b < 24u; ++b) {
         /* 0xf2000000..0xf2bfffff is the Fingerprint service's TA and SHMBridge
-         * (fogona_supervisor.h FG_PA_FP_TA, FG_PA_FP_SHM): the GPU has no mapping of it. */
+         * (supervisor.rs `open_memory`): the GPU has no mapping of it. */
         if (b >= 8u && b < 14u) continue;
 #ifdef FOGONA_VULKAN
         /* No system GPU alias to private scratch, seed pages, tables or private app code. */

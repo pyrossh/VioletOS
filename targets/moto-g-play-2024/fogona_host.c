@@ -307,7 +307,7 @@ int main(int argc, char **argv) {
         rc = libusb_control_transfer(h, 0x40, 0x54, (uint16_t)((x & 0x7fff) | (down << 15)), y, NULL, 0, 1000);
         if (rc == 0) fprintf(stderr, "Injected touch (%u, %u, down=%u)\n", x, y, down);
     } else if ((!strcmp(cmd, "power-key") && argi + 1 < argc) || (!strcmp(cmd, "gpu-fault") && argi + 2 < argc)) {
-        /* Test images only (usb_access.h): the key down or up; or how the next
+        /* Test images only (usb_rules.rs): the key down or up; or how the next
          * draw fails (gpu_fault.rs) and when, in tenths of a millisecond. */
         int gpu = cmd[0] == 'g', first = atoi(argv[argi + 1]);
         uint16_t value = (uint16_t)(gpu ? (first & 15) << 12 | (atoi(argv[argi + 2]) & 0xfff) : first != 0);

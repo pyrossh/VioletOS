@@ -367,37 +367,37 @@ const MARK_SLOT: u32 = 0x4f54_414b;
 /// requests, and the sectors of the app extent and of a system update.
 const APP_WINDOW: *mut u8 = 0x0d30_0000 as *mut u8;
 /// The page beside it, the file bridge's too: what it asks, and whose turn it
-/// is with the window (supervisor.c STORAGE_TURN).
+/// is with the window (layout.rs STORAGE_TURN).
 const TURN: *const turn::Turn = 0x0d31_0000 as *const turn::Turn;
 /// The badge of Runtime's Storage worker, which wakes this service for the
-/// file bridge (supervisor.c RUNTIME).
+/// file bridge (layout.rs RUNTIME).
 const RUNTIME_WORKER: u32 = 3;
-/// The page shared with Display for the passcode's requests (supervisor.c).
+/// The page shared with Display for the passcode's requests (layout.rs STORAGE_LOCK).
 const KEY_WINDOW: *mut u8 = 0x0d32_0000 as *mut u8;
-/// The 64 KiB window shared with Fingerprint alone for `.fp.db` & W-LUN 0xC4 RPMB courier (supervisor.c).
+/// The 64 KiB window shared with Fingerprint alone for `.fp.db` & W-LUN 0xC4 RPMB courier (layout.rs STORAGE_FP_WINDOW).
 const FP_WINDOW: *mut u8 = 0x0d35_0000 as *mut u8;
 const FINGERPRINT_COMPONENT: u32 = 30;
 #[cfg(fogona_fp_rpmb)]
 const FP_RPMB_OP: u32 = 0x5250_4d42; // "RPMB"
 const APP_WINDOW_SECTORS: usize = 128;
-/// The page Storage shares with the supervisor alone (supervisor.c
+/// The page Storage shares with the supervisor alone (layout.rs
 /// STORAGE_READY; the supervisor maps it read-only): SERVING in its first
 /// word once Storage takes requests. Until then the supervisor's loop
-/// calls nothing here (supervisor.c storage_call): on the handset's first
+/// calls nothing here (system/supervisor/storage.rs): on the handset's first
 /// boot after userdata is claimed, the move of the installed apps and the
 /// volume's making take minutes before the first request is read, and a
 /// supervisor waiting in that call stops its heartbeat, and with it the
 /// watchdog's kicks (services/touch/watchdog.rs).
 const READY_PAGE: *mut u32 = 0x0d34_0000 as *mut u32;
-/// "SERV" (supervisor.c STORAGE_SERVING).
+/// "SERV" (layout.rs STORAGE_SERVING).
 const SERVING: u32 = 0x5652_4553;
 /// Word 7, "TRIA": the running slot is on trial
-/// (targets/moto-g-play-2024/trial_watchdog.h).
+/// (targets/moto-g-play-2024/boot_watchdog.rs).
 #[cfg(fogona_slot_health)]
 const ON_TRIAL: u32 = 0x4149_5254;
 
 /// The page Storage shares with the Bluetooth service alone
-/// (supervisor.c STORAGE_BT_KEY; the service maps it read-only), for that
+/// (layout.rs STORAGE_BT_KEY; the service maps it read-only), for that
 /// service's sealing key: HMAC(device root key, mount.rs BLUETOOTH_SEAL),
 /// written once the volume is open. The Open Runtime, which carries the
 /// sealed bond store to /data, never sees it.

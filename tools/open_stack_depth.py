@@ -6,7 +6,7 @@
 
 Adds up the frames (stack probes included) along the costliest direct-call
 path between two functions named by a piece of their symbol. The runtime's
-stack is 64 KiB (supervisor.c OPEN_STACK_PAGES = 16): Home's "open /apps/NAME"
+stack is 64 KiB (layout.rs OPEN_STACK_PAGES = 16): Home's "open /apps/NAME"
 goes run -> Runtime::run -> dispatch -> write -> system -> launch -> sentinel,
 and ran off the end when the app motion's scratch rows were inlined into
 Runtime::run (65 KiB on that path; 42 KiB before). Indirect calls are not

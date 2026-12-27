@@ -61,19 +61,19 @@ pub fn prepare_bootloader() -> Message {
 const OBSERVER: usize = 0x0900_0000;
 /// APID 0x20's observer channel, the same way: APIDs 0x20..=0x3f, PM6125
 /// GPIO9 (motor::MOTOR, 0x2f) at 0x0901_d780 (phys 0x03e01000, read-only,
-/// fogona_supervisor.h).
+/// devices.rs).
 const OBSERVER_20: usize = 0x0901_d000;
 /// EE0's write channel for motor::MOTOR, APID 0x2f (phys 0x01e00000 +
-/// 0x10000 * 0x2f = 0x020f0000, fogona_supervisor.h).
+/// 0x10000 * 0x2f = 0x020f0000, devices.rs).
 const MOTOR_WRITE: usize = 0x0901_b000;
-const _: () = assert!(motor::MOTOR == 0x2f, "the pages mapped (fogona_supervisor.h) are APID 0x2f's");
+const _: () = assert!(motor::MOTOR == 0x2f, "the pages mapped (devices.rs) are APID 0x2f's");
 /// EE0's write channel for motor::DVDD, APID 0x95, PM6125 GPIO1: the front
 /// camera's 1.2 V DVDD enable (phys 0x01e00000 + 0x10000 * 0x95 =
-/// 0x02750000, fogona_supervisor.h). Its observer is in OBSERVER's page.
+/// 0x02750000, devices.rs). Its observer is in OBSERVER's page.
 const DVDD_WRITE: usize = 0x0901_e000;
-const _: () = assert!(motor::DVDD == 0x95, "the write channel mapped (fogona_supervisor.h) is APID 0x95's");
+const _: () = assert!(motor::DVDD == 0x95, "the write channel mapped (devices.rs) is APID 0x95's");
 /// The SPMI arbiter's core page, mapped read-only (phys 0x01c40000,
-/// fogona_supervisor.h): its version, its APID count and the APID-to-PPID
+/// devices.rs): its version, its APID count and the APID-to-PPID
 /// table (motor.rs `Arbiter`).
 const ARBITER_CORE: usize = 0x0901_c000;
 

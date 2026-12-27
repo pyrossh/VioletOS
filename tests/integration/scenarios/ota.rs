@@ -1049,7 +1049,7 @@ fn the_supervisor_and_storage_number_their_requests_alike() {
 
 /// A phone with its screen: the shipped `update` commands (runtime/open/update.rs), Display's
 /// prompts and pad, the file bridge's steps into the slot, Storage's slot writer and the
-/// supervisor's check. What joins them is stood in for: supervisor.c's answer to INSTALL and
+/// supervisor's check. What joins them is stood in for: supervisor.rs's answer to INSTALL and
 /// storage.rs `ota::supervisor` and `ota::display`.
 pub struct Handset<S: Slots = (Disk, Updater)> {
     pub w: crate::world::World,

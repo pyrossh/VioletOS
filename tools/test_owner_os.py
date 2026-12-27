@@ -191,7 +191,7 @@ class OwnerBuild(unittest.TestCase):
         self.assertIs(says(), False)
         shutil.copy(REPO / "targets/moto-g-play-2024/slot_health.rs", health)
         self.assertIs(says(), False)
-        shutil.copy(REPO / "targets/moto-g-play-2024/usb_access.h", health.parent)
+        shutil.copy(REPO / "targets/moto-g-play-2024/usb_rules.rs", health.parent)
         self.assertIs(says(), True)
 
     def test_recorded_arguments(self):

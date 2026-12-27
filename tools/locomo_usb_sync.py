@@ -6,7 +6,7 @@ from macOS directly onto a USB-connected VioletOS handset without Wi-Fi or Chari
 
 Uses the handset's existing USB `/data/<rel>` bulk file-transfer channel
 (`runtime/open/mod.rs::usb_installs`, `services/usb-diagnostics/process.rs`, and
-`targets/moto-g-play-2024/fogona_supervisor.h`), so it works on already-flashed
+`targets/moto-g-play-2024/devices.rs`), so it works on already-flashed
 VioletOS handsets (both Moto G Pure "VioletOS Diagnostics" and Moto G Play 2024
 "VioletOS Fogona"). The phone takes nothing while Settings, USB access is off.
 
@@ -538,7 +538,7 @@ def stream_data_push(
     """Stream `payload` to `/data/<relpath>` using VioletOS's USB install protocol.
 
     Protocol (shared by `services/usb-diagnostics/process.rs` and
-    `targets/moto-g-play-2024/fogona_supervisor.h` -> `runtime/open/mod.rs`):
+    `targets/moto-g-play-2024/devices.rs` -> `runtime/open/mod.rs`):
       1. For each 64 KiB block:
          - Bulk path: `0x40/0x4b` (arm/reset bulk window), EP1 OUT bulk transfer,
            plus ZLP when `0 < len(block) < 65536 and len(block) % max_packet == 0`.

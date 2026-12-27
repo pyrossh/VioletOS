@@ -1,4 +1,5 @@
 """Host tests for the board descriptions (make test-unit): milliseconds, nothing is built."""
+import concurrent.futures
 import copy
 from pathlib import Path
 import shutil
@@ -88,162 +89,71 @@ class Descriptions(unittest.TestCase):
             self.assertEqual(boards.load(name)["arch"], boards.ARCH)
 
 
-SOURCE = """
-struct device_page devices[] = {
-    {TOUCH, 0x09000000, 0x09003000, 0},   {RADIO, 0x09010000, 0x09004000, 0},
-    // {POWER, 0x0dead000, 0x09000000, 0},  a commented-out row
-#ifdef VIOLET_PIXEL
-    {POWER, 0x108d0000, 0x09002000, 0},
-#endif
-    {0, 0x0a003000, 0x0a003000, 0}, {OPEN_RT, 0x49230000, 0x09400000, 0, 16}};
-#ifdef VIOLET_QEMU
-  device(0, 0x49300000, 0x09100000, 12);
-#else
-  board_device(TOUCH, 0x10007000, 0x09005000, 0x09703000);
-  device(RADIO,0x18006000,0x09014000,12); // WLAN
-  for (unsigned off = 0; off < 0x2000; off += PAGE)
-      map_device(0x11220000 + off, 0x09010000 + off, 12);
-  map_device_rights(0x10010000, 0x09000000, 12, seL4_CanRead);
-  root_device(0x10010000, 0x0970b000);
-#endif
-#ifdef VIOLET_MOTO
-  device(0, 0x79450000, 0x07900000, 16);
-#endif
-  device(0, 0x12345000, 0x09000000, 12);
-"""
+QEMU = "targets/qemu64/supervisor.rs"
 
 
 class Supervisor(unittest.TestCase):
-    def test_the_handsets_device_frames_are_mapped_in_ascending_order(self):
-        # map_device takes frames from a device untyped in ascending physical
-        # order (platform/sel4/board/memory.h): a page below one already
-        # mapped from the same untyped stops the supervisor at boot stage 4,
-        # and the bootloader falls back to slot A. The untypeds are at least
-        # 1 MiB here, so within each MiB the source order must ascend.
-        highest = {}
-        for w in boards.supervisor_windows(boards.SUPERVISOR.read_text())["xt2163dl"]:
-            block = w["pa"] >> 20
-            self.assertGreaterEqual(w["pa"], highest.get(block, 0),
-                                    f"{w['pa']:#x} for {w['owner']} is mapped after {highest.get(block, 0):#x}")
-            highest[block] = max(highest.get(block, 0), w["pa"])
+    """The device windows, from what each board's supervisor maps when it is run here."""
+
+    @classmethod
+    def setUpClass(cls):
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            cls.records = dict(zip(boards.OPTIONS, pool.map(boards.supervisor_record, boards.OPTIONS)))
 
     def test_the_frame_doorbell_is_displays_alone(self):
         # QEMU virt's second PL011 (the Mac emulator's frame doorbell) and the
         # page that arms it: mapped into Display and nothing else, so no open
         # app or other service can ring the host (docs/design/doorbell-frame-signaling.md).
-        windows = boards.supervisor_windows(boards.SUPERVISOR.read_text())["qemu64"]
+        windows = boards.supervisor_windows(self.records["qemu64"])
         for pa in (0x09040000, 0x49005000):
-            self.assertEqual(sorted(w["owner"] for w in windows if w["pa"] == pa), ["display"], hex(pa))
-        # The QEMU table's device untypeds are consumed in ascending physical order.
-        table = [w["pa"] for w in windows if w["pa"] in (0x09010000, 0x09040000, 0x0a000000, 0x49003000, 0x49005000, 0x49100000)]
-        self.assertEqual(table, sorted(table))
+            self.assertEqual([w["owner"] for w in windows if w["pa"] <= pa < w["pa"] + (w["frames"] << w["bits"])], ["display"], hex(pa))
         self.assertEqual(boards.load("qemu64")["devices"]["frame_doorbell"]["pa"], "0x09040000")
 
-    def test_windows_are_read_from_each_boards_part_of_the_source(self):
-        windows = boards.supervisor_windows(SOURCE)
-        key = lambda pa, owner, va, bits=12, frames=1, rights="rw": (pa, owner, va, bits, frames, rights)
-        # QEMU: its own calls, the unconditional one, then the devices[] rows, without another board's.
-        self.assertEqual([boards.window_key(w) for w in windows["qemu64"]], [
-            key(0x49300000, "supervisor", 0x09100000), key(0x12345000, "supervisor", 0x09000000),
-            key(0x09000000, "touch", 0x09003000), key(0x09010000, "radio", 0x09004000),
-            key(0x0a003000, "supervisor", 0x0a003000), key(0x49230000, "open_rt", 0x09400000, 16)])
-        # The handset: board_device() is two windows (the process's and the
-        # supervisor's), a loop is its whole extent, read-only stays read-only;
-        # root_device() makes the frame before it the supervisor's too, writable.
-        self.assertEqual([boards.window_key(w) for w in windows["xt2163dl"]], [
-            key(0x10007000, "touch", 0x09005000), key(0x10007000, "supervisor", 0x09703000),
-            key(0x18006000, "radio", 0x09014000), key(0x11220000, "context", 0x09010000, frames=2),
-            key(0x10010000, "context", 0x09000000, rights="r"), key(0x10010000, "supervisor", 0x0970b000),
-            key(0x79450000, "supervisor", 0x07900000, 16), key(0x12345000, "supervisor", 0x09000000)])
+    def test_pages_in_a_row_are_one_window(self):
+        page = lambda pa: {"kind": "Frame", "pa": pa, "bits": 12, "device": pa != 0}
+        thread = lambda space, badge: {"vspace": space, "fault_badge": badge}
+        record = {"objects": {"10": page(0x5000), "11": page(0x6000), "12": page(0x7000), "13": page(0), "14": page(0x9000)},
+                  "threads": [thread(1, 0), thread(2, 16 + 4), thread(3, 16 + 5)],
+                  "maps": [[1, 0x1000, 10, 3, 0], [1, 0x2000, 11, 3, 0], [1, 0x3000, 12, 2, 0], [1, 0x4000, 13, 3, 0],
+                           [2, 0x1000, 10, 3, 0], [2, 0x3000, 11, 3, 0], [2, 0xf000, 14, 3, 0], [3, 0xf000, 14, 3, 0]]}
+        self.assertEqual([boards.window_key(w) for w in boards.supervisor_windows(record)], [
+            (0x5000, "supervisor", 0x1000, 12, 2, "rw"),    # two pages alike,
+            (0x7000, "supervisor", 0x3000, 12, 1, "r"),     # one with other rights; the kernel's own memory is none;
+            (0x5000, "touch", 0x1000, 12, 1, "rw"),         # another process's; pages with a gap between them there;
+            (0x6000, "touch", 0x3000, 12, 1, "rw"),
+            (0x9000, "everyone", 0xf000, 12, 1, "rw")])     # what every process has is said once.
 
-    def test_preprocessor_conditions_and_loop_bounds_are_followed(self):
-        text = """
-#if defined(VIOLET_QEMU) && !defined(VIOLET_MOTO)
-  device(0, 0x49300000, 0x09100000, 12);
-#elif defined(VIOLET_MOTO)
-  device(0, 0x43c00000, 0x0d000000, 20);
-#else
-  device(0, 0x11111000, 0x09000000, 12);
-#endif
-#ifdef VIOLET_DEVELOPER_KEY
-  device(RADIO, 0x18004000, 0x09011000, 12);
-#endif
-  unsigned first = 0;
-#ifdef VIOLET_MOTO
-  first = 65536;
-#endif
-  for (unsigned off = first; off < 720 * 1600 * 4; off += 65536) {
-    device(DISPLAY, 0x79450000 + off, 0x08000000 + off, 16);
-  }
-"""
-        windows = boards.supervisor_windows(text)
-        qemu = {boards.window_key(w) for w in windows["qemu64"]}
-        moto = {boards.window_key(w) for w in windows["xt2163dl"]}
-        self.assertIn((0x49300000, "supervisor", 0x09100000, 12, 1, "rw"), qemu)
-        self.assertNotIn((0x43c00000, "supervisor", 0x0d000000, 20, 1, "rw"), qemu)
-        self.assertIn((0x43c00000, "supervisor", 0x0d000000, 20, 1, "rw"), moto)
-        self.assertFalse(any(k[0] == 0x11111000 for k in qemu | moto), "the #else neither board compiles")
-        # A build option either way: a window some build of the board maps.
-        self.assertIn((0x18004000, "radio", 0x09011000, 12, 1, "rw"), qemu & moto)
-        # The display loop on both boards, from the start each one assigns.
-        self.assertIn((0x79450000, "display", 0x08000000, 16, 71, "rw"), qemu)
-        self.assertIn((0x79460000, "display", 0x08010000, 16, 70, "rw"), moto)
+    def test_a_window_added_moved_or_opened_is_reported(self):
+        def changed(name, change):
+            record = copy.deepcopy(self.records[name])
+            sentinel = next(t["vspace"] for t in record["threads"] if t["fault_badge"] == 16 + 26)
+            # A page of a device's that one process reads.
+            page = next(m for m in record["maps"] if m[3] == 2 and record["objects"][str(m[2])]["pa"] == {"qemu64": 0x49003000, "xt2163dl": 0x10006000}[name])
+            change(record["maps"], page, sentinel)
+            return len(boards.drift(boards.load(name), record))
 
-    def test_a_window_whose_extent_or_rights_cannot_be_read_is_an_error(self):
-        for text in ["  device(DISPLAY, 0x79450000 + off, 0x08000000 + off, 16);\n",
-                     "  for (unsigned off = 0; off < limit; off += PAGE)\n    map_device(0x11220000 + off, 0x09010000 + off, 12);\n",
-                     "  for (unsigned off = 0; off < 0x4000; off += 0x2000)\n    map_device(0x11220000 + off, 0x09010000 + off, 12);\n",
-                     "  map_device_rights(0x10010000, 0x09000000, 12, seL4_CanWrite);\n"]:
-            with self.assertRaises(boards.BoardError, msg=text):
-                boards.supervisor_windows(text)
+        for name, record in self.records.items():
+            self.assertEqual(boards.drift(boards.load(name), record), [])
+            self.assertEqual(changed(name, lambda maps, page, other: maps.append([other, 0x0c000000, page[2], 2, 0])), 1, "a page more")
+            self.assertEqual(changed(name, lambda maps, page, other: page.__setitem__(3, 3)), 2, "read-only before")
+            self.assertEqual(changed(name, lambda maps, page, other: page.__setitem__(1, 0x0c000000)), 2, "elsewhere")
+        # A window the board file has and the code does not.
+        board = boards.load("xt2163dl")
+        board["devices"]["watchdog"]["windows"][0]["owner"] = "storage"
+        self.assertEqual(len(boards.drift(board, self.records["xt2163dl"])), 2, "a window given to another process")
 
-    def test_a_window_added_or_dropped_in_the_code_is_reported(self):
-        board = {"name": "xt2163dl", "devices": {
-            "watchdog": {"pa": "0x10007000", "size": "0x1000", "windows": [{"owner": "touch", "va": "0x09005000", "rights": "rw"}]}},
-            "supervisor_windows": [{"owner": "supervisor", "pa": "0x10007000", "va": "0x09703000", "bits": 12, "rights": "rw"},
-                                   {"owner": "radio", "pa": "0x18006000", "va": "0x09014000", "bits": 12, "rights": "rw"},
-                                   {"owner": "context", "pa": "0x11220000", "va": "0x09010000", "bits": 12, "frames": 2, "rights": "rw"},
-                                   {"owner": "context", "pa": "0x10010000", "va": "0x09000000", "bits": 12, "rights": "r"},
-                                   {"owner": "supervisor", "pa": "0x10010000", "va": "0x0970b000", "bits": 12, "rights": "rw"},
-                                   {"owner": "supervisor", "pa": "0x79450000", "va": "0x07900000", "bits": 16, "rights": "rw"},
-                                   {"owner": "supervisor", "pa": "0x12345000", "va": "0x09000000", "bits": 12, "rights": "rw"}]}
-        self.assertEqual(boards.drift(board, SOURCE), [])
-        more = SOURCE.replace("#ifdef VIOLET_MOTO\n", "#ifdef VIOLET_MOTO\n  device(RADIO, 0x18009000, 0x09016000, 12);\n")
-        self.assertEqual(len(boards.drift(board, more)), 1)
-        self.assertIn("0x18009000", boards.drift(board, more)[0])
-        # The supervisor's own writable view of a frame it gave a process read-only.
-        unlisted = SOURCE.replace("root_device(0x10010000, 0x0970b000)", "root_device(0x10010000, 0x0970a000)")
-        self.assertEqual(len(boards.drift(board, unlisted)), 2, boards.drift(board, unlisted))
-        moved = SOURCE.replace("0x09014000", "0x09019000")
-        self.assertEqual(len(boards.drift(board, moved)), 2, "the new address and the stale one")
-        # A read-only window made writable, a loop made longer, an unconditional window moved.
-        writable = SOURCE.replace("map_device_rights(0x10010000, 0x09000000, 12, seL4_CanRead)", "map_device(0x10010000, 0x09000000, 12)")
-        self.assertEqual(len(boards.drift(board, writable)), 2, boards.drift(board, writable))
-        longer = SOURCE.replace("off < 0x2000", "off < 0x4000")
-        self.assertEqual(len(boards.drift(board, longer)), 2)
-        unconditional = SOURCE.replace("0x12345000", "0x12346000")
-        self.assertEqual(len(boards.drift(board, unconditional)), 2)
-        board["devices"]["watchdog"]["windows"][0]["owner"] = "power"
-        self.assertEqual(len(boards.drift(board, SOURCE)), 2, "a window given to another process")
-
-    def test_the_live_supervisor_cannot_change_a_window_unnoticed(self):
-        # The three edits a review made to supervisor.c, each of which the
-        # check used to miss, and the read-only image window made writable.
-        live = boards.SUPERVISOR.read_text()
-        edits = [("device(DISPLAY, 0x79450000 + off", "device(DISPLAY, 0x79460000 + off", ("qemu64", "xt2163dl")),
-                 ("off < 0xa000; off += PAGE)\n      map_device(0x11220000", "off < 0x40000; off += PAGE)\n      map_device(0x11220000", ("xt2163dl",)),
-                 ("report = device(0, 0x49300000", "report = device(0, 0x49310000", ("qemu64",)),
-                 ("map_device_rights(0x4a000000 + off, 0x10000000 + off, 24, seL4_CanRead)",
-                  "map_device(0x4a000000 + off, 0x10000000 + off, 24)", ("qemu64",))]
-        for old, new, affected in edits:
-            self.assertIn(old, live, "supervisor.c changed: update this test")
-            text = live.replace(old, new)
-            for name in ("qemu64", "xt2163dl"):
-                errors = boards.drift(boards.load(name), text)
-                if name in affected:
-                    self.assertTrue(errors, f"{name} missed: {new}")
-                else:
-                    self.assertEqual(errors, [], name)
+    def test_the_sources_cannot_change_a_window_unnoticed(self):
+        build = boards._supervisor()
+        edits = {"another page": ("qemu64", QEMU, "0x0901_0000", "0x0902_0000"), "out of order": ("qemu64", QEMU, "0x0901_0000", "0x0b01_0000")}
+        with tempfile.TemporaryDirectory() as work:
+            for name, (board, *edit) in edits.items():
+                tree = Path(work) / name
+                tree.mkdir()
+                try:
+                    errors = boards.drift(boards.load(board), boards.supervisor_record(board, build.changed(tree, edit)))
+                except RuntimeError as stopped:
+                    errors = [str(stopped)]
+                self.assertTrue(errors, name)
 
     def test_a_board_fact_changed_in_the_code_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:

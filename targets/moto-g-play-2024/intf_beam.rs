@@ -10,7 +10,7 @@
 //! qcom,mdss_mdp reg <0x05e00000 0x8f030>, qcom,sde-intf-off <0x0 0x6b800>,
 //! qcom,sde-intf-type "none" "dsi", and dsi_ctrl0's mdp_intf_base
 //! 0x05e6b800. The supervisor maps the page 0x05e6b000 read-only
-//! (fogona_supervisor.h, FOGONA_BEAM). The registers are msm's
+//! (devices.rs, FOGONA_BEAM). The registers are msm's
 //! dpu_hw_intf.c / sde_hw_intf.c: LINE_COUNT counts lines from the start of
 //! the vertical sync pulse (dpu_encoder_vsync_time, get_frame_count), so the
 //! panel's row 0 is line vsync pulse + back porch, which DISPLAY_V_START_F0

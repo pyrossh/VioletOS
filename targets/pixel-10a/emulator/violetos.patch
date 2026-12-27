@@ -7,7 +7,7 @@ installs, and a disk that keeps what is on it.
 
 --- a/runtime/open/mod.rs
 +++ b/runtime/open/mod.rs
-@@ -2119,9 +2119,9 @@ impl Runtime {
+@@ -2194,9 +2194,9 @@
          (ok, false)
      }
  
@@ -19,7 +19,7 @@ installs, and a disk that keeps what is on it.
          let (commit, done) = unsafe { (control.read_volatile(), control.add(1).read_volatile()) };
          if commit == done {
              return;
-@@ -2132,11 +2132,11 @@ impl Runtime {
+@@ -2207,11 +2207,11 @@
          let (offset, len) = unsafe { (control.add(4).read_volatile() as usize, control.add(5).read_volatile() as usize) };
          let mut name = [0u8; 192];
          for (i, b) in name.iter_mut().enumerate() {
@@ -33,7 +33,7 @@ installs, and a disk that keeps what is on it.
          // The USB worker has asked Display's page too: an install has to pass both. (The
          // emulator's window is written by the program that runs it.)
          #[cfg(any(moto_board, fogona_board))]
-@@ -2197,7 +2197,7 @@ impl Runtime {
+@@ -2272,7 +2272,7 @@
              control.add(1).write_volatile(commit);
          }
      }
@@ -42,24 +42,32 @@ installs, and a disk that keeps what is on it.
      fn usb_installs(&mut self) {}
  
      /// Poll the QEMU AArch64 shared-RAM `RSM1` resume control block (`0x0950_0F00`,
---- a/system/supervisor/supervisor.c
-+++ b/system/supervisor/supervisor.c
-@@ -3014,6 +3014,12 @@ static unsigned stalled(unsigned timeout) {
-   unsigned long long now64 = ticks64();
-   unsigned now = (unsigned)now64;
-   (void)now64;
-+  // The Mac may let the whole phone stand still for a while: that is nobody's stall, and
-+  // everyone has the full time again.
-+  static unsigned long long looked, went_on;
-+  if (now64 - looked > 500ull * ticks_per_ms) went_on = now64;
-+  looked = now64;
-+  if (now64 - went_on < timeout) return 0;
-   for (unsigned lane = TOUCH; lane <= PACKAGES; lane++) {
-     if (!procs[lane].package)
-       continue;
+--- a/system/supervisor/supervisor.rs
++++ b/system/supervisor/supervisor.rs
+@@ -324,6 +324,20 @@
+     /// The component that has not moved for `timeout` ticks; 0: all do.
+     fn stalled(&self, timeout: u32) -> usize {
+         let now = sel4::counter();
++        // The Mac may let the whole phone stand still for a while: that is nobody's stall, and
++        // everyone has the full time again.
++        static mut LOOKED: u64 = 0;
++        static mut WENT_ON: u64 = 0;
++        // SAFETY: only the root thread checks.
++        unsafe {
++            if now - LOOKED > 500 * ticks_per_ms as u64 {
++                WENT_ON = now;
++            }
++            LOOKED = now;
++            if now - WENT_ON < timeout as u64 {
++                return 0;
++            }
++        }
+         // How long ago, as a signed number: a clock read later on another core is no stall.
+         let past = |since: u32, limit: u32| (now as u32).wrapping_sub(Board::awake_since(self, since, now)) as i32 > limit as i32;
+         for lane in TOUCH..=PACKAGES {
 --- a/targets/pixel-10a/build.py
 +++ b/targets/pixel-10a/build.py
-@@ -102,7 +102,7 @@ def build(out, skip_apps=False):
+@@ -100,7 +100,7 @@
      packages.components(
          REPO, out, cc, common, incs, rustc, shims, target="pixel",
          storage_backend=HERE / "ramdisk.rs", touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
@@ -70,7 +78,7 @@ installs, and a disk that keeps what is on it.
      # The supervisor, with the services in it.
 --- a/targets/pixel-10a/config.cmake
 +++ b/targets/pixel-10a/config.cmake
-@@ -11,6 +11,8 @@ if(KernelPlatformPixel10a)
+@@ -11,6 +11,8 @@
      list(APPEND KernelDTSList "src/plat/pixel10a/board.dts")
      # EL0 physical timer granted only to supervisor-flagged threads (timekeeper).
      config_set(KernelEllisTimerGrant ELLIS_TIMER_GRANT ON)
@@ -81,7 +89,7 @@ installs, and a disk that keeps what is on it.
  endif()
 --- a/targets/pixel-10a/kernel.py
 +++ b/targets/pixel-10a/kernel.py
-@@ -62,7 +62,8 @@ def _parent():
+@@ -62,7 +62,8 @@
  
  def _source(parent, out):
      """The patched source, under a key of the pinned archive and the patches in their order."""
@@ -93,7 +101,7 @@ installs, and a disk that keeps what is on it.
          key.update(hashlib.sha256(patch).digest())
 --- a/targets/pixel-10a/loader/main.rs
 +++ b/targets/pixel-10a/loader/main.rs
-@@ -124,7 +124,8 @@ fn ticks() -> u64 {
+@@ -124,7 +124,8 @@
      unsafe { asm!("isb", options(nomem, nostack, preserves_flags)) };
      read_register!("cntpct_el0")
  }
@@ -103,7 +111,7 @@ installs, and a disk that keeps what is on it.
  
  struct Phone;
  impl Regs for Phone {
-@@ -366,7 +367,8 @@ fn load(maps: &mut mmu::Maps) -> u64 {
+@@ -366,7 +367,8 @@
      zero(memory::ROOT);
      place("supervisor", memory::ROOT, root);
  
@@ -113,66 +121,60 @@ installs, and a disk that keeps what is on it.
          zero(s);
      }
      let mut at = memory::APPS.start;
---- a/targets/pixel-10a/pixel_devices.h
-+++ b/targets/pixel-10a/pixel_devices.h
-@@ -11,3 +11,36 @@
-     {DISPLAY, 0x19440000, 0x0c002000, 0},
-     {DISPLAY, 0x19470000, 0x0c000000, 0},
-     {DISPLAY, 0x19900000, 0x0c001000, 0},
-+    // The emulator's own pages, which no phone has: memory the Mac reads and writes too, at 0x60000000.
-+    // Radio: the virtual networks (radio.rs).
-+    {RADIO, 0x60000000, 0x09000000, 0},
+--- a/targets/pixel-10a/supervisor.rs
++++ b/targets/pixel-10a/supervisor.rs
+@@ -27,11 +27,10 @@
+ /// From the loader to the Open Runtime: what the phone's own clock said.
+ const TIME: u64 = 0x4910_0000;
+ 
+-/// Where Display has them (panel.rs), Storage (ramdisk.rs) and Audio (audio.rs).
++/// Where Display has them (panel.rs) and Storage (ramdisk.rs).
+ const DISPLAY_PICTURE: u64 = 0x0800_0000;
+ const DISPLAY_PANEL: u64 = 0x1000_0000;
+ const STORAGE_DISK: u64 = 0x4000_0000;
+-const AUDIO_KEYS: u64 = 0x0900_1000;
+ /// The start of each frame the panel takes (dpu.rs START_IRQ).
+ const FRAME_IRQ: u32 = 275;
+ /// Power's calls of the firmware (poweroff.c).
+@@ -44,18 +43,25 @@
+ 
+ /// The registers: each page with the one service that drives it. README.md says where the
+ /// addresses come from. Then what is shared.
+-const DEVICES: [Row; 10] = [
++const DEVICES: [Row; 13] = [
+     // Power: the bus to the battery's gauge and charger (I2C).
+     pages(POWER, 0x108d_0000, 0x0900_2000, 1),
+     // Touch: its controller's own bus (SPI), and the block of pins its interrupt line is in.
+     pages(TOUCH, 0x111d_0000, 0x0900_0000, 1),
+     pages(TOUCH, 0x1506_0000, 0x0900_1000, 1),
+-    // The pins of the three keys, for Power; Audio reads the volume keys there (wired).
++    // The pins of the three keys, for Power; Audio has the Mac's sound card.
+     pages(POWER, KEYS, 0x0900_1000, 1).read_only(),
+     // Display: the link to the panel (for its brightness), the display controller, and its one layer.
+     pages(DISPLAY, 0x1944_0000, 0x0c00_2000, 1),
+     pages(DISPLAY, 0x1947_0000, 0x0c00_0000, 1),
+     pages(DISPLAY, 0x1990_0000, 0x0c00_1000, 1),
++    // The emulator's own pages, which no phone has: memory the Mac reads and writes too.
++    // Radio: the virtual networks (emulator/radio.rs).
++    pages(RADIO, 0x6000_0000, 0x0900_0000, 1),
 +    // Audio: targets/qemu/audio.rs' control page, eight pages to play and two from the microphone.
-+    {AUDIO, 0x60001000, 0x09000000, 0},
-+    {AUDIO, 0x60002000, 0x09001000, 0},
-+    {AUDIO, 0x60003000, 0x09002000, 0},
-+    {AUDIO, 0x60004000, 0x09003000, 0},
-+    {AUDIO, 0x60005000, 0x09004000, 0},
-+    {AUDIO, 0x60006000, 0x09005000, 0},
-+    {AUDIO, 0x60007000, 0x09006000, 0},
-+    {AUDIO, 0x60008000, 0x09007000, 0},
-+    {AUDIO, 0x60009000, 0x09008000, 0},
-+    {AUDIO, 0x6000a000, 0x09009000, 0},
-+    {AUDIO, 0x6000b000, 0x0900a000, 0},
++    pages(AUDIO, 0x6000_1000, 0x0900_0000, 11),
 +    // The Open Runtime: apps and files installed from the Mac (runtime/open/mod.rs `usb_installs`).
-+    {OPEN_RT, 0x60010000, 0x09520000, 0},
-+    {OPEN_RT, 0x60011000, 0x09521000, 0},
-+    {OPEN_RT, 0x60012000, 0x09522000, 0},
-+    {OPEN_RT, 0x60013000, 0x09523000, 0},
-+    {OPEN_RT, 0x60014000, 0x09524000, 0},
-+    {OPEN_RT, 0x60015000, 0x09525000, 0},
-+    {OPEN_RT, 0x60016000, 0x09526000, 0},
-+    {OPEN_RT, 0x60017000, 0x09527000, 0},
-+    {OPEN_RT, 0x60018000, 0x09528000, 0},
-+    {OPEN_RT, 0x60019000, 0x09529000, 0},
-+    {OPEN_RT, 0x6001a000, 0x0952a000, 0},
-+    {OPEN_RT, 0x6001b000, 0x0952b000, 0},
-+    {OPEN_RT, 0x6001c000, 0x0952c000, 0},
-+    {OPEN_RT, 0x6001d000, 0x0952d000, 0},
-+    {OPEN_RT, 0x6001e000, 0x0952e000, 0},
-+    {OPEN_RT, 0x6001f000, 0x0952f000, 0},
-+    {OPEN_RT, 0x60020000, 0x09530000, 0},
---- a/targets/pixel-10a/pixel_supervisor.h
-+++ b/targets/pixel-10a/pixel_supervisor.h
-@@ -18,7 +18,6 @@
- enum {
-   PIXEL_DISPLAY_PICTURE = 0x08000000, PIXEL_DISPLAY_PANEL = 0x10000000, // panel.rs
-   PIXEL_STORAGE_DISK = 0x40000000,                                      // ramdisk.rs
--  PIXEL_AUDIO_KEYS = 0x09001000,                                        // audio.rs
-   PIXEL_FRAME_IRQ = 275,                                                // dpu.rs START_IRQ
-   PIXEL_SMC_OFF = 14, PIXEL_SMC_RESTART = 16,                           // poweroff.c
-   PIXEL_LOG_VA = 0x0c0d0000,
-@@ -119,7 +118,6 @@ static void pixel_wire(void) {
-     pixel_memory(DISPLAY, PIXEL_PANEL + n * PIXEL_PANEL_STEP, PIXEL_DISPLAY_PANEL + n * PIXEL_PANEL_STEP, PIXEL_PANEL_BYTES);
-   pixel_memory(STORAGE, PIXEL_DISK, PIXEL_STORAGE_DISK, PIXEL_DISK_BYTES);
-   pixel_frames();
--  pixel_share(PIXEL_KEYS, &procs[AUDIO].task, PIXEL_AUDIO_KEYS, 0);
-   pixel_share(0x49220000, &bootstrap, PIXEL_LOG_VA, seL4_ARM_PageCacheable);
-   pixel_runtime_log = (volatile const unsigned *)PIXEL_LOG_VA;
-   // Off and restart are the firmware's (PSCI): Power gets each of these two calls, and no other.
++    pages(OPEN_RT, 0x6001_0000, 0x0952_0000, 17),
+     // From here on memory.
+     pages(TOUCH, 0x4900_0000, 0x0900_5000, 1),
+     pages(STORAGE, ROOT_KEY, 0x0b00_4000, 1).read_only(),
+@@ -164,7 +170,6 @@
+         }
+         memory(s, STORAGE, DISK, STORAGE_DISK);
+         frames(s);
+-        pages::read(s, &DEVICES, KEYS, AUDIO, AUDIO_KEYS, 0);
+         pages::read(s, &DEVICES, OPEN_LOG, 0, LOG_VA, CACHEABLE);
+         unsafe { LOG = Some(Words::at(LOG_VA)) };
+         // Off and restart are the firmware's (PSCI): Power gets each of these two calls, and no other.
 --- a/targets/qemu/audio.rs
 +++ b/targets/qemu/audio.rs
-@@ -36,8 +36,8 @@ const RING_FRAMES: u32 = 8 * 4096 / 4;
+@@ -36,8 +36,8 @@
  const MIC: *const i16 = 0x09009000 as *const i16;
  const MIC_SAMPLES: u32 = 2 * 4096 / 2;
  const MAGIC: u32 = 0x31445541; // "AUD1"
@@ -183,7 +185,7 @@ installs, and a disk that keeps what is on it.
  
  #[cfg(qemu_vaud)]
  static mut VAUD: vaud::VaudState = vaud::VaudState::empty();
-@@ -108,7 +108,8 @@ pub fn full_range() -> bool {
+@@ -108,7 +108,8 @@
      }
      #[cfg(not(qemu_vaud))]
      {
@@ -193,7 +195,7 @@ installs, and a disk that keeps what is on it.
      }
  }
  pub fn inputs() -> Inputs {
-@@ -161,10 +162,9 @@ pub fn writable() -> usize {
+@@ -161,10 +162,9 @@
      }
      #[cfg(not(qemu_vaud))]
      {

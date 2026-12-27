@@ -98,7 +98,9 @@ fn fit(name: &str, a: &mut [u64; 40]) {
     match name {
         "call" | "send" => { mask(a, 1, 40); a[2] %= 121 }
         "reply" => { mask(a, 0, 40); a[1] %= 121 }
-        "retype" => { mask(a, 1, 32); mask(a, 2, 32); mask(a, 4, 32) }
+        "retype" | "retype_many" => { mask(a, 1, 32); mask(a, 2, 32); mask(a, 4, 32) }
+        "irq_handler" => { mask(a, 1, 32); mask(a, 4, 8) }
+        "irq_handler_trigger" => { mask(a, 1, 32); mask(a, 2, 1); mask(a, 5, 8); mask(a, 6, 32) }
         "cnode_copy" | "cnode_mint" | "cnode_move" => { mask(a, 2, 8); mask(a, 5, 8); mask(a, 6, 4) }
         "cnode_delete" | "cnode_revoke" | "cnode_save_caller" => mask(a, 2, 8),
         "page_map" => { mask(a, 3, 4); mask(a, 4, 3) }
@@ -125,8 +127,10 @@ fn every_call_asks_and_answers_as_libsel4() {
         "reply" c_reply |a, _| unsafe { sel4::reply(Tag::new(a[0], 0, a[1] as usize), a[2..6].try_into().unwrap()); 0 };
         "send" c_send |a, _| unsafe { sel4::send(a[0], Tag::new(a[1], 0, a[2] as usize), a[3..7].try_into().unwrap()); 0 };
         "signal" c_signal |a, _| unsafe { sel4::signal(a[0]); 0 };
+        "try_signal" c_try_signal |a, _| unsafe { sel4::try_signal(a[0]); 0 };
         "yield" c_yield |_, _| unsafe { sel4::yield_now(); 0 };
         "retype" c_retype |a, _| unsafe { sel4::retype(a[0], a[1] as u32, a[2] as u32, a[3], a[4]) };
+        "retype_many" c_retype_many |a, _| unsafe { sel4::retype_many(a[0], a[1] as u32, a[2] as u32, a[3], a[4], a[5] as usize) };
         "cnode_copy" c_cnode_copy |a, _| unsafe { sel4::cnode_copy(slot(a), slot(&a[3..]), a[6] as u32) };
         "cnode_mint" c_cnode_mint |a, _| unsafe { sel4::cnode_mint(slot(a), slot(&a[3..]), a[6] as u32, a[7]) };
         "cnode_move" c_cnode_move |a, _| unsafe { sel4::cnode_move(slot(a), slot(&a[3..])) };
@@ -151,13 +155,17 @@ fn every_call_asks_and_answers_as_libsel4() {
         "tcb_unbind_notification" c_tcb_unbind_notification |a, _| unsafe { sel4::tcb_unbind_notification(a[0]) };
         "tcb_suspend" c_tcb_suspend |a, _| unsafe { sel4::tcb_suspend(a[0]) };
         "tcb_resume" c_tcb_resume |a, _| unsafe { sel4::tcb_resume(a[0]) };
+        "tcb_set_flags" c_tcb_set_flags |a, o| unsafe { match sel4::tcb_set_flags(a[0], a[1], a[2]) { Ok(flags) => { o[0] = flags; 0 } Err(e) => e } };
+        "irq_handler" c_irq_handler |a, _| unsafe { sel4::irq_handler(a[0], a[1] as u32, slot(&a[2..])) };
+        "irq_handler_trigger" c_irq_handler_trigger |a, _| unsafe { sel4::irq_handler_trigger(a[0], a[1] as u32, a[2] != 0, slot(&a[3..]), a[6] as u32) };
+        "smc" c_smc |a, o| unsafe { let (e, r) = sel4::smc(a[0], a[1..9].try_into().unwrap()); *o = [r[0], r[1], r[2], r[3], r[4] ^ r[5], r[6] ^ r[7]]; e };
         "irq_ack" c_irq_ack |a, _| unsafe { sel4::irq_ack(a[0]) };
         "irq_set_notification" c_irq_set_notification |a, _| unsafe { sel4::irq_set_notification(a[0], a[1]) };
     };
     // None of sel4.rs's calls is missing from the list (a call is a pub unsafe fn that is not
-    // `buffer`, nor `map`, whose rights test_page_rights.py runs).
+    // `buffer`, nor `map`, whose rights test_page_rights.py runs, nor `debug_put`: this kernel has no console).
     let named = include_str!("../sel4.rs").matches("pub unsafe fn ").count();
-    assert_eq!(named, calls.len() + 2, "a call of sel4.rs is not compared here");
+    assert_eq!(named, calls.len() + 3, "a call of sel4.rs is not compared here");
 
     let mut words = Words(0x9e37_79b9_7f4a_7c15);
     let mut buffer = [0u64; RAW];

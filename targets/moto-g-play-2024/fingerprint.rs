@@ -25,14 +25,14 @@ extern "C" {
     fn fogona_fp_smc(cap_slot: u32, regs: *mut u64) -> i32;
 }
 
-// Virtual addresses mapped by fogona_supervisor.h into FINGERPRINT.
+// Virtual addresses mapped by devices.rs into FINGERPRINT.
 const VA_GPIO_IRQ: usize = 0x0900_0000;
 const VA_GPIO_RST: usize = 0x0900_1000;
 const VA_GPIO_LDO: usize = 0x0900_2000;
 const VA_TA_RO: usize = 0x0a00_0000;
 const VA_SHM: usize = 0x0b00_0000;
 
-// Fixed physical addresses matching fogona_supervisor.h.
+// Fixed physical addresses matching devices.rs.
 const PA_SHM_BASE: u64 = 0xf240_0000;
 const SHM_SIZE: u64 = 0x0080_0000; // 8 MiB
 
@@ -63,7 +63,7 @@ const OFF_GPFS_VFS: usize = 0x0060_0000; // 8 x ~64 KiB in-RAM GPFS VFS (~528 Ki
 const OFF_DB_SCRATCH: usize = OFF_FW_BUF;
 pub const DB_MAX_BYTES: usize = FW_BUF_MAX; // 4 MiB (4,194,304 B) max encrypted DB blob
 
-// Badged seL4_CapSMC slots minted by fogona_supervisor.h (1 cap per function ID).
+// Badged seL4_CapSMC slots minted by devices.rs (1 cap per function ID).
 const CAP_SMC_INTR: u32 = 16; // 0x00000001 QCOM_SCM_INTERRUPTED
 const CAP_SMC_SHM_EN: u32 = 17; // 0x42000c1c
 const CAP_SMC_SHM_CR: u32 = 18; // 0x42000c1e

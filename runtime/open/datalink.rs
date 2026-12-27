@@ -45,7 +45,7 @@ pub trait Link {
 mod wire {
     use super::proto::WINDOW;
     use crate::protocol::Message;
-    /// supervisor.c OPEN_SLOT_FILES, sys.rs FILES_WINDOW.
+    /// layout.rs OPEN_SLOT_FILES, sys.rs FILES_WINDOW.
     const SLOT: u32 = 27;
     pub struct Wire;
     impl super::Link for Wire {

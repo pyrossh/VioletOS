@@ -263,7 +263,7 @@ fn half_step<'h>(half: &'h mut Option<Half>, owner: u32, app: &Surface) -> Optio
 }
 
 // Never inlined: its scratch rows are kept out of the event loop's own frame (Runtime::run),
-// which with `run`'s 36 KiB once left 7 KiB of the then 64 KiB stack (supervisor.c
+// which with `run`'s 36 KiB once left 7 KiB of the then 64 KiB stack (layout.rs
 // OPEN_STACK_PAGES, now 128 KiB) for every system call: on the Moto G Pure "open /apps/NAME"
 // from Home ran off its end. `home` is what is drawn round the movement (Home, or the app that
 // opened this one) and where its face comes from; `over`: the rows round it are drawn already (an

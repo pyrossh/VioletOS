@@ -10,17 +10,17 @@ use crate::gpu_backend;
 #[path="lifetime.rs"]mod lifetime;
 use crate::protocol::{Message, BUSY, DENIED, INVALID, OFFLINE, OK};
 
-/// Capability slot of the service's own endpoint (supervisor.c `grant`).
+/// Capability slot of the service's own endpoint (wiring.rs `grant`).
 const SLOT_SERVER: u32 = 1;
-/// Badge of the Open Runtime on GPU endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+/// Badge of the Open Runtime on GPU endpoint (layout.rs OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME_BADGE: u32 = 9;
-/// Badge of Display on GPU endpoint (supervisor.c DISPLAY).
+/// Badge of Display on GPU endpoint (layout.rs DISPLAY).
 const DISPLAY_BADGE: u32 = 5;
-/// Bound GPU IRQ notification badge (supervisor.c GPU_IRQ_BADGE).
+/// Bound GPU IRQ notification badge (layout.rs GPU_IRQ_BADGE).
 const GPU_IRQ_BADGE: u32 = 1 << 24;
 /// Existing timekeeper fallback on the same bound notification.
 const GPU_TIMER_BADGE: u32 = 1 << 25;
-/// 64 KiB shared window mapped at GPU_OPEN_WINDOW in supervisor.c.
+/// 64 KiB shared window with the Open Runtime (layout.rs WINDOW, OPEN_GPU_WINDOW).
 const WINDOW_VA: usize = 0x0930_0000;
 
 #[cfg(test)]
@@ -40,7 +40,7 @@ impl lifetime::Backend for gpu_backend::Gpu{
 
 static mut GPU: gpu_backend::Gpu = gpu_backend::Gpu::uninit_const();
 /// Starts of this thread: the supervisor starts it again at its entry after
-/// a fault (supervisor.c `gpu_warm_restart`), with memory as the fault left it.
+/// a fault (supervisor.rs `fault`), with memory as the fault left it.
 static STARTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// Whether a caller is waiting in `REPLY_SLOT` when a fault hits.
 static SERVING_CALLER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

@@ -2,7 +2,7 @@
 // operations whose monitor arguments are fixed here. A caller selects among
 // them (which register of which of two regions, which of the two programming
 // steps of the one window); no value it supplies reaches the monitor.
-// Shared by the kernel (invoke.h), the supervisor (user.h) and the host test
+// Shared by the kernel (invoke.h), the supervisor (whose monitor.rs has the numbers) and the host test
 // (targets/moto-g-pure/test_ellis_smc.c). No dependencies.
 #ifndef ELLIS_SMC_TABLE_H
 #define ELLIS_SMC_TABLE_H
@@ -15,7 +15,7 @@ enum {
 enum { ELLIS_REGION_RADIO = 25, ELLIS_REGION_SECURE = 29 };
 // The one window that may be programmed: region 25, 7 MiB at 0x42000000,
 // read-write for every domain in the upper permission word and for all but
-// domains 0 and 2 in the lower one (windows.h radio_permissions).
+// domains 0 and 2 in the lower one (radio_window.rs `permissions`).
 #define ELLIS_WINDOW_START 0x42000000u
 #define ELLIS_WINDOW_SIZE 0x700000u
 #define ELLIS_PERMISSIONS_HIGH 0x00b6db6du

@@ -11,7 +11,7 @@ use sel4::{Cap, Regs, Tag};
 const WORDS: usize = 14;
 type Words = [u32; WORDS];
 
-/// This process's IPC buffer (platform/sel4/include/tasks.h IPC_BUFFER), and what else libsel4
+/// This process's IPC buffer (system/supervisor/layout.rs IPC_BUFFER), and what else libsel4
 /// expects of a program.
 const IPC_BUFFER: usize = 0x20_0000;
 #[no_mangle]
@@ -147,7 +147,7 @@ unsafe extern "C" fn clock_init() {
     ticks_per_ms = (sel4::counter_frequency() / 1000) as u32;
 }
 
-// ---- The timekeeper, for this process (platform/sel4/include/timekeeper.h) ----
+// ---- The timekeeper, for this process (system/supervisor/deadlines.rs) ----
 
 /// The page it shares with the timekeeper (`struct tk_page`).
 #[repr(C)]
@@ -260,7 +260,7 @@ unsafe extern "C" fn delay_ms(ms: u32) {
 
 // ---- This process's thread, and what its workers wait on ----
 
-/// Radio's and Power's own TCB (supervisor.c); no other process has one.
+/// Radio's and Power's own TCB (supervisor.rs); no other process has one.
 const SELF_TCB_SLOT: Cap = 12;
 
 /// Radio's WMT handshake polls the connectivity chip's UART, which has a small FIFO and no flow
@@ -316,7 +316,7 @@ unsafe extern "C" fn page_invalidate(frame: u32, start: u32, end: u32) -> i32 {
     sel4::page_invalidate(frame as Cap, start as u64, end as u64)
 }
 
-/// The watch words (platform/sel4/include/watch.h): what this process was last doing, kept
+/// The watch words (targets/moto-g-pure/watch.rs): what this process was last doing, kept
 /// across a reset of the phone. Only the Moto G Pure has the page (cfg watch_words); elsewhere
 /// the notes do nothing.
 mod watch {

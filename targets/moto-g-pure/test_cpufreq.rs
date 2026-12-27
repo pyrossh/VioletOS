@@ -547,7 +547,7 @@ fn the_load_meter() {
     assert_eq!(sensors::busier(None, Some(30)), Some(30));
     assert_eq!(sensors::busier(Some(30), None), Some(30));
     assert_eq!(sensors::busier(None, None), None);
-    // Power's status page as loadmeter.h's struct load_meter_page lays it out,
+    // Power's status page as load_meter.rs lays it out,
     // core n's at 0xf00 + 0x20 n: core 1's is read from 0xf20, not core 0's.
     let mut page = [0u32; 1024];
     for (core, (seq, runs, window, busy)) in [(2u32, 7u32, 0x1_0000_0010u64, 0x5u64), (4, 9, 0x20, 0x2_0000_0003)].into_iter().enumerate() {
@@ -561,7 +561,7 @@ fn the_load_meter() {
     m0.load(100, c(1, 26_000, 0));
     let one = sensors::meter_read(1, |w| if w >= 0xf20 / 4 { 0 } else { page[w] }).1;
     assert_eq!(sensors::busier(m0.load(200, c(2, 52_000, 13_000)), m1.load(200, one)), Some(50));
-    // Four cores metered (Storage on 2 and Radio on 3, service_core.h): the
+    // Four cores metered (Storage on 2 and Radio on 3, cores.rs): the
     // busiest, and cores whose meter never ran give no figure.
     assert_eq!(sensors::METERS, 4);
     assert_eq!(sensors::busiest(&[Some(10), Some(20), Some(85), None]), Some(85));

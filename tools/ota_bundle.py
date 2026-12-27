@@ -61,7 +61,7 @@ QEMU_FILES = ("qemu64.bin", "qemu64.json", "initfs.cpio")
 CONTAINER = b"VSL1"
 # ota.rs version_note: magic, version and its complement (u32 LE).
 VERSION_NOTE = b"VIOLETSYSVER"
-# usb_access.h FG_USB_TEST_MARK: a computer can answer this image's questions and
+# usb_rules.rs TEST_MARK: a computer can answer this image's questions and
 # see its passcode pad (VIOLET_TEST_USB_PROMPTS).
 TEST_MARK = b"VIOLETUSBTESTIMAGE"
 # ota.rs flavour_note: who built the image. Only VIOLET_RELEASE=1 writes the first.

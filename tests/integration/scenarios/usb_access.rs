@@ -1,9 +1,9 @@
 //! USB access: what a computer on the cable may do, with the shipped Storage
 //! (the key block that keeps the switch), Display (its question, its passcode
 //! pad and the word it gives the USB worker), the runtime's rules (sysui.rs)
-//! and the Moto G Play's gate (targets/moto-g-play-2024/usb_access.h) joined.
-//! `Cable` is the worker as far as it asks the gate (fogona_supervisor.h
-//! `fg_handle_setup`). That a refusal stalls on the wire, and that the word
+//! and the Moto G Play's gate (targets/moto-g-play-2024/usb_rules.rs) joined.
+//! `Cable` is the worker as far as it asks the gate (usb_device.rs `finger`,
+//! usb_requests.rs `request`). That a refusal stalls on the wire, and that the word
 //! is seen in time by another core, only a phone shows.
 use crate::open::{sysui, trusted_ui};
 use crate::protocol::*;
@@ -12,19 +12,13 @@ use crate::world::*;
 #[path = "../../../services/usb-diagnostics/gate.rs"]
 mod moto_g_pure;
 
-extern "C" {
-    fn violet_fogona_usb_may(bm: u32, b: u32, value: u32, word: u32, test: bool) -> i32;
-    fn violet_fogona_usb_lift(sample: u32, word: u32, test: bool) -> u32;
-    fn violet_fogona_usb_touched(last: u32, next: u32, test: bool) -> i32;
-    fn violet_fogona_usb_test_image() -> i32;
-    fn violet_fogona_usb_health(dst: *mut u8, cap: u32, word: u32, faults: bool) -> u32;
-}
-const REFUSE: i32 = 0;
-const HEALTH: i32 = 1;
-const YES: i32 = 2;
+#[allow(dead_code, unused_imports)]
+#[path = "../../../targets/moto-g-play-2024/usb_rules.rs"]
+pub(super) mod rules;
+use rules::Answer::{self, Health as HEALTH, Refuse as REFUSE, Yes as YES};
 const ALL: u32 = USB_ON | USB_UNLOCKED | USB_CLEAR | USB_SETUP;
-fn may(bm: u32, b: u32, value: u32, word: u32) -> i32 {
-    unsafe { violet_fogona_usb_may(bm, b, value, word, false) }
+fn may(bm: u32, b: u32, value: u32, word: u32) -> Answer {
+    rules::may(bm, b, value, word, false)
 }
 pub(super) fn word() -> u32 {
     crate::display::with(|_, b| b.usb_word)
@@ -56,10 +50,10 @@ impl Cable {
         Cable::finger(sample(x, y, down));
         true
     }
-    /// fogona_supervisor.h `fg_usb_finger`: what the Touch service reads, and the count of it.
+    /// usb_device.rs `finger`: what the Touch service reads, and the count of it.
     fn finger(next: u32) {
         let last = MAILBOX.replace(next);
-        if unsafe { violet_fogona_usb_touched(last, next, false) } != 0 {
+        if rules::touched(last, next, false) {
             trusted_ui::with(|s| s.cable_sent += 1);
         }
         let at = ((next & 0x7fff) as i32, (next >> 15 & 0x7fff) as i32);
@@ -128,7 +122,7 @@ pub(super) fn turn_on(w: &mut World, code: Option<&str>) {
 
 #[test]
 fn only_finding_checking_and_restarting_the_phone_are_open() {
-    assert_eq!(unsafe { violet_fogona_usb_test_image() }, 0, "a default build is a test image");
+    assert!(!rules::TEST_IMAGE, "a default build is a test image");
     let single = |bit: u32| USB_TAG | bit;
     // blank, another page's value, the bits without the tag, and each permission alone
     let off = [0, u32::MAX, ALL, 0x5553_4300 | ALL, 0x0053_4200 | ALL, USB_TAG, single(USB_ON), single(USB_UNLOCKED), single(USB_CLEAR), single(USB_SETUP)];
@@ -202,7 +196,7 @@ fn the_moto_g_pure_keeps_to_the_same_switch() {
 
 #[test]
 fn a_test_image_lifts_only_the_screens_own_questions() {
-    let test = |bm, b, value, word| unsafe { violet_fogona_usb_may(bm, b, value, word, true) };
+    let test = |bm, b, value, word| rules::may(bm, b, value, word, true);
     let on = USB_TAG | USB_ON;
     // locked, and a question up: with the switch on it may look, tap and enrol
     assert!([(0xc0, 0x55, 0), (0x40, 0x54, 0), (0x40, 0x56, 2), (0x40, 0x49, 0), (0x40, 0x53, 1)].iter().all(|&(bm, b, v)| test(bm, b, v, on) == YES));
@@ -221,9 +215,21 @@ fn a_test_image_lifts_only_the_screens_own_questions() {
 
 #[test]
 fn the_health_text_says_how_the_phone_is_and_nothing_about_who_has_it() {
-    let full = |word, faults| {
+    let full = |word, faults: bool| {
         let mut buf = [0u8; 4096];
-        let n = unsafe { violet_fogona_usb_health(buf.as_mut_ptr(), buf.len() as u32, word, faults) } as usize;
+        let mut t = rules::Text::new(&mut buf);
+        let words = [1, 2, 3, 4, 5, 6];
+        let health = rules::Health {
+            word,
+            previous: Some(Default::default()),
+            previous_usb: Some(Default::default()),
+            battery: Some(Default::default()),
+            heat: Some([45_000, -1]),
+            faults: faults.then_some([&words; 2]),
+            ..Default::default()
+        };
+        health.write(&mut t);
+        let n = t.len();
         assert!(n < buf.len());
         String::from_utf8(buf[..n].to_vec()).unwrap()
     };
@@ -443,14 +449,14 @@ fn the_pad_and_the_phones_questions_are_never_the_cables() {
 
 #[test]
 fn a_finger_held_from_the_cable_is_lifted_for_the_passcode_pad() {
-    let lift = |s, w| unsafe { violet_fogona_usb_lift(s, w, false) };
+    let lift = |s, w| rules::lift(s, w, false);
     let on = USB_TAG | USB_ON | USB_UNLOCKED | USB_CLEAR;
     let held = sample(300, 900, true);
-    assert_eq!(lift(held, on), 0, "it may hold while it may touch");
+    assert_eq!(lift(held, on), None, "it may hold while it may touch");
     for w in [0, USB_TAG, on & !USB_ON, on & !USB_UNLOCKED, on & !USB_CLEAR] {
-        assert_eq!(lift(held, w), sample(300, 900, false), "lifted where it was");
+        assert_eq!(lift(held, w), Some(sample(300, 900, false)), "lifted where it was");
         // nothing held: nothing to do, and the person's own finger is left alone
-        assert_eq!((lift(sample(300, 900, false), w), lift(0, w)), (0, 0));
+        assert_eq!((lift(sample(300, 900, false), w), lift(0, w)), (None, None));
     }
 }
 
@@ -552,7 +558,7 @@ fn an_install_is_not_agreed_to_with_a_touch_from_the_cable() {
     assert!(!refused(&mut w));
     // A finger held for longer than that and let go by a bus reset, or by the pad coming up:
     // the app has its release only now.
-    for end in [|| Cable.reset(), || Cable::finger(unsafe { violet_fogona_usb_lift(MAILBOX.get(), USB_TAG, false) })] {
+    for end in [|| Cable.reset(), || Cable::finger(rules::lift(MAILBOX.get(), USB_TAG, false).unwrap())] {
         assert!(Cable.touch(360, 800, true));
         w.advance_secs(61);
         end();
@@ -628,7 +634,7 @@ fn usb_tap_accepts_ordinary_app_offer_immediately_without_weakening_other_guards
 
 #[test]
 fn touches_are_counted_however_they_end() {
-    let touched = |last, next, test| unsafe { violet_fogona_usb_touched(last, next, test) } != 0;
+    let touched = rules::touched;
     let (down, moved, up) = (sample(300, 900, true), sample(310, 900, true), sample(310, 900, false));
     for (last, next) in [(0, down), (down, moved), (moved, up), (0, up), (down, 0)] {
         assert!(touched(last, next, false), "{last:#x} then {next:#x}");
@@ -637,46 +643,63 @@ fn touches_are_counted_however_they_end() {
     assert!(!touched(up, 0, false) && !touched(0, 0, false));
 }
 
-extern "C" {
-    fn violet_fogona_ep0_reset(broken: bool);
-    fn violet_fogona_ep0_start(ep: u32) -> bool;
-    fn violet_fogona_ep0_end(ep: u32);
-    fn violet_fogona_ep0_stuck(idle: bool) -> bool;
-    fn violet_fogona_ep0_needs_empty(sent: u32, asked: u32) -> bool;
+/// A model of the controller: one transfer resource for each direction, numbered from 0.
+#[derive(Default)]
+struct Controller {
+    taken: [bool; 2],
+    broken: bool,
+}
+impl rules::Commands for Controller {
+    fn command(&mut self, endpoint: u32, command: u32, _: [u32; 3]) -> u32 {
+        const START: u32 = 6;
+        let taken = &mut self.taken[endpoint as usize];
+        match command & 0xf {
+            START if *taken || self.broken => return 1 << 12,
+            START => *taken = true,
+            8 if rules::resource(command) == endpoint => *taken = false,
+            _ => return 0,
+        }
+        endpoint << 16
+    }
+    fn settle(&mut self) {}
 }
 
-/// The Moto G Play's control endpoint (targets/moto-g-play-2024/usb_ep0.h): a request the
-/// computer drops half way, or a cable pulled out then, must not be the last one answered.
+/// The Moto G Play's control endpoint (usb_rules.rs `Control`): a request the computer drops half
+/// way, or a cable pulled out then, must not be the last one answered.
 #[test]
 fn fogona_usb_answers_again_after_a_request_that_was_cut_short() {
-    let (reset, start) = (|broken| unsafe { violet_fogona_ep0_reset(broken) }, |ep| unsafe { violet_fogona_ep0_start(ep) });
-    let end = |ep| unsafe { violet_fogona_ep0_end(ep) };
-    let stuck = |idle| unsafe { violet_fogona_ep0_stuck(idle) };
-    reset(false);
-    for ep in [0, 1] {
-        assert!(start(ep));
+    let new = |broken| (rules::Control::NEW, Controller { broken, ..Default::default() });
+    let start = |(control, device): &mut (rules::Control, Controller), endpoint| {
+        control.start(device, endpoint, 0);
+        control.active[endpoint]
+    };
+    let end = |(control, device): &mut (rules::Control, Controller), endpoint| control.end(device, endpoint);
+    let mut usb = new(false);
+    for endpoint in [0, 1] {
+        assert!(start(&mut usb, endpoint));
         // Cut short: ended before the next one, which the controller then takes.
-        end(ep);
-        assert!(start(ep), "endpoint {ep} never gave its transfer back");
-        end(ep);
-        end(ep); // nothing under way: nothing to end
+        end(&mut usb, endpoint);
+        assert!(start(&mut usb, endpoint), "endpoint {endpoint} never gave its transfer back");
+        end(&mut usb, endpoint);
+        end(&mut usb, endpoint); // nothing under way: nothing to end
     }
     // Waiting for a request, or busy with one: never a reset.
-    assert!(start(0));
-    assert!((0..100).all(|_| !stuck(true)));
-    end(0);
-    assert!((0..100).all(|_| !stuck(false)));
+    assert!(start(&mut usb, 0));
+    assert!((0..100).all(|_| !usb.0.stuck(true)));
+    end(&mut usb, 0);
+    assert!((0..100).all(|_| !usb.0.stuck(false)));
     // A controller that refuses each start: a reset after two seconds, and again two seconds
     // later if that did not help.
-    reset(true);
-    let resets: Vec<usize> = (1..=8).filter(|_| !start(0) && stuck(true)).collect();
+    let mut usb = new(true);
+    let resets: Vec<usize> = (1..=8).filter(|_| !start(&mut usb, 0) && usb.0.stuck(true)).collect();
     assert_eq!(resets, [4, 8]);
     // One refusal between good starts is not a stuck controller.
     for _ in 0..8 {
-        reset(true);
-        assert!(!start(0) && !stuck(true));
-        reset(false);
-        assert!(start(0) && !stuck(true));
+        usb.1.broken = true;
+        assert!(!start(&mut usb, 0) && !usb.0.stuck(true));
+        usb.1.broken = false;
+        assert!(start(&mut usb, 0) && !usb.0.stuck(true));
+        end(&mut usb, 0);
     }
 }
 
@@ -687,7 +710,7 @@ fn fogona_usb_ends_an_answer_where_the_computer_expects_it() {
     for asked in [2u32, 18, 64, 255, 3584] {
         for sent in 1..=asked {
             let expects = if sent == asked { sent.div_ceil(64) } else { sent / 64 + 1 };
-            let sends = sent.div_ceil(64) + unsafe { violet_fogona_ep0_needs_empty(sent, asked) } as u32;
+            let sends = sent.div_ceil(64) + rules::needs_empty(sent, asked) as u32;
             assert_eq!(sends, expects, "{sent} of {asked}");
         }
     }

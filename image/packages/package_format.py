@@ -27,7 +27,7 @@ LIMIT = 1 << 20
 # the supervisor's CATALOG_LIMIT. The banks end just below the installed apps
 # at 20 MiB of boot_b, so this cannot grow without moving those.
 HANDSET_LIMIT = 0x170000
-# QEMU's installed catalogs: 2 MiB windows (supervisor.c, tools/run.py) and
+# QEMU's installed catalogs: 2 MiB windows (targets/qemu64/supervisor.rs, tools/run.py) and
 # two banks in the 4 MiB package disk.
 QEMU_LIMIT = 0x1F0000
 # The factory catalog of every image. It is part of the supervisor's
@@ -50,9 +50,8 @@ HEADER = 24
 TRAILER = 80
 
 
-# Services whose stack is outside their image (supervisor.c own_stack) may
-# fill 0x80000 bytes, the Open Runtime (24) 0xC0000 (supervisor.c
-# OPEN_WINDOW); Runtime (3) 0x38000; the rest 0x3E000. The supervisor's own
+# Services whose stack is outside their image (layout.rs own_stack) may
+# fill 0x80000 bytes, the Open Runtime (24) 0xC0000; Runtime (3) 0x38000; the rest 0x3E000. The supervisor's own
 # rule is catalog.rs `window`, which test_package_format.py compares.
 # catalog.rs TOTAL - 1: the most records a catalog may hold (parse).
 MAX_RECORDS = 31

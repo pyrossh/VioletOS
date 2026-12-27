@@ -2941,7 +2941,7 @@ fn it_swells_when_the_agent_has_answered_and_a_tap_kicks_it() {
 
 #[test]
 fn display_leaves_room_for_its_rendering_stack_frames() {
-    // Display lives on the service's guarded stack (supervisor.c).
+    // Display lives on the service's guarded stack (supervisor.rs).
     // Keep the object small so nested rendering calls have room.
     let size = core::mem::size_of::<Display>();
     eprintln!("Display: {size} bytes");

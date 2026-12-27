@@ -2,7 +2,7 @@
 // The kernel does one thing: it turns a permitted (label, a, b) into one
 // secure-monitor call with the fixed arguments of table.h and hands back the
 // monitor's reply. When to call, and what the replies mean, is decided at
-// user level by the supervisor (wifi/user.h, wifi/windows.h).
+// user level by the supervisor (targets/moto-g-pure/radio_window.rs).
 #include "table.h"
 
 extern unsigned moto_emi_call(unsigned operation, unsigned x, unsigned y, unsigned z);

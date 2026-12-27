@@ -12,13 +12,13 @@ The Open Runtime (component 24) hosts every open app's memory and parses everyth
 
 ## The edge
 
-The supervisor ([supervisor.c](../supervisor/supervisor.c), "Sentinel") gives this process the receive side of one endpoint, 64 KiB of private heap, a request window it can only read and a reply window only it can write. It has no device, no storage, no network and no endpoint to any other service. Only the Open Runtime holds the calling side.
+The supervisor ([wiring.rs](../supervisor/wiring.rs)) gives this process the receive side of one endpoint, 64 KiB of private heap, a request window it can only read and a reply window only it can write. It has no device, no storage, no network and no endpoint to any other service. Only the Open Runtime holds the calling side.
 
 A request is a frame in the request window, announced by an IPC message with its sequence number, length and CRC-32 ([common.rs](common.rs)). [process.rs](process.rs) copies the frame out of the shared window before looking at it and passes it to [engine.rs](engine.rs). A frame that does not match what was announced, does not decode exactly, or carries a field the operation does not expect is answered `BAD!`.
 
 The Open Runtime's side is [runtime/open/policy.rs](../../runtime/open/policy.rs) with [client.rs](client.rs). It fails closed: no answer, an answer to another question, a verdict word that is not one of the four, or output that does not match its CRC is a refusal (`Deny`, `EACCES`, "this command needs `system`"). A request too big for the window, or a path over 4 KiB, is refused without being sent (and without the once-a-boot `policy: no valid answer from the Sentinel` line). A manifest over 2 KiB is sent as no manifest: the minimal profile.
 
-The supervisor refuses a whole catalog that has an Open Runtime and no Sentinel (one from before this component), so the boot falls back to the next catalog and in the end the factory's ([supervisor.c](../supervisor/supervisor.c) `parse`).
+The supervisor refuses a whole catalog that has an Open Runtime and no Sentinel (one from before this component), so the boot falls back to the next catalog and in the end the factory's ([package.rs](../supervisor/package.rs)).
 
 The Sentinel changes its consent store before it replies. If the reply is lost, the stub asks for the store as it stands (`OP_EXPORT`), so `/data/.grants` says what is enforced; with no answer at all it keeps the text it holds, which is the text it read at start until the Sentinel hands back a store, so a store that failed to load is never overwritten with an empty one.
 

@@ -3,6 +3,7 @@
 //! (storage/fogona_slot.rs, with the model of its bootloader), the supervisor's check and its
 //! request to mark a healthy slot, and the AP watchdog's decision. What the slots' records say at
 //! each write is storage/fogona_slot.rs's.
+use super::corewait::boot_watchdog::{mark_result, HELD};
 use super::corewait::fogona_start;
 use super::ota::{fixture, p256, shipped, storage_answers, system_rules, Handset, Slots};
 use super::usb_access::{turn_on, word, Cable};
@@ -12,10 +13,6 @@ use crate::protocol::*;
 use crate::storage::fogona_slot::{BootSlot, FogonaUfs};
 use crate::storage::slotwrite::{Approvals, Error, FogonaAbUpdater, FogonaSlotMedium, Sector};
 
-extern "C" {
-    fn violet_fogona_mark_result(ok: bool, answer: u32) -> u32;
-}
-const HELD: u32 = 4;
 
 type Phone = (FogonaUfs, FogonaAbUpdater);
 impl Slots for Phone {
@@ -83,7 +80,7 @@ fn run(h: &Handset<Phone>, seconds: u64, frozen: u64) -> (Option<u64>, bool) {
         if mark.due(s >= 20, s as u32) {
             let (disk, updater) = &mut *slots.borrow_mut();
             let answer = disk.healthy(updater);
-            *result = unsafe { violet_fogona_mark_result(answer.is_ok(), answer.unwrap_or(0)) };
+            *result = mark_result(answer.is_ok(), answer.unwrap_or(0));
             mark.result(answer.is_ok(), s as u32, 1);
             if *result == HELD {
                 mark.hold();

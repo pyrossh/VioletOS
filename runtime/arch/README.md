@@ -18,4 +18,4 @@ ARM64 is the only architecture. There is no `Abi` to choose from: the word is 64
 
 ## Addresses in the services
 
-The services, the supervisor and the drivers hold many device and window addresses in `u32`. That is correct only while every mapping of theirs stays below 4 GiB, which the board descriptions ([targets/board](../../targets/board/README.md)) keep. An app's addresses are always whole (`vma::Va`). seL4 has no 64 KiB frame on AArch64 (`seL4_ARM_LargePageObject` is 2 MiB), so `platform/sel4/board/memory.h` maps each window as consecutive frames of the largest size its length and alignment allow (`frame_size`).
+The services, the supervisor and the drivers hold many device and window addresses in `u32`. That is correct only while every mapping of theirs stays below 4 GiB, which the board descriptions ([targets/board](../../targets/board/README.md)) keep. An app's addresses are always whole (`vma::Va`). seL4 has no 64 KiB frame on AArch64 (`seL4_ARM_LargePageObject` is 2 MiB), so `system/supervisor/memory.rs` maps each window as consecutive frames of the largest size its length and alignment allow (`frame_size`).

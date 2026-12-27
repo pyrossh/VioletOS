@@ -412,8 +412,8 @@ def refuse_release_options(
         raise SystemExit("VIOLET_OPEN_NO_PYTHON is for developer/CI builds. A release bundles Python.")
 
 
-def usb_test_defines(environ):
-    """VIOLET_TEST_USB_PROMPTS=1, for test images only (usb_access.h): with USB access on, a
+def usb_test_options(environ):
+    """VIOLET_TEST_USB_PROMPTS=1, for test images only (usb_rules.rs): with USB access on, a
     computer may also see and answer the phone's own questions and its passcode pad. The image
     carries a mark, and the release key signs none that has it (tools/ota_bundle.py)."""
     value = environ.get("VIOLET_TEST_USB_PROMPTS", "")
@@ -424,7 +424,7 @@ def usb_test_defines(environ):
     if environ.get("VIOLET_RELEASE") == "1":
         raise SystemExit("VIOLET_TEST_USB_PROMPTS is for test images. A release never has it.")
     print("TEST IMAGE: a computer can answer this phone's own questions. Do not carry it.")
-    return ["-DFOGONA_USB_TEST_PROMPTS"]
+    return ["usb_test_prompts"]
 
 
 def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmware=None, speaker_acdb=None, speaker_profile=None, audio_bench=False, cores=8, fp_probe=False, fp_service=False, fp_radio_raw=None, gpu_firmware=None, gpu_zap_dir=None, ipa_firmware=None, firmware_source="ufs", allow_any_signed_modem=True, initfs_layout="auto"):
@@ -475,7 +475,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         raise SystemExit("VIOLET_GPU_TRIP_REHEARSAL is 1000 to 60000 millidegrees")
     if rate_diag and (not play or os.environ.get("VIOLET_RELEASE") != "0"):
         raise SystemExit("GPU rate diagnostics require an opt-in Vulkan development image")
-    usb_test = usb_test_defines(os.environ)
+    usb_test = usb_test_options(os.environ)
     usb_host = os.environ.get("VIOLET_FOGONA_USB_HOST") == "1"
     if usb_host:
         if os.environ.get("VIOLET_RELEASE") != "0" or timeout_sec <= 0 or usb_test:
@@ -522,16 +522,15 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         "-DNDEBUG",
         f"-DROOT_BYTES={ROOT_BYTES:#x}",
         f"-DVIOLET_CORES={cores}",
-        "-DVIOLET_QEMU",
-        "-DVIOLET_FOGONA",
-        f"-DVIOLET_FOGONA_TIMEOUT_SEC={timeout_sec}",
-        *usb_test,
-        *(["-DFOGONA_GPU_RATE_DIAG", "-DFOGONA_GPU_RATE_DIAG_DEV_ONLY"] if rate_diag else []),
-        *(["-DFOGONA_GPU_GOVERNOR"] if governor else []),
-        *(["-DFOGONA_GPU_VOTE_RELEASE"] if vote_release else []),
-        *([f"-DFOGONA_GPU_TRIP_REHEARSAL={trip}"] if governor and trip else []),
-        *(["-DFOGONA_USB_HOST"] if usb_host else []),
     ]
+    # What the supervisor is built with, by the names its source has.
+    daily_audio = wlan_firmware is not None
+    supervisor_options = usb_test + [name for name, has in {
+        "fogona_wlan": wlan_firmware is not None, "daily_audio": daily_audio, "fogona_audio_bench": audio_bench,
+        "fp_service": fp_service, "fogona_gpu": gpu_firmware is not None, "fogona_vulkan": gpu_firmware is not None and play,
+        "fogona_gpu_governor": governor, "fogona_gpu_vote_release": vote_release, "fogona_gpu_rate_diag": rate_diag,
+        "fogona_usb_host": usb_host}.items() if has]
+    supervisor_env = {"VIOLET_FOGONA_TIMEOUT_SEC": str(timeout_sec), "FOGONA_GPU_TRIP_REHEARSAL": str(trip if governor else 0)}
 
     def run(cmd, **kwargs):
         subprocess.run([str(c) for c in cmd], cwd=out, check=True, **kwargs)
@@ -548,30 +547,19 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         # The microphone, speakers and headphones all run on the audio DSP. A
         # Wi-Fi image without it boots fine and silently has no microphone.
         raise ValueError("a Wi-Fi image needs --audio-firmware, --speaker-acdb and --speaker-profile")
-    daily_audio = wlan_firmware is not None
+    if audio_bench and not daily_audio:
+        raise ValueError("--audio-bench requires the daily audio image")
     radio_objects = []
-    if audio_bench:
-        if not daily_audio:
-            raise ValueError("--audio-bench requires the daily audio image")
-        defines.append("-DFOGONA_AUDIO_BENCH")
-    if daily_audio:
-        defines.append("-DFOGONA_DAILY_AUDIO")
     fp_objects = []
     if fp_service:
-        defines.append("-DFOGONA_FP_SERVICE")
         fp_smc_obj = out / "component-fp_smc.c.o"
         run(common + incs + defines + [
-            "-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-I", HERE,
+            "-I", out, "-I", platform_include, "-I", HERE,
             "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-c", HERE / "fp_smc.c", "-o", fp_smc_obj,
         ])
         fp_objects.append(fp_smc_obj)
-    if gpu_firmware is not None:
-        defines.append("-DFOGONA_GPU")
-        if play:
-            defines.append("-DFOGONA_VULKAN")
     meter_enabled = bool(os.environ.get("VIOLET_METER_DIR"))
     if wlan_firmware is not None:
-        defines.append("-DFOGONA_WLAN_LOADER")
         sys.path.insert(0, str(REPO / "targets/moto-g-pure"))
         from build_supplicant import objects as supplicant_objects
         from build_ip import objects as ip_objects
@@ -584,7 +572,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
                           "-I", wlan, "-I", HERE, "-c", src_path, "-o", obj])
             radio_objects.append(obj)
         radio_objects.extend(supplicant_objects(REPO, out, common))
-        # Wide socket rings (runtime/open/net.rs `fogona_wide_sockets`, fogona_supervisor.h).
+        # Wide socket rings (runtime/open/net.rs `fogona_wide_sockets`, supervisor.rs).
         radio_objects.extend(ip_objects(REPO, out, [*common, "-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS"]))
         sys.path.insert(0, str(REPO / "services/radio"))
         from build_tls import build as radio_tls
@@ -597,7 +585,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     ]:
         obj = out / ("component-" + source.name + ".o")
         run(common + incs + defines + [
-            "-DVIOLET_COMPONENT", "-I", out, "-I", platform_include, "-I", HERE,
+            "-I", out, "-I", platform_include, "-I", HERE,
             "-std=gnu11", "-c", source, "-o", obj,
         ])
         shims.append(obj)
@@ -639,11 +627,8 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     run(rust + ["--crate-type=staticlib", "--cfg", "package_volume", REPO / "system/package-manager/volume.rs", "-o", "volume.a"])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
-    for source in (loader_dir / "strings.c", REPO / "system/supervisor/supervisor.c"):
-        run(common + incs + defines + [
-            "-I", out, "-I", platform_include, "-I", HERE,
-            "-std=gnu11", "-c", source, "-o", source.stem + ".o",
-        ])
+    run(common + incs + defines + ["-I", out, "-I", platform_include, "-std=gnu11", "-c", loader_dir / "strings.c", "-o", "strings.o"])
+    module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(run, rust, cc, incs, out, "fogona", supervisor_options, supervisor_env)
     (out / "root.ld").write_text(
         "ENTRY(_start)\nSECTIONS { . = 0x100000; .image : { KEEP(*(.entry)) *(.text*) *(.rodata*) "
         ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
@@ -651,6 +636,8 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     )
     run([
         ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld",
+        # What the USB host's worker calls in the supervisor.
+        *([f"-u{name}" for name in ("serial_ms", "serial_wait", "serial_permitted")] if usb_host else []),
         "supervisor-entry.o", "supervisor.o", "strings.o", *(["usb_host.o"] if usb_host else []), "volume.a",
         "catalog.o", "package-verify.o", "verify-crypto.o", build_crypto(REPO, out, common)[1],
         "-o", "root.elf",
@@ -1043,7 +1030,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     image_bytes = image_bytes[:72] + hashlib.sha256(image_bytes).digest() + image_bytes[104:]
     verify_touch(image_bytes, touch_bytes)
     if (b"VIOLETUSBTESTIMAGE" in image_bytes) != bool(usb_test):
-        raise SystemExit("Only a test image has usb_access.h's FG_USB_TEST_MARK, and each has it.")
+        raise SystemExit("Only a test image has usb_rules.rs's TEST_MARK, and each has it.")
     sys.path.insert(0, str(REPO / "tools"))
     from ota_bundle import games_key as pinned_games_key
     pinned = pinned_games_key(image_bytes)

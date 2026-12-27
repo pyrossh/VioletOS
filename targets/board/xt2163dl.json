@@ -244,21 +244,13 @@
       "pa": "0x10000000",
       "va": "0x09000000",
       "bits": 12,
-      "frames": 1,
+      "frames": 2,
       "rights": "rw"
     },
     {
       "owner": "supervisor",
       "pa": "0x10001000",
       "va": "0x09701000",
-      "bits": 12,
-      "frames": 1,
-      "rights": "rw"
-    },
-    {
-      "owner": "touch",
-      "pa": "0x10001000",
-      "va": "0x09001000",
       "bits": 12,
       "frames": 1,
       "rights": "rw"
@@ -286,6 +278,22 @@
       "bits": 12,
       "frames": 1,
       "rights": "rw"
+    },
+    {
+      "owner": "power",
+      "pa": "0x10006000",
+      "va": "0x09004000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "r"
+    },
+    {
+      "owner": "radio",
+      "pa": "0x10006000",
+      "va": "0x09000000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "r"
     },
     {
       "owner": "supervisor",
@@ -336,7 +344,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "audio",
       "pa": "0x10010000",
       "va": "0x09000000",
       "bits": 12,
@@ -360,7 +368,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "display",
       "pa": "0x10205000",
       "va": "0x09822000",
       "bits": 12,
@@ -380,23 +388,7 @@
       "pa": "0x10228000",
       "va": "0x09716000",
       "bits": 12,
-      "frames": 1,
-      "rights": "r"
-    },
-    {
-      "owner": "supervisor",
-      "pa": "0x10229000",
-      "va": "0x09717000",
-      "bits": 12,
-      "frames": 1,
-      "rights": "r"
-    },
-    {
-      "owner": "supervisor",
-      "pa": "0x1022a000",
-      "va": "0x09718000",
-      "bits": 12,
-      "frames": 1,
+      "frames": 3,
       "rights": "r"
     },
     {
@@ -404,15 +396,7 @@
       "pa": "0x10460000",
       "va": "0x09714000",
       "bits": 12,
-      "frames": 1,
-      "rights": "rw"
-    },
-    {
-      "owner": "supervisor",
-      "pa": "0x10461000",
-      "va": "0x09715000",
-      "bits": 12,
-      "frames": 1,
+      "frames": 2,
       "rights": "rw"
     },
     {
@@ -424,7 +408,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "audio",
       "pa": "0x11007000",
       "va": "0x09004000",
       "bits": 12,
@@ -432,7 +416,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "audio",
       "pa": "0x11220000",
       "va": "0x09010000",
       "bits": 12,
@@ -448,7 +432,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "camera",
       "pa": "0x11c10000",
       "va": "0x09020000",
       "bits": 12,
@@ -456,7 +440,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "power",
       "pa": "0x11c50000",
       "va": "0x09003000",
       "bits": 12,
@@ -488,7 +472,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "display",
       "pa": "0x14003000",
       "va": "0x09821000",
       "bits": 12,
@@ -504,15 +488,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
-      "pa": "0x1400b000",
-      "va": "0x09820000",
-      "bits": 12,
-      "frames": 1,
-      "rights": "r"
-    },
-    {
-      "owner": "context",
+      "owner": "display",
       "pa": "0x1400b000",
       "va": "0x09820000",
       "bits": 12,
@@ -528,7 +504,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "open_rt",
       "pa": "0x1400d000",
       "va": "0x09804000",
       "bits": 12,
@@ -536,7 +512,7 @@
       "rights": "r"
     },
     {
-      "owner": "context",
+      "owner": "display",
       "pa": "0x14014000",
       "va": "0x09823000",
       "bits": 12,
@@ -584,7 +560,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "supervisor",
       "pa": "0x180b1000",
       "va": "0x09705000",
       "bits": 12,
@@ -608,7 +584,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "camera",
       "pa": "0x1a000000",
       "va": "0x09000000",
       "bits": 12,
@@ -616,7 +592,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "camera",
       "pa": "0x1a002000",
       "va": "0x09001000",
       "bits": 12,
@@ -624,7 +600,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "camera",
       "pa": "0x1a040000",
       "va": "0x09010000",
       "bits": 12,
@@ -632,7 +608,7 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "camera",
       "pa": "0x1a050000",
       "va": "0x09018000",
       "bits": 12,
@@ -640,75 +616,299 @@
       "rights": "rw"
     },
     {
-      "owner": "context",
+      "owner": "radio",
       "pa": "0x42000000",
       "va": "0x09800000",
-      "bits": 20,
-      "frames": 4,
-      "rights": "rw"
-    },
-    {
-      "owner": "context",
-      "pa": "0x42400000",
-      "va": "0x09c00000",
-      "bits": 20,
-      "frames": 3,
+      "bits": 12,
+      "frames": 1792,
       "rights": "rw"
     },
     {
       "owner": "supervisor",
       "pa": "0x43c00000",
       "va": "0x0d000000",
-      "bits": 20,
-      "frames": 1,
+      "bits": 12,
+      "frames": 512,
       "rights": "rw"
     },
     {
-      "owner": "supervisor",
-      "pa": "0x43d00000",
-      "va": "0x0d100000",
-      "bits": 20,
-      "frames": 1,
-      "rights": "rw"
-    },
-    {
-      "owner": "context",
+      "owner": "radio",
       "pa": "0x43e00000",
       "va": "0x09400000",
-      "bits": 20,
-      "frames": 2,
+      "bits": 12,
+      "frames": 512,
       "rights": "r"
     },
     {
-      "owner": "supervisor",
-      "pa": "0x79450000",
-      "va": "0x07900000",
-      "bits": 16,
+      "owner": "app_11",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "app_12",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "app_13",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "app_14",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "audio",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "bt",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "camera",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
       "frames": 1,
       "rights": "rw"
     },
     {
       "owner": "display",
-      "pa": "0x79460000",
-      "va": "0x08010000",
-      "bits": 16,
-      "frames": 70,
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
       "rights": "rw"
     },
     {
-      "owner": "context",
-      "pa": "0xc0000000",
-      "va": "0x10000000",
-      "bits": 24,
-      "frames": 6,
-      "rights": "r"
+      "owner": "files",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "launcher",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "net",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "open_rt",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "packages",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "power",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "procmgr",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "radio",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "runtime",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "sentinel",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
     },
     {
       "owner": "storage",
-      "pa": "0xe0400000",
-      "va": "0x0a010000",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
       "bits": 12,
-      "frames": 17,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "supervisor",
+      "pa": "0x43ffe000",
+      "va": "0x0bffe000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "touch",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "usb_diag",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "wifi",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "worker_display",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "worker_packages",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "worker_power",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "worker_radio",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "worker_storage",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "worker_touch",
+      "pa": "0x43ffe000",
+      "va": "0x003ff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "rw"
+    },
+    {
+      "owner": "power",
+      "pa": "0x43fff000",
+      "va": "0x09fff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "r"
+    },
+    {
+      "owner": "supervisor",
+      "pa": "0x43fff000",
+      "va": "0x09fff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "r"
+    },
+    {
+      "owner": "touch",
+      "pa": "0x43fff000",
+      "va": "0x09fff000",
+      "bits": 12,
+      "frames": 1,
+      "rights": "r"
+    },
+    {
+      "owner": "display",
+      "pa": "0x79450000",
+      "va": "0x08000000",
+      "bits": 12,
+      "frames": 1136,
+      "rights": "rw"
+    },
+    {
+      "owner": "supervisor",
+      "pa": "0x79450000",
+      "va": "0x07900000",
+      "bits": 12,
+      "frames": 16,
       "rights": "rw"
     }
   ]

@@ -35,7 +35,7 @@ mod ota;
 
 /// The Open Runtime, as the scene and the badges know it.
 pub const OPEN: u32 = OPEN_COMPONENT;
-/// Runtime's workers call with this badge (supervisor.c `workers`).
+/// Runtime's workers call with this badge (wiring.rs `workers`).
 pub const RUNTIME_BADGE: u32 = 3;
 /// The Bluetooth service (component 23, AArch64): it asks for the pairing
 /// prompt itself (runtime/protocol.rs BLUETOOTH_COMPONENT).

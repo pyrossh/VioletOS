@@ -28,6 +28,10 @@ pub const ALL_RIGHTS: u32 = 15;
 /// How a page is mapped (seL4_ARM_VMAttributes).
 pub const CACHED: u32 = 3;
 pub const EXECUTE_NEVER: u32 = 4;
+/// `CACHED` without the parity bit, which means nothing on AArch64.
+pub const CACHEABLE: u32 = 1;
+/// The reason to refuse a mapping: a page table above it is missing (seL4_FailedLookup).
+pub const FAILED_LOOKUP: Error = 6;
 
 /// The most words a message has (seL4_MsgMaxLength).
 pub const MOST_WORDS: usize = 120;
@@ -126,10 +130,22 @@ pub unsafe fn send(to: Cap, tag: Tag, regs: Regs) {
 pub unsafe fn signal(notification: Cap) {
     trap(SYS_SEND, notification, Tag(0), [0; 4]);
 }
+/// The same without a fault if the capability has been deleted meanwhile.
+#[inline(always)]
+pub unsafe fn try_signal(notification: Cap) {
+    trap(SYS_NBSEND, notification, Tag(0), [0; 4]);
+}
 /// Let another thread of this priority run.
 #[inline(always)]
 pub unsafe fn yield_now() {
     trap(SYS_YIELD, 0, Tag(0), [0; 4]);
+}
+/// A character on the kernel's console, if it has one (the boards that are brought up by it).
+#[inline(always)]
+pub unsafe fn debug_put(character: u8) {
+    if SYS_DEBUG_PUT != 0 {
+        trap(SYS_DEBUG_PUT, character as u64, Tag(0), [0; 4]);
+    }
 }
 
 // ---- Operations on kernel objects ----
@@ -162,7 +178,11 @@ pub struct Slot {
 
 /// Make one object of 2^bits (where the type has a choice) in an empty slot of `root`.
 pub unsafe fn retype(untyped: Cap, object: u32, bits: u32, root: Cap, slot: u64) -> Error {
-    operate(untyped, UNTYPED_RETYPE, [root], [object as u64, bits as u64, 0, 0, slot, 1]).0
+    retype_many(untyped, object, bits, root, slot, 1)
+}
+/// Make `count` of them, in the empty slots from `first`: `RETYPE_MOST` at a time.
+pub unsafe fn retype_many(untyped: Cap, object: u32, bits: u32, root: Cap, first: u64, count: usize) -> Error {
+    operate(untyped, UNTYPED_RETYPE, [root], [object as u64, bits as u64, 0, 0, first, count as u64]).0
 }
 pub unsafe fn cnode_copy(to: Slot, from: Slot, rights: u32) -> Error {
     operate(to.root, CNODE_COPY, [from.root], [to.index, to.depth as u64, from.index, from.depth as u64, rights as u64]).0
@@ -265,12 +285,39 @@ pub unsafe fn tcb_resume(tcb: Cap) -> Error {
     operate(tcb, TCB_RESUME, [], []).0
 }
 
+/// Change what a thread may do (FLAG_TIMER): its flags afterwards.
+pub unsafe fn tcb_set_flags(tcb: Cap, clear: u64, set: u64) -> Result<u64, Error> {
+    match operate(tcb, TCB_SET_FLAGS, [], [clear, set]) {
+        (0, regs) => Ok(regs[0]),
+        (error, _) => Err(error),
+    }
+}
+
+/// The capability to an interrupt, in an empty slot.
+pub unsafe fn irq_handler(control: Cap, irq: u32, to: Slot) -> Error {
+    operate(control, IRQ_HANDLER, [to.root], [irq as u64, to.index, to.depth as u64]).0
+}
+/// The same for one that comes on an edge or a level, on `core` (where the kernel runs several).
+pub unsafe fn irq_handler_trigger(control: Cap, irq: u32, edge: bool, to: Slot, core: u32) -> Error {
+    match IRQ_HANDLER_TRIGGER_CORE {
+        0 => operate(control, IRQ_HANDLER_TRIGGER, [to.root], [irq as u64, edge as u64, to.index, to.depth as u64]).0,
+        label => operate(control, label, [to.root], [irq as u64, edge as u64, to.index, to.depth as u64, core as u64]).0,
+    }
+}
 /// Let the interrupt come again: the kernel holds it back after each one.
 pub unsafe fn irq_ack(handler: Cap) -> Error {
     operate(handler, IRQ_ACK, [], []).0
 }
 pub unsafe fn irq_set_notification(handler: Cap, notification: Cap) -> Error {
     operate(handler, IRQ_SET_NOTIFICATION, [notification], []).0
+}
+
+/// A call to the firmware (the secure monitor) with these registers, and its answer in them. Only
+/// the call the capability is badged with, if it is, and only by a kernel built to allow it.
+pub unsafe fn smc(monitor: Cap, registers: [u64; 8]) -> (Error, [u64; 8]) {
+    let (error, r) = operate(monitor, SMC_CALL, [], registers);
+    let b = buffer();
+    (error, [r[0], r[1], r[2], r[3], (*b).words[4], (*b).words[5], (*b).words[6], (*b).words[7]])
 }
 
 /// Map a page for a process. Read-only unless `writable`; executable only with `exec` and never
@@ -283,6 +330,7 @@ pub unsafe fn map(frame: Cap, vspace: Cap, va: u64, writable: bool, cached: bool
 // ---- The generic timer ----
 
 /// The virtual counter, which every core and process reads alike.
+#[cfg(not(sel4_clock))]
 #[inline(always)]
 pub fn counter() -> u64 {
     let count: u64;
@@ -291,6 +339,7 @@ pub fn counter() -> u64 {
     count
 }
 /// Its steps in a second.
+#[cfg(not(sel4_clock))]
 #[inline(always)]
 pub fn counter_frequency() -> u64 {
     let hz: u64;
@@ -298,3 +347,70 @@ pub fn counter_frequency() -> u64 {
     unsafe { core::arch::asm!("mrs {}, cntfrq_el0", out(reg) hz, options(nomem, nostack, preserves_flags)) };
     hz
 }
+
+/// The tests' clock.
+#[cfg(sel4_clock)]
+mod clock {
+    extern "C" {
+        fn sel4_clock(frequency: bool) -> u64;
+    }
+    pub fn counter() -> u64 {
+        unsafe { sel4_clock(false) }
+    }
+    pub fn counter_frequency() -> u64 {
+        unsafe { sel4_clock(true) }
+    }
+}
+#[cfg(sel4_clock)]
+pub use clock::{counter, counter_frequency};
+
+// ---- The first thread ----
+
+/// The capabilities the kernel gives the first thread, by their places in its space.
+pub mod first {
+    use super::Cap;
+    pub const TCB: Cap = 1;
+    pub const CNODE: Cap = 2;
+    pub const VSPACE: Cap = 3;
+    pub const IRQ_CONTROL: Cap = 4;
+    pub const ASID_POOL: Cap = 6;
+    /// The secure monitor.
+    pub const SMC: Cap = 15;
+}
+/// Consecutive slots, `end` not one of them (seL4_SlotRegion).
+#[repr(C)]
+pub struct Region {
+    pub start: u64,
+    pub end: u64,
+}
+/// A piece of physical memory that nothing is made from yet (seL4_UntypedDesc).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Untyped {
+    pub address: u64,
+    pub bits: u8,
+    /// The kernel never clears it: registers, or RAM that it does not manage.
+    pub device: u8,
+    _reserved: [u8; 6],
+}
+/// What the kernel tells the first thread (seL4_BootInfo).
+#[repr(C)]
+pub struct BootInfo {
+    _extra: u64,
+    _node: u64,
+    pub cores: u64,
+    _io_tables: u64,
+    pub buffer: *mut Buffer,
+    pub empty: Region,
+    _regions: [Region; 5],
+    _cnode: [u64; 2],
+    pub untyped: Region,
+    /// One for each slot of `untyped`.
+    pub untypeds: [Untyped; BOOT_UNTYPEDS],
+}
+// Where libsel4 has them (sel4_numbers.py checks its side).
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(BootInfo, cores) == 16 && offset_of!(BootInfo, buffer) == 32 && offset_of!(BootInfo, empty) == 40);
+    assert!(offset_of!(BootInfo, untyped) == 152 && offset_of!(BootInfo, untypeds) == 168 && size_of::<Untyped>() == 16);
+};

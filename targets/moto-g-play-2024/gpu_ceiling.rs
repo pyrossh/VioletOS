@@ -1,4 +1,4 @@
-//! The GPU service's reading of the page gpu_ceiling.h writes.
+//! The GPU service's reading of the page gpu_guard.rs writes.
 use super::governor::{Level, BASE, TOP};
 
 pub const HZ: u64 = 19_200_000;
@@ -61,7 +61,7 @@ mod tests {
             assert_eq!(ceiling(&p, T), if raw < 650 { 2 } else { BASE });
         }
     }
-    /// What gpu_ceiling.h writes: test_gpu_ceiling.c checks the same words.
+    /// What gpu_guard.rs writes: fogona.rs checks the same words.
     #[test]
     fn the_supervisors_own_page_is_understood() {
         let p = [106, 0x47434c31, 2, 0, 45_000, 0x2001c2, 1, 518_400_000, 0, 19_200_000, 16_667, 50_000, 1500, 33_000, 0, 1];

@@ -327,9 +327,9 @@ class ParkingTests(unittest.TestCase):
 
     def test_the_gpus_badge_is_the_supervisors(self):
         sys_rs = (ROOT / 'runtime/open/sys.rs').read_text()
-        supervisor = (ROOT / 'system/supervisor/supervisor.c').read_text()
+        supervisor = (ROOT / 'system/supervisor/layout.rs').read_text()
         bit = re.search(r'pub const GPU_BADGE: u32 = 1 << (\d+);', sys_rs)[1]
-        self.assertRegex(supervisor, r'OPEN_GPU_BADGE\s*=?\s*\(?1u?\s*<<\s*' + bit + r'\b')
+        self.assertIn(f'pub const OPEN_GPU_BADGE: u64 = 1 << {bit};', supervisor)
         self.assertRegex(sys_rs, r'pub const NOTIFY_BADGES: u32 = [^;]*\bGPU_BADGE\b')
 
     def test_a_program_that_ends_gives_the_gpu_up_first(self):

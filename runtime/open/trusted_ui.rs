@@ -282,7 +282,7 @@ fn cable_touched(now: u64) -> bool {
 }
 /// How many seconds that lasts yet.
 fn cable_wait(now: u64) -> u64 {
-    // the Moto G Play's worker counts them (usb_access.h FG_USB_TOUCHES)
+    // the Moto G Play's worker counts them (usb_rules.rs TOUCHES)
     #[cfg(fogona_board)]
     st().cable.seen(unsafe { (0x0950_0000 as *const u32).add(56).read_volatile() }, now);
     st().cable.wait(now)

@@ -11,7 +11,7 @@ moto: setup
 # supervisor, services and apps, with verified boot, in build/sel4/qemu-aarch64.
 qemu-image: setup
 	$(PYTHON) tools/build_sel4.py qemu
-# The QEMU kernel alone, which the host tests compile the supervisor's C against.
+# The QEMU kernel alone, whose headers the host tests take the kernel's numbers from.
 .PHONY: kernel
 kernel: setup
 	$(PYTHON) tools/build_sel4.py kernel
@@ -234,8 +234,6 @@ test-moto-radio: moto
 	HOST_RUSTC="$(HOST_RUSTC)" $(PYTHON) targets/moto-g-pure/test_supplicant.py
 	"$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_history.rs -o build/sel4/moto-aarch64/test-history
 	build/sel4/moto-aarch64/test-history
-	$(CC) -std=c11 -Wall -Wextra -Werror targets/moto-g-pure/test_radio_memory.c -o build/sel4/moto-aarch64/test-radio-memory
-	build/sel4/moto-aarch64/test-radio-memory
 	VIOLET_TEST_WIFI_BUNDLE="$(abspath build/sel4/moto-aarch64/wifi-firmware.bin)" VIOLET_TEST_WLAN_IMAGE="$(abspath $(MOTO_WIFI_STOCK)/WIFI_RAM_CODE_soc1_0_1_1.bin)" "$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_radio.rs -o build/sel4/moto-aarch64/test-radio
 	build/sel4/moto-aarch64/test-radio
 

@@ -50,11 +50,11 @@ use proto::*;
 use sys::{Object, PAGE, PAGE_OBJECT, POOL_BITS, POOL_PAGES};
 
 pub const HEAP_PAGES: usize = sys::HEAP_PAGES;
-/// The Open Runtime's badge on this endpoint (supervisor.c OPEN_RUNTIME_BADGE).
+/// The Open Runtime's badge on this endpoint (layout.rs OPEN_RUNTIME_BADGE).
 const OPEN_RUNTIME: u32 = 9;
 /// Kernel objects per app: 4 MiB on the handsets, whose apps may map up to
 /// about 2 GiB (an app's page tables alone take 4 KiB per 2 MiB;
-/// supervisor.c OPEN_KERNEL_BITS); 2 MiB on QEMU (about 1 GiB mapped, for
+/// layout.rs OPEN_KERNEL_BITS); 2 MiB on QEMU (about 1 GiB mapped, for
 /// twelve apps from the 32 MiB its kernel memory gives).
 /// (Not 2 MiB there for more processes: with it a browser's render process
 /// ran out of page tables at 250 MiB resident, its layout being sparse.)
@@ -93,7 +93,7 @@ pub fn panicked() -> ! {
         extern "C" {
             static image_end: u8;
         }
-        // The code's start (component.ld) and the stack's top (supervisor.c OPEN_STACK_TOP).
+        // The code's start (component.ld) and the stack's top (layout.rs OPEN_STACK_TOP).
         const CODE: usize = 0x10_0000;
         const STACK_TOP: usize = 0x02c0_0000;
         let end = core::ptr::addr_of!(image_end) as usize;

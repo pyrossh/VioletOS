@@ -207,7 +207,7 @@ fn a_prompt_over_the_app_shows_its_last_frame_with_the_layer() {
     assert!(f.ready && !f.layer);
 }
 
-/// The phone's display memory (supervisor.c display_iommu): the
+/// The phone's display memory (engine.rs): the
 /// bootloader's framebuffer and the two surfaces.
 const RANGES: [(u32, u32); 3] = [(0x7945_0000, 0x00fb_0000), (0xc600_0000, 720 * 1600 * 4 + 4096), (0xc680_0000, 720 * 1600 * 4 + 4096)];
 const TABLE_PA: u32 = 0x40ce_0000;
@@ -300,7 +300,7 @@ fn before_a_rebuild_the_display_ports_go_back_to_physical_and_the_table_is_dropp
     }
     assert_eq!(m4u::enable(&mut mmu, &mut larb, TABLE_PA, 0x40cf_0000), 0xf);
     (mmu.writes.clear(), larb.writes.clear());
-    // The supervisor then frees the table's memory (supervisor.c dismantle):
+    // The supervisor then frees the table's memory (wiring.rs dismantle):
     // the M4U must not walk it.
     assert_eq!(m4u::disable(&mut mmu, &mut larb), 0, "a display port still translates");
     assert_eq!(larb.writes.len(), 4, "only the display's ports are written");

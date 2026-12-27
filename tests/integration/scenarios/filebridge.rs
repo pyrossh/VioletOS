@@ -388,7 +388,8 @@ fn the_open_runtime_holds_no_storage_capability() {
     // volume.rs and update.rs, which it serves) names neither Runtime's
     // endpoint nor Storage's window; the supervisor maps that window into
     // the bridge instead of the Open Runtime whenever the bridge runs, gives
-    // the bridge alone a Runtime endpoint for Storage's lane, and Runtime
+    // the bridge alone a Runtime endpoint for Storage's lane (both in
+    // system/supervisor/test_supervisor.py), and Runtime
     // refuses that lane to the Open Runtime while the bridge runs
     // (runtime/process.rs `the_file_bridge_asks_for_storage_only`).
     let runtime = include_str!("../../../runtime/open/mod.rs");
@@ -401,19 +402,10 @@ fn the_open_runtime_holds_no_storage_capability() {
     ] {
         assert!(!src.contains("SLOT_RUNTIME") && !src.contains("STORAGE_WINDOW") && !src.contains("0x0913"), "{name} reaches Storage itself");
     }
-    let supervisor = include_str!("../../../system/supervisor/supervisor.c");
-    assert!(supervisor.contains(
-        "      if (files_run())\n        map_shared(frame, &procs[FILES].task, FILES_STORAGE_WINDOW + i * PAGE, seL4_AllRights);\n      else\n        map_shared(frame, t, 0x09130000 + i * PAGE, seL4_AllRights);"
-    ));
-    assert!(supervisor.contains("grant(&procs[FILES].task, FILES_SLOT_RUNTIME, procs[RUNTIME].ep, FILES_RUNTIME_BADGE, false);"));
     // No catalog has an Open Runtime without it: catalog.rs, a_catalog_has_every_component_that_others_need.
     // What the bridge asks lies in a page that Runtime, which calls Storage for
     // it, does not have, and Storage looks nowhere else (turn.rs; as `rung` in
     // tests/integration/storage does).
-    assert_eq!(supervisor.matches("STORAGE_TURN,").count(), 1);
-    assert!(supervisor.contains(
-        "    map_shared(turn, &procs[STORAGE].task, STORAGE_TURN, seL4_AllRights);\n    if (files_run()) map_shared(turn, &procs[FILES].task, FILES_TURN, seL4_AllRights);\n  }"
-    ));
     let storage = include_str!("../../../services/storage/storage.rs");
     assert!(storage.contains("let asked = badge == RUNTIME_WORKER && unsafe { &*TURN }.serve(|words| {"));
     for (what, times) in [("data().asked(", 1), ("data().apps(", 0), ("(APP_WINDOW,", 1), ("Caller::Runtime", 0)] {

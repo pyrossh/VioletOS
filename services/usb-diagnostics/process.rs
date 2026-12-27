@@ -546,7 +546,7 @@ pub fn run() -> ! {
                 send(&out, len);
             }
             // SMP (AArch64 loader): each core's PSCI CPU_ON answer, its "UP" mark
-            // and how far its entry got (supervisor.c words 96-127).
+            // and how far its entry got (targets/moto-g-pure/supervisor.rs, words 96-127).
             (0xc0, 0x5b, 0, 0) => {
                 // One EP0 packet (64 bytes): the eight answers, then a bit per
                 // core that came up ("UP", and "MM" eight bits on), then four
@@ -569,7 +569,7 @@ pub fn run() -> ! {
                 }
                 send(&out, len);
             }
-            // SMP notes, raw (supervisor.c words 128-255): page p is "VCR" and p,
+            // SMP notes, raw (words 128-255): page p is "VCR" and p,
             // then fourteen words from note 14p (ten pages hold all 128).
             (0xc0, 0x5c, 0, page) if page < 10 => {
                 let mut out = [0; 60];
@@ -582,7 +582,7 @@ pub fn run() -> ! {
                 }
                 send(&out, len);
             }
-            // The live memory reservations the loader saw (supervisor.c words
+            // The live memory reservations the loader saw (words
             // 256-383, loader.c reserved_handoff): page p is "VRS" and p, then
             // fourteen words from word 14p (ten pages hold all 128).
             (0xc0, 0x5d, 0, page) if page < 10 => {
@@ -596,7 +596,7 @@ pub fn run() -> ! {
                 }
                 send(&out, len);
             }
-            // The AArch64 handset's boot-slot mark (supervisor.c mark_running_slot):
+            // The AArch64 handset's boot-slot mark (hooks.rs mark_slot):
             // the loader's "SL" word, Storage's status, the attempts, whether it
             // wrote, the slot, misc's record as read and its slot halfwords after.
             (0xc0, 0x5a, 0, 0) => {
@@ -669,7 +669,7 @@ pub fn run() -> ! {
             // the frame budget, the hardware layer and the display engine's
             // registers, 16 words per request selected by the index.
             // Index 64: the supervisor's record of the M4U, on the page after
-            // it (supervisor.c m4u_state, 0x0920a000).
+            // it (engine.rs, 0x0920a000).
             (0xc0, 0x46, 0, page) if page < 32 || page == 64 => {
                 let mut out = [0; 64];
                 let src = (0x09209000 + usize::from(page) * 64) as *const u32;

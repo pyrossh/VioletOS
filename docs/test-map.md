@@ -125,8 +125,8 @@ sysui.rs and Display's trusted.rs and server.rs (every rule: the passcode, its b
 
 | Assertion | Now |
 | --- | --- |
-| An older version is refused before anything is switched | **QEMU** boot 1 (old.vota through Settings, supervisor.c and verify.rs); Host `ota::the_supervisors_own_check_applies_the_builds_floor_and_the_read_back_digest` (verify.rs `ota_verify` as the image builds it, floor 4) and `older_forged_and_foreign_bundles_are_refused_and_nothing_changes` (real P-256) |
-| A bundle whose image is not the one its manifest signed is refused | **QEMU** boot 1 (forged.vota); Host, both tests above (also: a forged signature, an untrusted key, another device's bundle, an image too large, a raised version field). That supervisor.c passes the read-back digest on apply: QEMU only |
+| An older version is refused before anything is switched | **QEMU** boot 1 (old.vota through Settings, supervisor.rs and verify.rs); Host `ota::the_supervisors_own_check_applies_the_builds_floor_and_the_read_back_digest` (verify.rs `ota_verify` as the image builds it, floor 4) and `older_forged_and_foreign_bundles_are_refused_and_nothing_changes` (real P-256) |
+| A bundle whose image is not the one its manifest signed is refused | **QEMU** boot 1 (forged.vota); Host, both tests above (also: a forged signature, an untrusted key, another device's bundle, an image too large, a raised version field). That supervisor.rs passes the read-back digest on apply: QEMU only |
 | A signed version 2 is installed into slot B by Settings over HTTPS; B is staged as a trial; slot B holds the image that was sent | **QEMU** boot 1; Host `ota::a_signed_update_is_staged_boots_as_a_trial_and_is_marked` |
 | The trial boots from B and the supervisor marks it successful | **QEMU** boot 2; Host, same test |
 | B stays the boot slot once proven | Host, same test |
@@ -162,7 +162,7 @@ Main's app-drawn lock was replaced by the trusted UI's when the branches merged;
 
 These came before the waves, or are host-only, and stay as separate local targets outside the loop: `test-emulator`, `test-isolation`, `test-audio`, `test-open`, `test-memory`, `test-ladybird`, `test-wifi-app`, `test-open-apps`, `test-shield`, `test-shield-unit`, the handset targets, and from wave 1 the host-only `test-net-lwip`, `test-radio-tls`, `test-storage-long`, `test-wpa`, `test-sae`.
 
-`test-packages` and `test-packages-floor` (wave 1, QEMU: a patched, unsigned or foreign-signed Radio must not boot; one below the rollback floor must not boot) are boot-path tests, each with its own staged catalog and image build. They stay local targets **outside the loop**: folding them into test_system.py would add an image build each. What the loop does cover: the refusals themselves, decided by `system/package-manager/verify.rs`, which `make test-unit` tests with the real BearSSL (`test_verify.sh`). What it does not: that supervisor.c's `valid_package` calls the verifier when it starts a component, acts on its answer and passes the floor. Run `make test-packages test-packages-floor` after changing supervisor.c's package path.
+`test-packages` and `test-packages-floor` (wave 1, QEMU: a patched, unsigned or foreign-signed Radio must not boot; one below the rollback floor must not boot) are boot-path tests, each with its own staged catalog and image build. They stay local targets **outside the loop**: folding them into test_system.py would add an image build each. What the loop does cover: the refusals themselves, decided by `system/package-manager/verify.rs`, which `make test-unit` tests with the real BearSSL (`test_verify.sh`). What it does not: that supervisor.rs's `valid_package` calls the verifier when it starts a component, acts on its answer and passes the floor. Run `make test-packages test-packages-floor` after changing supervisor.rs's package path.
 
 ## What only a real kernel shows, and the handset's boot
 

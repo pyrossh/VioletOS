@@ -3,7 +3,7 @@
 The handset takes `moto-package bundle-push=NAME < FILE.vbdl` over USB: USB
 Diagnostics fills a 64 KiB window and a control page, and the Open Runtime
 appends each block (runtime/open/mod.rs `usb_installs`). In QEMU the same
-window is guest memory at 0x49100000 (system/supervisor/supervisor.c, the
+window is guest memory at 0x49100000 (system/supervisor/supervisor.rs, the
 device table), and tools/run.py shares the guest's RAM with the Mac, so this
 writes the window itself:
 

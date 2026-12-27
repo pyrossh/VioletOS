@@ -52,26 +52,4 @@ PUBLISHER
   with tempfile.TemporaryDirectory()as tmp:
    p=Path(tmp);(p/'test.rs').write_text(harness);subprocess.run([rustc,'--test',p/'test.rs','-o',p/'test'],check=True);subprocess.run([p/'test'],check=True)
 
- def test_actual_usb_seqlock_is_bounded_and_fail_closed(self):
-  text=(HERE/'fogona_supervisor.h').read_text();helper=block(text,'static bool fg_gpu_rate_snapshot(')
-  self.assertIn('if (glass && fg_gpu_rate_snapshot(',text)
-  # Fake only volatile handoff reads, enabling deterministic concurrent-publication cases.
-  helper=helper.replace('src[0]','edge(src,0)').replace('src[i]','edge(src,i)')
-  c=r'''
-#include <stdint.h>
-#include <stdbool.h>
-#include <assert.h>
-#include <string.h>
-static unsigned calls,mode;
-static uint32_t edge(const volatile uint32_t*p,unsigned i){calls++;assert(i<12);if(mode&&i==0)return calls*2;return p[i];}
-HELPER
-int main(void){uint32_t src[12]={2,0x43505231,1,17,0,0,123,19200,320000,1,0,0},out[12];
- assert(fg_gpu_rate_snapshot(src,out));assert(!memcmp(src,out,sizeof src));
- for(unsigned n=0;n<3;n++){src[0]=n;calls=0;if(n==2)src[1]=0;assert(!fg_gpu_rate_snapshot(src,out));assert(calls<=56);for(unsigned i=0;i<12;i++)assert(!out[i]);}
- src[0]=2;src[1]=0x43505231;mode=1;calls=0;assert(!fg_gpu_rate_snapshot(src,out));assert(calls==56);for(unsigned i=0;i<12;i++)assert(!out[i]);
-}
-'''.replace('HELPER',helper)
-  with tempfile.TemporaryDirectory()as tmp:
-   p=Path(tmp);(p/'test.c').write_text(c);subprocess.run([os.environ.get('CC') or 'cc','-O2','-fsanitize=address,undefined',p/'test.c','-o',p/'test'],check=True);subprocess.run([p/'test'],check=True)
-
 if __name__=='__main__':unittest.main()

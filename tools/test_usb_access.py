@@ -2,7 +2,7 @@
 when the phone keeps it out, and that a phone nobody has set up still takes its key.
 
 fogona-host and moto-package are built from their own sources against a pretend phone
-(fake_usb/fake_phone.c), which refuses by the USB worker's own check. No USB, no libusb.
+(fake_usb/fake_phone.rs), which refuses by the USB worker's own check. No USB, no libusb.
 """
 import contextlib
 import importlib.machinery
@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import locomo_usb_sync as locomo  # noqa: E402
 import moto  # noqa: E402
+from run_unit_tests import resolve_rustc  # noqa: E402
 import usb_access as say  # noqa: E402
 import violet_dev  # noqa: E402
 
@@ -41,12 +42,13 @@ def setUpModule():
     global BUILD, FOGONA, PACKAGE
     BUILD = tempfile.TemporaryDirectory()
     out = Path(BUILD.name)
-    FOGONA, PACKAGE = out / "fogona-host", out / "moto-package"
+    FOGONA, PACKAGE, phone = out / "fogona-host", out / "moto-package", out / "libphone.a"
+    subprocess.run([resolve_rustc(os.environ.get("HOST_RUSTC")), "--edition=2021", "--crate-type=staticlib", "-Cpanic=abort", "-Cdebuginfo=0",
+                    ROOT / "tools/fake_usb/fake_phone.rs", "-o", phone], check=True)
     for source, binary in ((ROOT / "targets/moto-g-play-2024/fogona_host.c", FOGONA),
                            (ROOT / "services/usb-diagnostics/host/moto_package.c", PACKAGE)):
         subprocess.run([os.environ.get("CC") or "cc", "-std=gnu11", "-O1", "-Wall", "-Wextra",
-                        "-Dusleep=fake_usleep", "-I", ROOT / "tools/fake_usb", "-I", ROOT / "targets/moto-g-play-2024",
-                        source, ROOT / "tools/fake_usb/fake_phone.c", "-o", binary], check=True)
+                        "-Dusleep=fake_usleep", "-I", ROOT / "tools/fake_usb", source, phone, "-lpthread", "-ldl", "-lm", "-o", binary], check=True)
 
 
 def tearDownModule():

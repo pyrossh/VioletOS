@@ -140,7 +140,7 @@ impl Disk {
     }
 }
 
-// ---- What the supervisor does (supervisor.c calls the same functions) ----
+// ---- What the supervisor does (supervisor.rs calls the same functions) ----
 
 const BOARD: catalog::Board = catalog::Board { moto: false, wlan_loader: false, bluetooth: true, touch_assets: None };
 fn signed(p: &[u8]) -> bool {
@@ -216,7 +216,7 @@ impl Phone {
         self.banks = BANKS.with_borrow(Banks::clone);
         out
     }
-    /// supervisor.c's restart: everything starts again from what is on the disk.
+    /// supervisor.rs's restart: everything starts again from what is on the disk.
     fn start(&mut self) {
         (self.run, self.from) = says(begin);
         self.on = true;
@@ -248,7 +248,7 @@ impl Phone {
                     change(id, Some(&package(id, version)))
                 }
                 "Remove" => change(if ask.at(1).str() == "display" { DISPLAY } else { AUDIO }, None),
-                // The rest is supervisor.c's main loop, written out: a fault, and a healthy period.
+                // The rest is supervisor.rs's main loop, written out: a fault, and a healthy period.
                 "Crash" => {
                     if p.from != 0 && says(|d| d.trial.fault_rejects()) {
                         assert!(unsafe { volume_reject(p.from) } || banks(|b| b.works_for) == 0);

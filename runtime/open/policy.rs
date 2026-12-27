@@ -49,7 +49,7 @@ pub use wire::{AccessMode, Action, AppId, Cap, Decision, Origin, CAPS, CONSENT, 
 use wire::*;
 
 /// The kernel edge: the endpoint the supervisor put in this process's CSpace
-/// and the two windows it mapped (system/supervisor/supervisor.c, "Sentinel").
+/// and the two windows it mapped (system/supervisor/supervisor.rs, "Sentinel").
 #[cfg(target_os = "none")]
 mod port {
     use super::client::Port;

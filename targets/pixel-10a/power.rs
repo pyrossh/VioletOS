@@ -22,7 +22,7 @@ use battery::{Battery, Charging};
 use mapped::Mapped;
 use regs::Regs;
 
-/// pixel_devices.h.
+/// supervisor.rs.
 static PAGES: [(u32, usize); 2] = [(keys::PINS, 0x0900_1000), (i2c::PORT, 0x0900_2000)];
 /// The battery is asked at most this often.
 const EVERY_US: u64 = 5_000_000;

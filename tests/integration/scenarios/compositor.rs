@@ -2,7 +2,7 @@
 //! through Display (the shipped system/compositor, crate::display), the band
 //! and the lock screen are out of the Open Runtime's reach, and the lock
 //! screen's touches never reach it. The Open Runtime has no mapping of
-//! scanout on the phone (supervisor.c); here it can only call Display, as
+//! scanout on the phone (supervisor.rs); here it can only call Display, as
 //! there. targets/qemu/test_system.py checks the same on the real kernel.
 use crate::display::{self, scene::H, trusted::BAND_H, ui};
 use crate::kernel::{self, WIDTH};

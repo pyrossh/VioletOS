@@ -1,5 +1,5 @@
 //! What a computer on the cable may ask of a Moto G Pure: as on the Moto G
-//! Play (targets/moto-g-play-2024/usb_access.h), everything that reads or
+//! Play (targets/moto-g-play-2024/usb_rules.rs), everything that reads or
 //! commands the phone waits for USB access in Settings. Pure, so the host
 //! tests (tests/integration/scenarios/usb_access.rs) call it too.
 use crate::protocol::{USB_CLEAR, USB_ON, USB_SETUP, USB_TAG, USB_UNLOCKED, USB_WORD};

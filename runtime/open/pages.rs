@@ -16,13 +16,13 @@ pub const PAGE_KIB: usize = PAGE >> 10;
 pub const MIB_PAGES: usize = (1 << 20) / PAGE;
 
 /// Per board, [emulator, Moto G Pure, Fogona, Pixel 10a]: the size of the process
-/// manager's CSpace (system/procmgr, which holds the pool; supervisor.c
+/// manager's CSpace (system/procmgr, which holds the pool; supervisor.rs
 /// PROCMGR_BITS, the two must agree) and the sizes, as bit counts, of the
 /// pool untypeds the supervisor places at SLOT_POOL onwards (384 MiB, then
 /// 2 GiB on each phone). The Moto G Pure's are the pieces of
 /// platform/sel4/board/moto_pool.h, in its order; one the loader found
-/// reserved on a unit arrives as an empty slot, and its pages are left out. Fogona's are the 6 pieces of targets/moto-g-play-2024/fogona_supervisor.h
-/// (`fg_pool`), the Pixel's four of 512 MiB (targets/pixel-10a/pixel_supervisor.h `pixel_pool`).
+/// reserved on a unit arrives as an empty slot, and its pages are left out. Fogona's are the 6 pieces of targets/moto-g-play-2024/devices.rs
+/// (`fg_pool`), the Pixel's four of 512 MiB (targets/pixel-10a/supervisor.rs `POOL`).
 pub const BOARD_CNODE_BITS: [u32; 4] = [18, 20, 20, 20];
 pub const BOARD_POOL_BITS_MOTO64: &[u32] =
     &[27, 27, 28, 28, 25, 28, 27, 26, 25, 24, 23, 24, 25, 26, 27, 27, 26, 25, 24, 23, 28];
@@ -40,7 +40,7 @@ const BOARD: usize = if cfg!(pixel_board) {
     0
 };
 pub const POOL_CNODE_BITS: u32 = BOARD_CNODE_BITS[BOARD];
-/// The Open Runtime's own CSpace (supervisor.c OPEN_BITS): its endpoints,
+/// The Open Runtime's own CSpace (layout.rs OPEN_BITS): its endpoints,
 /// saved replies and its copies of the app threads, no pool page.
 pub const RUNTIME_CNODE_BITS: u32 = 14;
 /// This process's CSpace: the Open Runtime's (built with `--cfg

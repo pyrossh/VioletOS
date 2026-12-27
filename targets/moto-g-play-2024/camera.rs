@@ -19,7 +19,7 @@ extern "C" {
     fn page_invalidate(cap: u32, start: u32, end: u32) -> i32;
 }
 
-// Virtual addresses mapped by fogona_supervisor.h into CAMERA.
+// Virtual addresses mapped by devices.rs into CAMERA.
 const GPIO_VDIG: usize = 0x0900_0000; // GPIO 65 (0x00541000)
 const GPIO_RESET: usize = 0x0900_1000; // GPIO 18 (0x00d12000)
 const GPIO_MCLK: usize = 0x0900_2000; // GPIO 20 (0x00d14000)

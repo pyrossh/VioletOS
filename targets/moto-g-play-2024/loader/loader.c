@@ -37,7 +37,7 @@ typedef unsigned char u8;
 
 #define SCRATCH_PA   0xc5000000ul
 #define SCRATCH_SIZE 0x00900000ul
-/* Open apps' sockets (fogona_supervisor.h FG_PA_NET, NET_EXTENT): zeroed so
+/* Open apps' sockets (devices.rs NET, NET_EXTENT): zeroed so
    no slot of an earlier boot survives a restart. */
 #define NET_PA       0xc4000000ul
 #define NET_SIZE     0x00a43000ul

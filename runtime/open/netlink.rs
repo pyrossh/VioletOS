@@ -48,7 +48,7 @@ pub trait Link {
 mod wire {
     use super::proto::WINDOW;
     use crate::protocol::Message;
-    /// supervisor.c OPEN_SLOT_NET, OPEN_NET_WINDOW. (12 is sys.rs SLOT_PROBE.)
+    /// layout.rs OPEN_SLOT_NET, OPEN_NET_WINDOW. (12 is sys.rs SLOT_PROBE.)
     const SLOT: u32 = 17;
     const WINDOW_VA: usize = 0x0919_0000;
     pub struct Wire;

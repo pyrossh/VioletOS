@@ -21,4 +21,4 @@ The signed Touch VPK (ABI 6) ends in a SHA-256 digest over the two images, in or
 
 Each time it starts Touch, the supervisor gives that service private read-only, execute-never pages at 0x180000 containing the two images. The existing loader panel marker selects the slice to upload. A package-only change can reuse the same assets. Changing their contents requires a matching full-slot image so a rollback boots the old matching set. The Moto G Play 2024 uses its own Chipone driver, and QEMU uses its generated fixture.
 
-[Generator](../../../services/touch/firmware.py) · [Panel selection](../../../services/touch/touch.rs) · [Package validation and mapping](../../../system/supervisor/supervisor.c)
+[Generator](../../../services/touch/firmware.py) · [Panel selection](../../../services/touch/touch.rs) · [Package validation and mapping](../../../system/supervisor/package.rs)

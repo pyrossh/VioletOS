@@ -20,9 +20,11 @@ W c_try_receive(const W *a, W *out) { W badge = 0; seL4_MessageInfo_t i = seL4_N
 W c_reply(const W *a, W *out) { (void)out; message(a + 2); seL4_Reply(tag(a[0], a[1])); return 0; }
 W c_send(const W *a, W *out) { (void)out; message(a + 3); seL4_Send(a[0], tag(a[1], a[2])); return 0; }
 W c_signal(const W *a, W *out) { (void)out; seL4_Signal(a[0]); return 0; }
+W c_try_signal(const W *a, W *out) { (void)out; seL4_NBSend(a[0], tag(0, 0)); return 0; }
 W c_yield(const W *a, W *out) { (void)a; (void)out; seL4_Yield(); return 0; }
 
 W c_retype(const W *a, W *out) { (void)out; return seL4_Untyped_Retype(a[0], a[1], a[2], a[3], 0, 0, a[4], 1); }
+W c_retype_many(const W *a, W *out) { (void)out; return seL4_Untyped_Retype(a[0], a[1], a[2], a[3], 0, 0, a[4], a[5]); }
 W c_cnode_copy(const W *a, W *out) { (void)out; return seL4_CNode_Copy(a[0], a[1], a[2], a[3], a[4], a[5], rights(a[6])); }
 W c_cnode_mint(const W *a, W *out) { (void)out; return seL4_CNode_Mint(a[0], a[1], a[2], a[3], a[4], a[5], rights(a[6]), a[7]); }
 W c_cnode_move(const W *a, W *out) { (void)out; return seL4_CNode_Move(a[0], a[1], a[2], a[3], a[4], a[5]); }
@@ -61,6 +63,26 @@ W c_tcb_bind_notification(const W *a, W *out) { (void)out; return seL4_TCB_BindN
 W c_tcb_unbind_notification(const W *a, W *out) { (void)out; return seL4_TCB_UnbindNotification(a[0]); }
 W c_tcb_suspend(const W *a, W *out) { (void)out; return seL4_TCB_Suspend(a[0]); }
 W c_tcb_resume(const W *a, W *out) { (void)out; return seL4_TCB_Resume(a[0]); }
+W c_tcb_set_flags(const W *a, W *out) {
+  seL4_TCB_SetFlags_t r = seL4_TCB_SetFlags(a[0], a[1], a[2]);
+  out[0] = r.error ? 0 : r.flags;
+  return r.error;
+}
+W c_irq_handler(const W *a, W *out) { (void)out; return seL4_IRQControl_Get(a[0], a[1], a[2], a[3], a[4]); }
+W c_irq_handler_trigger(const W *a, W *out) {
+  (void)out;
+#ifdef CONFIG_ENABLE_SMP_SUPPORT
+  return seL4_IRQControl_GetTriggerCore(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+#else
+  return seL4_IRQControl_GetTrigger(a[0], a[1], a[2], a[3], a[4], a[5]);
+#endif
+}
+W c_smc(const W *a, W *out) {
+  seL4_ARM_SMCContext r;
+  W error = seL4_ARM_SMC_Call(a[0], (seL4_ARM_SMCContext *)(a + 1), &r);
+  out[0] = r.x0; out[1] = r.x1; out[2] = r.x2; out[3] = r.x3; out[4] = r.x4 ^ r.x5; out[5] = r.x6 ^ r.x7;
+  return error;
+}
 W c_irq_ack(const W *a, W *out) { (void)out; return seL4_IRQHandler_Ack(a[0]); }
 W c_irq_set_notification(const W *a, W *out) { (void)out; return seL4_IRQHandler_SetNotification(a[0], a[1]); }
 W c_cnode_guard(W bits) { return seL4_CNode_CapData_new(0, seL4_WordBits - bits).words[0]; }

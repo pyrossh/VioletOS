@@ -33,7 +33,7 @@ pub fn alpha_clear_start(band: u32, front_clean: u32, back_clean: u32, dirty: bo
 
 /// Whether DISP_OVL0 is Display's to write (services/display/process.rs
 /// `probe`): from the supervisor's record of the M4U, on a page Display maps
-/// read-only (supervisor.c `m4u_state`: PT_BASE, the protect page, the
+/// read-only (engine.rs: PT_BASE, the protect page, the
 /// display ports translated), and larb0's four display ports as Display
 /// reads them. The supervisor maps DISP_OVL0 writable only when all four
 /// translate through its table (0xf); anything less and Display never

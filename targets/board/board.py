@@ -13,11 +13,12 @@ line) instead of repeating the number.
     python3 targets/board/board.py rust qemu64 [-o FILE] constants for a Rust crate
     python3 targets/board/board.py c xt2163dl [-o FILE]  the same as a C header
     python3 targets/board/board.py sync                  rewrite the boards' device windows from
-                                                         system/supervisor/supervisor.c
+                                                         what the supervisor maps
 
 README.md in this directory says what is and is not generated from these files today.
 """
 import argparse
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -119,7 +120,7 @@ def validate(board, name=None):
                 raise BoardError(f"{board['name']}: a window of device {label} is larger than the device")
             if number(window["va"], label) + number(device["size"], label) > 1 << 32:
                 # Every process keeps its device windows below 4 GiB: the
-                # supervisor maps them at 32-bit addresses (memory.h map_device).
+                # supervisor maps them at 32-bit addresses (memory.rs map_device).
                 raise BoardError(f"{board['name']}: device {label} is mapped above 4 GiB")
     return board
 
@@ -181,204 +182,58 @@ def emulator(board, loads=(), entry=None):
     return command
 
 
-# ---- Device windows still live in supervisor.c -----------------------------
+# ---- The device windows the supervisor maps --------------------------------
 
-SUPERVISOR = REPO / "system/supervisor/supervisor.c"
-_QEMU_ROW = re.compile(r"\{\s*(\w+)\s*,\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s*,\s*0\s*(?:,\s*(\d+)\s*)?\}")
-# device(owner, pa, va, bits), device_rights(owner, pa, va, bits, rights), board_device(owner, pa, va,
-# root_va), map_device(pa, va, bits), map_device_rights(pa, va, bits, rights); pa and va may be
-# "base + off" inside an `off` loop.
-_CALL = re.compile(r"\b(device|device_rights|board_device|map_device|map_device_rights)\(\s*(?:([A-Z_][A-Z0-9_]*|0)\s*,\s*)?"
-                   r"(0x[0-9a-fA-F]+)\s*(\+\s*off\s*)?,\s*(0x[0-9a-fA-F]+)\s*(\+\s*off\s*)?,\s*(0x[0-9a-fA-F]+|\d+)\s*"
-                   r"(?:,\s*(\w+)\s*)?\)")
-# root_device(pa, root_va): the frame the call before it made, also the supervisor's, writable.
-_ROOT = re.compile(r"\broot_device\(\s*(0x[0-9a-fA-F]+)\s*,\s*(0x[0-9a-fA-F]+)\s*\)")
-_LOOP = re.compile(r"\bfor\s*\(\s*unsigned\s+off\s*=\s*([^;]+);\s*off\s*<\s*([^;]+);\s*off\s*\+=\s*([^)]+)\)")
-_ASSIGN = re.compile(r"^\s*(?:unsigned\s+)?([A-Za-z_]\w*)\s*=\s*([0-9a-fA-FxXu\s+*/()-]+);\s*$")
-_RIGHTS = {None: "rw", "seL4_AllRights": "rw", "seL4_CanRead": "r"}
-# The build defines exactly one of these per board (targets/qemu64/stack.py, targets/moto-g-pure/build64.py).
-BOARD_MACROS = {"qemu64": "VIOLET_QEMU", "xt2163dl": "VIOLET_MOTO"}
-# A board without a description here (targets/pixel-10a): what only its build compiles is no window of these two.
-OTHER_BOARDS = {"VIOLET_PIXEL"}
+# The boards described here whose supervisor is checked, with every option an image of them can have
+# that adds a window: the names system/supervisor/build.py gives rustc.
+OPTIONS = {"qemu64": (), "xt2163dl": ("display_overlay", "developer_key")}
 
 
-def _value(expression, symbols):
-    """An integer C expression of literals and known names, or None."""
-    text = re.sub(r"\b(0[xX][0-9a-fA-F]+|\d+)[uU]?\b", r"\1", expression.strip())
-    names = set(re.findall(r"[A-Za-z_]\w*", re.sub(r"0[xX][0-9a-fA-F]+", "", text)))
-    if not names <= set(symbols) or not re.fullmatch(r"[0-9a-fA-FxX\s+*/()A-Za-z_-]+", text):
-        return None
-    for name in sorted(names, key=len, reverse=True):
-        text = re.sub(rf"\b{name}\b", str(symbols[name]), text)
-    try:
-        return int(eval(compile(text.replace("/", "//"), "<c>", "eval"), {"__builtins__": {}}))
-    except (SyntaxError, ZeroDivisionError, TypeError, NameError):
-        return None
+def _supervisor():
+    spec = importlib.util.spec_from_file_location("violet_supervisor_build", REPO / "system/supervisor/build.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
 
 
-def _condition(text, macros):
-    """True, False or None (cannot tell) for a #if / #elif expression."""
-    def defined(name):
-        if name in macros:
-            return True
-        return False if name in BOARD_MACROS.values() or name in OTHER_BOARDS else None
-    tokens = re.findall(r"defined\s*\(\s*\w+\s*\)|defined\s+\w+|&&|\|\||!|\(|\)|\w+|\S", text)
-    position = 0
-
-    def atom():
-        nonlocal position
-        token = tokens[position] if position < len(tokens) else None
-        position += 1
-        if token == "!":
-            v = atom()
-            return None if v is None else not v
-        if token == "(":
-            v = either()
-            position += 1
-            return v
-        if token and token.startswith("defined"):
-            return defined(re.findall(r"\w+", token)[1])
-        if token and re.fullmatch(r"\d+", token):
-            return token != "0"
-        if token and re.fullmatch(r"\w+", token):
-            return defined(token)
-        raise ValueError(token)
-
-    def both():
-        nonlocal position
-        v = atom()
-        while position < len(tokens) and tokens[position] == "&&":
-            position += 1
-            w = atom()
-            v = False if v is False or w is False else None if v is None or w is None else True
-        return v
-
-    def either():
-        nonlocal position
-        v = both()
-        while position < len(tokens) and tokens[position] == "||":
-            position += 1
-            w = both()
-            v = True if v is True or w is True else None if v is None or w is None else False
-        return v
-    try:
-        value = either()
-        return value if position == len(tokens) else None
-    except (ValueError, IndexError):
-        return None
+def supervisor_record(name, tree=REPO):
+    """What the board's supervisor does when it starts, found by running it on this machine."""
+    return _supervisor().record(name, OPTIONS[name], tree=tree)
 
 
-def board_lines(text, board):
-    """(line number, code) of every line compiled for `board`, comments removed.
+def supervisor_windows(record):
+    """The device windows of a record: {"owner", "pa", "va", "bits", "frames", "rights"}.
 
-    The preprocessor's state is followed (#if, #ifdef, #ifndef, #elif, #else,
-    #endif, defined(), !, &&, ||). The board's own macro is defined and the
-    other boards' are not; any other condition (a build option such as
-    VIOLET_DEVELOPER_KEY) counts as possibly true, so every window some build
-    of the board can map is included."""
-    macros = {BOARD_MACROS[board]}
-    stack = []  # per open #if: [this branch, some branch was True, some branch could have been]
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = re.sub(r"//.*", "", raw)
-        directive = re.match(r"\s*#\s*(\w+)\s*(.*)", line)
-        if directive:
-            kind, rest = directive[1], directive[2].strip()
-            if kind in ("if", "ifdef", "ifndef"):
-                value = (_condition(rest, macros) if kind == "if" else
-                         _condition(f"defined({rest})", macros) if kind == "ifdef" else _condition(f"!defined({rest})", macros))
-                stack.append([value, value is True, value is None])
-            elif kind == "elif" and stack:
-                frame = stack[-1]
-                value = False if frame[1] else _condition(rest, macros)
-                if frame[2] and value is True:
-                    value = None
-                stack[-1] = [value, frame[1] or value is True, frame[2] or value is None]
-            elif kind == "else" and stack:
-                frame = stack[-1]
-                value = False if frame[1] else None if frame[2] else True
-                stack[-1] = [value, True, frame[2]]
-            elif kind == "endif" and stack:
-                stack.pop()
-            continue
-        if any(frame[0] is False for frame in stack):
-            continue
-        yield number, line
-
-
-def supervisor_windows(text):
-    """Device windows the supervisor source maps, per board: {"qemu64": [...], "xt2163dl": [...]}.
-
-    For each board, every line that board's build compiles (board_lines):
-    each device(), device_rights(), board_device(), map_device(), map_device_rights() and
-    root_device() call with a literal physical address, and for QEMU also the rows of the
-    `devices[]` table. A window is {"owner", "pa", "va", "bits", "frames",
-    "rights"}: `frames` is how many consecutive frames of 2^bits a loop over
-    `off` maps (its bounds evaluated with the constants the source assigns),
-    `rights` "r" or "rw". owner is the process constant's name, "supervisor"
-    for a window the supervisor keeps (board_device() also maps its frame into
-    the supervisor at its fourth argument), or "context" where the source maps
-    into the task it is building at that point. A window whose extent or
-    rights cannot be read raises BoardError rather than being skipped.
-    """
-    windows = {}
-    for board in BOARD_MACROS:
-        found, symbols, depth, loops, pending = [], {"PAGE": 0x1000}, 0, [], None
-        for number, line in board_lines(text, board):
-            stripped = line.strip()
-            assign = _ASSIGN.match(line)
-            if assign and _value(assign[2], symbols) is not None:
-                symbols[assign[1]] = _value(assign[2], symbols)
-            header = _LOOP.search(line)
-            body = line
-            if header:
-                bounds = [_value(header[i], symbols) for i in (1, 2, 3)]
-                rest = line[header.end():].strip()
-                loop = (bounds, number)
-                if rest.startswith("{"):
-                    loops.append((loop, depth + 1))
-                elif rest:
-                    pending = None
-                    body = rest
-                    loops.append((loop, "line"))
-                else:
-                    pending = loop
-                    body = ""
-            elif pending and stripped:
-                loops.append((pending, "line"))
-                pending = None
-            active = [loop for loop, scope in loops if scope == "line" or depth >= scope]
-            for call, owner, pa, pa_off, va, va_off, size, rights in _CALL.findall(body):
-                if bool(pa_off) != bool(va_off):
-                    raise BoardError(f"supervisor.c:{number}: only one of the addresses moves with off")
-                bits = 12 if call == "board_device" else int(size, 0)
-                frames, start = 1, 0
-                if pa_off:
-                    if not active:
-                        raise BoardError(f"supervisor.c:{number}: a window at + off outside a loop over off")
-                    (first, end, step), _ = active[-1]
-                    if None in (first, end, step) or step != 1 << bits or end <= first:
-                        raise BoardError(f"supervisor.c:{number}: cannot tell how much the loop maps")
-                    start, frames = first, len(range(first, end, step))
-                if (rights or None) not in _RIGHTS:
-                    raise BoardError(f"supervisor.c:{number}: unknown rights {rights}")
-                who = "context" if call.startswith("map_device") else "supervisor" if owner in ("", "0") else owner.lower()
-                found.append({"owner": who, "pa": int(pa, 16) + start, "va": int(va, 16) + start, "bits": bits,
-                              "frames": frames, "rights": _RIGHTS[rights or None]})
-                if call == "board_device":
-                    found.append({"owner": "supervisor", "pa": int(pa, 16), "va": int(size, 16), "bits": 12, "frames": 1, "rights": "rw"})
-            for pa, va in _ROOT.findall(body):
-                found.append({"owner": "supervisor", "pa": int(pa, 16), "va": int(va, 16), "bits": 12, "frames": 1, "rights": "rw"})
-            depth += body.count("{") - body.count("}") if not header else line.count("{") - line.count("}")
-            loops = [(loop, scope) for loop, scope in loops if scope != "line" and depth >= scope]
-        windows[board] = found
-    table = re.search(r"devices\[\]\s*=\s*\{(.*?)\};", "\n".join(line for _, line in board_lines(text, "qemu64")), re.S)
-    if table:
-        for owner, pa, va, bits in _QEMU_ROW.findall(table[1]):
-            # Each row's frame is mapped into its process with all rights (wire()).
-            windows["qemu64"].append({"owner": "supervisor" if owner == "0" else owner.lower(), "pa": int(pa, 16), "va": int(va, 16),
-                                    "bits": int(bits or 12), "frames": 1, "rights": "rw"})
-    return windows
+    Every mapping of a place in the address space, in any process, is in one: `frames` frames of
+    2^bits bytes that follow each other both there and in the process, with the same rights ("r" or
+    "rw"). `owner` is the process, "supervisor" for the supervisor itself, "everyone" for all the
+    others at once. Memory the kernel hands out, which is nowhere in particular, is no window."""
+    names = _supervisor().components()
+    owners = {t["vspace"]: names[t["fault_badge"] - 16].lower() if t["fault_badge"] else "supervisor" for t in record["threads"]}
+    processes = {space for space, owner in owners.items() if owner != "supervisor"}
+    maps, holders = [], {}
+    for space, va, number_, rights, _ in sorted(record["maps"]):
+        frame = record["objects"][str(number_)]
+        if frame["device"]:
+            maps.append((space, va, frame, rights))
+            holders.setdefault((frame["pa"], va, rights), set()).add(space)
+    found, everyone = [], set()
+    for space, va, frame, rights in maps:
+        owner = owners[space]
+        if holders[page := (frame["pa"], va, rights)] == processes:
+            if page in everyone:
+                continue
+            everyone.add(page)
+            owner = "everyone"
+        window = {"owner": owner, "pa": frame["pa"], "va": va, "bits": frame["bits"], "frames": 1, "rights": "rw" if rights & 1 else "r"}
+        if found:
+            last = found[-1]
+            size = last["frames"] << last["bits"]
+            if window | {"pa": last["pa"] + size, "va": last["va"] + size} == window and all(window[k] == last[k] for k in ("owner", "bits", "rights")):
+                last["frames"] += 1
+                continue
+        found.append(window)
+    return found
 
 
 def window_key(window):
@@ -463,38 +318,39 @@ def fact_errors(board, repo=REPO):
     return errors
 
 
-def drift(board, text=None):
-    """Differences between a board's description and the code that still states the same facts."""
-    errors = fact_errors(board) if text is None else []
-    if board["name"] not in BOARD_MACROS:
+def drift(board, record=None):
+    """Differences between a board's description and the code that still states the same facts:
+    the supervisor, and unless its record is given, what fact_errors() looks at."""
+    errors = fact_errors(board) if record is None else []
+    if board["name"] not in OPTIONS:
         return errors
-    code = supervisor_windows(SUPERVISOR.read_text() if text is None else text)[board["name"]]
+    code = supervisor_windows(record or supervisor_record(board["name"]))
     have = sorted(set(map(window_key, described_windows(board))))
     want = sorted(set(map(window_key, code)))
     for pa, owner, va, bits, frames, rights in sorted(set(want) - set(have)):
-        errors.append(f"{board['name']}: supervisor.c maps {pa:#x} for {owner} at {va:#x} ({frames} x {bits} bits, {rights}); "
+        errors.append(f"{board['name']}: the supervisor maps {pa:#x} for {owner} at {va:#x} ({frames} x {bits} bits, {rights}); "
                       "the board file does not say so")
     for pa, owner, va, bits, frames, rights in sorted(set(have) - set(want)):
         errors.append(f"{board['name']}: the board file gives {owner} {pa:#x} at {va:#x} ({frames} x {bits} bits, {rights}); "
-                      "supervisor.c does not map it")
+                      "the supervisor does not map it")
     return errors
 
 
-def sync(name, text=None):
-    """Rewrite a board's `supervisor_windows` from supervisor.c. Named devices are kept."""
+def sync(name):
+    """Rewrite a board's `supervisor_windows` from what the supervisor maps. Named devices are kept."""
     path = HERE / f"{name}.json"
     board = json.loads(path.read_text())
-    code = set(map(window_key, supervisor_windows(SUPERVISOR.read_text() if text is None else text)[name]))
+    code = set(map(window_key, supervisor_windows(supervisor_record(name))))
     named = set()
     for device in board.get("devices", {}).values():
         for window in device.get("windows", []):
-            place = (number(device["pa"], "pa") + number(window.get("offset", 0), "offset"), window["owner"],
-                     number(window["va"], "va"), number(window.get("bits", 12), "bits"))
+            place = (number(device["pa"], "pa") + number(window.get("offset", 0), "offset"), window["owner"], number(window["va"], "va"))
             # A named window takes its extent and rights from the code when the code maps it.
-            match = [key for key in code if key[:4] == place]
-            if match:
-                window["frames"], window["rights"] = match[0][4], match[0][5]
-                named.add(match[0])
+            for key in [key for key in code if key[:3] == place]:
+                window["frames"], window["rights"] = key[4:]
+                if key[3] != 12 or "bits" in window:
+                    window["bits"] = key[3]
+                named.add(key)
     rest = sorted(code - named)
     board["supervisor_windows"] = [{"owner": owner, "pa": f"{pa:#010x}", "va": f"{va:#010x}", "bits": bits, "frames": frames, "rights": rights}
                                    for pa, owner, va, bits, frames, rights in rest]
@@ -522,7 +378,7 @@ def main():
             print(f"{len(names())} board descriptions are valid and match the code")
             return
         if args.command == "sync":
-            for name in [args.board] if args.board else BOARD_MACROS:
+            for name in [args.board] if args.board else OPTIONS:
                 sync(name)
             return
         if not args.board:

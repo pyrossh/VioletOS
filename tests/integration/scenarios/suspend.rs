@@ -142,7 +142,7 @@ fn what_woke_the_soc() {
     assert_eq!(sleep_seconds(1_000, Some(1_500)), None, "the alarm is due first");
 }
 
-/// The supervisor's ten words (system/supervisor/suspend.h suspend_sleep)
+/// The supervisor's ten words (targets/moto-g-pure/sleep.rs `sleep`)
 /// with the kernel's reply first (power.h ELLIS_SLEEP_REPLY_*).
 fn words(failed: u32, ms: u32) -> [u32; 10] {
     [0, 0, 0x3ff, failed, ms, 0, 0, 4, 5, 1]
@@ -175,7 +175,7 @@ fn what_the_supervisor_said_about_a_sleep() {
     assert_eq!((log.asleep_ms, log.woke_by), (7_000, [1, 1, 0, 0]));
 
     // Eight cores: the kernel's core resumed, but a core it parked did not
-    // come back (suspend.h SUSPEND_LOST). That is a failure, not a sleep that
+    // come back (sleep.rs LOST). That is a failure, not a sleep that
     // came back, and it ends any streak.
     let lost = outcome(3, &words(KERNEL_RESUMED, 5_000), R12_PCM_TIMER, 0, 0);
     assert_eq!((lost.refused, lost.slept_ms), (CORES_LOST, 0));

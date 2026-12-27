@@ -23,13 +23,10 @@ source, not a copy of it:
    for an executable page (procmgr.rs `set`) takes `writable` and `exec` from
    two different values of one variable.
 
-4. The supervisor (system/supervisor/supervisor.c and the headers it
-   includes) maps frames straight into other processes' page directories,
-   the Open Runtime's among them (shared buffers, the scanout, the camera,
-   its stack and package). Every one of its seL4_ARM_Page_Map calls outside
-   its own page directory (bootstrap.pd) passes ExecuteNever, traced through
-   an `attrs` variable to every value it is given, except private_page's
-   mapping of a package's code, which is then read-only.
+What the supervisor maps straight into other processes' page directories
+(shared buffers, the scanout, stacks and packages) is checked in
+system/supervisor/test_supervisor.py: only a package's code can be run, and
+only read.
 
 procmgr.rs's decisions (which page gets which rights, through every mmap,
 mprotect, fault and fork) are tested in tests/memprot_host.rs, whose stand-in
@@ -62,9 +59,7 @@ import sel4_numbers  # noqa: E402
 PM_SYS = ROOT / "system/procmgr/sys.rs"
 # Everything compiled into the Open Runtime or the process manager that could
 # map a page: their own sources and the ones they take by #[path].
-SOURCES = ["runtime/open", "runtime/arch", "system/supervisor", "system/sentinel", "services/sentinel", "system/procmgr"]
-# The supervisor's C, which maps pages into every process (link 4).
-SUPERVISOR_C = ["system/supervisor", "platform/sel4/board"]
+SOURCES = ["runtime/open", "runtime/arch", "system/sentinel", "services/sentinel", "system/procmgr"]
 
 # The kernel as far as mapping goes, behind the shims' own entry to it (cfg sel4_traced).
 STAND_IN = r"""
@@ -190,16 +185,6 @@ def enclosing_fn(text, line):
     return "\n".join(lines[start:line])
 
 
-def c_function(text, line):
-    """The C function around `line` (1-based): from its header (a line at
-    column 0 with a parenthesis, not a declaration) to `line`."""
-    lines = text.splitlines()
-    start = next(i for i in range(line - 1, -1, -1)
-                 if re.match(r"(?:static )?[A-Za-z_][\w\s*]*\b\w+\(", lines[i]) and not lines[i].rstrip().endswith(";"))
-    end = next((i for i in range(line, len(lines)) if lines[i].startswith("}")), len(lines) - 1)
-    return "\n".join(lines[start:end + 1])
-
-
 def runtime_sources():
     for folder in SOURCES:
         for path in sorted((ROOT / folder).rglob("*.rs")) if (ROOT / folder).is_dir() else []:
@@ -223,10 +208,11 @@ class PageRights(unittest.TestCase):
         # All of the shim's page mappings were found and run.
         self.assertEqual(len(MAPS.findall(self.shim_text)), len(self.functions),
                          "sel4.rs maps a page somewhere this test does not run")
-        # And no other Rust of the phone maps one: sel4.rs is taken by these two and the transport.
+        # And no other Rust of the phone maps one: sel4.rs is taken by these two, the transport and
+        # the supervisor (system/supervisor/test_supervisor.py).
         users = [path for path in subprocess.run(["git", "grep", "-l", "--untracked", "-F", "platform/sel4/sel4.rs\"]", "--", "*.rs"],
                                                  cwd=ROOT, capture_output=True, text=True).stdout.splitlines()]
-        self.assertEqual(sorted(users), ["runtime/open/sel4.rs", "runtime/transport.rs", "system/procmgr/sel4.rs"])
+        self.assertEqual(sorted(users), ["runtime/open/sel4.rs", "runtime/transport.rs", "system/procmgr/sel4.rs", "system/supervisor/supervisor.rs"])
         self.assertIsNone(MAPS.search((ROOT / "runtime/transport.rs").read_text()))
         self.assertIn("open_page_map", [name for name, _, _ in self.functions])
         self.assertIn("pm_page_map", [name for name, _, _ in self.functions])
@@ -335,71 +321,6 @@ class PageRights(unittest.TestCase):
         # procmgr.rs never names the runtime's page directory at all.
         self.assertNotIn("SLOT_PD", (ROOT / "system/procmgr/procmgr.rs").read_text())
 
-
-    def test_link_4_the_supervisors_mappings_are_execute_never(self):
-        files = [p for folder in SUPERVISOR_C for p in sorted((ROOT / folder).glob("*.[ch]"))]
-        own, checked, code = 0, 0, 0
-        for path in files:
-            text = path.read_text()
-            rel = str(path.relative_to(ROOT))
-            for line, args in calls(text, "seL4_ARM_Page_Map"):
-                self.assertEqual(len(args), 5, f"{rel}:{line}")
-                _, pd, _, rights, attrs = (" ".join(a.split()) for a in args)
-                if pd == "bootstrap.pd":
-                    own += 1        # the supervisor's own address space
-                    continue
-                checked += 1
-                function = c_function(text, line)
-                if attrs == "attrs":
-                    # Every value the variable gets carries ExecuteNever.
-                    name = re.match(r"\s*(?:static )?\w+[\s*]+(\w+)\(", function).group(1)
-                    if re.search(r"\(seL4_CPtr \w+, unsigned \w+, seL4_ARM_VMAttributes attrs\)", function.splitlines()[0]):
-                        # A parameter: every caller passes ExecuteNever.
-                        callers = [a for f in files for n, a in calls(f.read_text(), name)
-                                   if not f.read_text().splitlines()[n - 1].startswith("static ")]   # not its definition
-                        self.assertTrue(callers, f"{rel}:{line}: {name} has no callers")
-                        for a in callers:
-                            self.assertIn("seL4_ARM_ExecuteNever", a[-1], f"{name}({', '.join(a)}): an executable mapping")
-                            self.assertNotIn("?", a[-1], f"{name}({', '.join(a)})")
-                    else:
-                        values = re.findall(r"\battrs\s*=\s*([^;]+);", function)
-                        self.assertTrue(values, f"{rel}:{line}: where does attrs come from?")
-                        for v in values:
-                            self.assertIn("seL4_ARM_ExecuteNever", v, f"{rel}:{line}: attrs = {v}")
-                            self.assertNotIn("?", v, f"{rel}:{line}: attrs = {v}")
-                elif "?" in attrs:
-                    # The one conditional: private_page, executable only for a
-                    # package's code, which is then mapped read-only.
-                    self.assertIn("static void private_page(", function.splitlines()[0], f"{rel}:{line}")
-                    self.assertEqual(attrs, "seL4_ARM_Default_VMAttributes | (exec ? 0 : seL4_ARM_ExecuteNever)", f"{rel}:{line}")
-                    self.assertEqual(rights, "seL4_CapRights_new(0, 0, 1, !exec)", f"{rel}:{line}")
-                    code += 1
-                else:
-                    self.assertIn("seL4_ARM_ExecuteNever", attrs, f"{rel}:{line}: a mapping into another process without ExecuteNever")
-        self.assertGreaterEqual(checked, 8, "the supervisor's mappings were not found")
-        self.assertEqual(code, 1)
-        self.assertGreaterEqual(own, 1)
-
-    def test_link_4_the_composed_catalog_is_cached_where_it_is_shared(self):
-        # The handset's installed catalog is composed by the supervisor in two
-        # RAM sections and written to disk by Storage. Both must map them with
-        # the same (cacheable) attributes: Storage reading them uncached saw
-        # stale RAM, so the bank's checksum did not match its sectors and the
-        # loader refused the catalog at the next boot (catalog_volume.rs).
-        text = (ROOT / "system/supervisor/supervisor.c").read_text()
-        maps = [(line, args) for name in ("seL4_ARM_Page_Map", "map_section") for line, args in calls(text, name)
-                if re.search(r"\bcatalog_candidate_frame\b", args[0])]
-        self.assertEqual(sorted(args[1] for _, args in maps), ["&bootstrap", "&procs[STORAGE].task"],
-                         "the supervisor's and Storage's mappings of the composed catalog")
-        for line, args in maps:
-            self.assertIn("seL4_ARM_Default_VMAttributes", args[4], f"supervisor.c:{line}: an uncached view of the catalog")
-
-    def test_link_4_finds_what_it_must(self):
-        # The audit itself: a share_with_open_attrs caller without ExecuteNever
-        # and a plain cacheable mapping are what it reports.
-        bad = "static void s(seL4_CPtr frame, unsigned va, seL4_ARM_VMAttributes attrs) {\n  check(seL4_ARM_Page_Map(copy, t->pd, va, seL4_AllRights, attrs));\n}\n"
-        self.assertEqual(calls(bad + "  s(f, 0x1000, seL4_ARM_PageCacheable);\n", "s")[-1][1][-1], "seL4_ARM_PageCacheable")
-        self.assertIn("static void s(", c_function(bad, 2).splitlines()[0])
 
 if __name__ == "__main__":
     unittest.main()

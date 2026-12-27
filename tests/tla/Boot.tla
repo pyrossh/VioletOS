@@ -368,7 +368,7 @@ Request(a) ==
              Becomes(y) /\ did' = <<"power cut in", a, "after", n>>
 
 \* A system that runs badly does nothing but restart (a hang ends the same way:
-\* trial_watchdog.h). So does any other, at any time.
+\* boot_watchdog.rs). So does any other, at any time.
 PowerCut == run # Off /\ \E y \in Cuts(Now) : Becomes(y) /\ did' = <<"power cut">>
 
 \* A component failed: the supervisor starts all of them again, and nothing else restarts.

@@ -1,5 +1,5 @@
 //! Display's cached view of the Moto G Play 2024's scanout (FOGONA_CACHED_SCANOUT,
-//! fogona_supervisor.h): which rows may still have lines in Display's data
+//! devices.rs): which rows may still have lines in Display's data
 //! cache when the GPU writes scanout behind it (services/display/process.rs).
 //!
 //! Display writes scanout through its cache and cleans and invalidates every
