@@ -20,10 +20,10 @@
 (*                                                                         *)
 (* Assumed, not checked: the kernel puts the right badge on a message and  *)
 (* gives an answer to the thread it is for (seL4). Left out: what a call   *)
-(* does, signals, vfork and execve, freezing, and closing a program for    *)
-(* another one's sake. When the Open Runtime fails while it works for      *)
-(* nobody, or once more while it deals with a failure, it stops for good:  *)
-(* nothing is said about that here but that no program is blamed.          *)
+(* does, freezing, and closing a program for another one's sake. When the  *)
+(* Open Runtime fails while it works for nobody, or once more while it     *)
+(* deals with a failure, it stops for good: nothing is said about that     *)
+(* here but that no program is blamed.                                     *)
 (***************************************************************************)
 EXTENDS Integers, Sequences, FiniteSets, TLC
 

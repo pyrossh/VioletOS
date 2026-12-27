@@ -130,11 +130,6 @@ impl Engine {
                 }
                 (V_ALLOW, cap_value(decide::sys_cap(&line)))
             }
-            OP_EXEC => {
-                fields(2)?;
-                let core = flag(req.a)?;
-                (V_ALLOW, decide::exec_crosses(req.text(0, OWNER_MAX)?, core, req.text(1, PATH_MAX)?) as u32)
-            }
             OP_LOAD => {
                 fields(1)?;
                 match self.unsealed_grants(req.text(0, WINDOW)?) {

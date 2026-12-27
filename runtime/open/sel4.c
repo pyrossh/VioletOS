@@ -136,14 +136,6 @@ int open_tcb_write64(unsigned tcb, int resume, const seL4_Word *regs) {
   __builtin_memcpy(&context, regs, sizeof(context));
   return seL4_TCB_WriteRegisters(tcb, resume, 0, sizeof(context) / sizeof(seL4_Word), &context);
 }
-int open_tcb_read64(unsigned tcb, seL4_Word *regs) {
-  seL4_UserContext context;
-  int error = seL4_TCB_ReadRegisters(tcb, 0, 0, sizeof(context) / sizeof(seL4_Word), &context);
-  __builtin_memcpy(regs, &context, sizeof(context));
-  return error;
-}
-// The thread pointer (TPIDR_EL0).
-int open_tcb_set_tls(unsigned tcb, unsigned long base) { return seL4_TCB_SetTLSBase(tcb, base); }
 int open_tcb_suspend(unsigned tcb) { return seL4_TCB_Suspend(tcb); }
 int open_tcb_resume(unsigned tcb) { return seL4_TCB_Resume(tcb); }
 

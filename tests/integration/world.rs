@@ -15,6 +15,7 @@
 //! build as many as they like and run in parallel.
 use crate::kernel::{self, clock, serial, Screen, Touch};
 use crate::open::front::Touched;
+pub use crate::open::arch::native_ops as ops;
 use crate::open::policy::Cap;
 use crate::open::vma::{Access, Va};
 use crate::open::{self, entropy, fs, lifecycle, manifest, names, pool, shield, slots, trusted_ui, Entry, Runtime, Store, MAX_APPS};
@@ -295,12 +296,11 @@ impl World {
     pub fn start(&mut self, path: &str, caller: Option<usize>) -> Result<usize, String> {
         self.rt.launch(path, caller)
     }
-    /// A child process of app `parent` (fork): same program, same owner.
-    pub fn fork(&mut self, parent: usize) -> usize {
-        let (path, ppid) = self.rt.apps[parent].as_ref().map(|a| (a.path.clone(), a.pid)).unwrap();
-        let i = self.rt.launch(&path, Some(parent)).expect("fork");
-        self.rt.apps[i].as_mut().unwrap().sig.ppid = ppid;
-        i
+    /// The program app `i` runs, started once more for the same owner: two
+    /// processes of one app, as a bundle's helper is beside its main program.
+    pub fn again(&mut self, i: usize) -> usize {
+        let path = self.rt.apps[i].as_ref().unwrap().path.clone();
+        self.rt.launch(&path, Some(i)).expect("it runs already")
     }
     /// What Violet Agent does: /apps/NAME written since boot, with the
     /// manifest it was installed with (appstore.rs keeps it).
@@ -493,7 +493,7 @@ impl World {
     }
 }
 
-/// One running app, for scripted system calls.
+/// One running app, for scripted calls.
 pub struct AppHandle<'a> {
     w: &'a mut World,
     i: usize,
@@ -502,7 +502,7 @@ pub struct AppHandle<'a> {
 fn result(r: i64) -> Result<i32, i32> {
     address(r).map(|r| r as i32)
 }
-/// The answer of a call that answers an address (mmap).
+/// The answer of a call that answers an address (MAP).
 fn address(r: i64) -> Result<Va, i32> {
     if r < 0 && r > -4096 { Err(r as i32) } else { Ok(r as Va) }
 }
@@ -511,50 +511,12 @@ impl AppHandle<'_> {
     pub fn pid(&self) -> u32 {
         self.w.rt.apps[self.i].as_ref().unwrap().pid
     }
-    /// A call by the dispatcher's own number (runtime/arch/linux.rs), its
-    /// arguments as the registers hold them. What the app sees in x0.
-    pub fn syscall(&mut self, n: u32, v: [u64; 6]) -> i64 {
-        use crate::open::arch::enter64::{narrow, NOWHERE};
-        self.dispatch(n, v.map(|x| narrow(x).unwrap_or(NOWHERE)), v)
-    }
-    fn dispatch(&mut self, n: u32, a: [u32; 6], v: [u64; 6]) -> i64 {
-        let r = self.w.rt.syscall(self.i, n, a, v);
+    /// A call as the app makes it (runtime/arch/native_ops.rs): operation
+    /// `op` with argument `n` and `a`, `b`, `c`. What the app is answered.
+    pub fn call(&mut self, op: u32, n: u32, args: [u64; 3]) -> i64 {
+        let r = self.w.rt.syscall(self.i, op, n, args);
         self.w.settle();
         r
-    }
-    /// A system call as an app makes it: number (x8) and x0..x5, entering the
-    /// dispatch through the shipped translation (runtime/arch/enter64.rs
-    /// `translate`), as the runtime does (runtime/open/abi64.rs): a number
-    /// the table lacks is ENOSYS and never reaches the dispatch raw, addresses
-    /// and sizes go in whole, and pairs (lseek, pread64, mmap's byte
-    /// offset...) are rewritten. The x0 returned is the one the thread gets
-    /// back (enter64 `widen`, as runtime/open/sys.rs `calls` sends it).
-    /// Structures the runtime converts after the call (`After`) are not in
-    /// this stand-in.
-    pub fn svc(&mut self, n: u64, x: [u64; 6]) -> i64 {
-        use crate::open::arch::enter64::{translate, widen, After, Entry};
-        const SVC: u64 = 0x1000_0001_0000;
-        let mut regs = [0u64; 16];
-        regs[..6].copy_from_slice(&x);
-        (regs[8], regs[12]) = (SVC, n);
-        let mut shown: [u32; 16] = core::array::from_fn(|k| regs[k] as u32);
-        let r = match translate(n, x) {
-            Entry::Answer(e) => e.into(),
-            Entry::Call { number, args, wide, after: After::None } => {
-                shown[..6].copy_from_slice(&args);
-                shown[7] = number;
-                self.dispatch(number, args, wide)
-            }
-            Entry::Call { after, .. } => panic!("call {n} needs {after:?} after it, not in this stand-in"),
-        };
-        let mut answer = [0u32; 9];
-        answer[..8].copy_from_slice(&shown[..8]);
-        (answer[0], answer[8]) = (r as u32, SVC as u32 + 4);
-        // mmap and brk answer a whole address (sys.rs `set_result`).
-        let whole = matches!(n, 214 | 222).then_some((r as u32, r as u64));
-        let mut out = [0u64; 16];
-        widen(true, &regs, &shown, &answer, whole, &mut out);
-        out[0] as i64
     }
     /// Put a NUL-terminated string in the app's memory; its address.
     pub fn string(&mut self, at: Va, s: &str) -> Va {
@@ -568,13 +530,13 @@ impl AppHandle<'_> {
     }
     pub fn open(&mut self, path: &str, flags: u32) -> Result<i32, i32> {
         let p = self.string(0, path);
-        result(self.syscall(5, [p, flags.into(), 0o644, 0, 0, 0]))
+        result(self.call(ops::OPEN, flags, [p, 0, 0]))
     }
     pub fn close(&mut self, fd: i32) -> Result<i32, i32> {
-        result(self.syscall(6, [fd as u64, 0, 0, 0, 0, 0]))
+        result(self.call(ops::CLOSE, fd as u32, [0; 3]))
     }
     pub fn ioctl(&mut self, fd: i32, cmd: u32, arg: Va) -> Result<i32, i32> {
-        result(self.syscall(54, [fd as u64, cmd.into(), arg, 0, 0, 0]))
+        result(self.call(ops::IOCTL, fd as u32, [cmd.into(), arg, 0]))
     }
     pub fn write_mem(&mut self, va: Va, data: &[u8]) {
         let rt = &mut self.w.rt;
@@ -590,19 +552,19 @@ impl AppHandle<'_> {
     }
     pub fn stat(&mut self, path: &str) -> Result<i32, i32> {
         let p = self.string(0, path);
-        result(self.syscall(195, [p, 0, 0, 0, 0, 0]))
+        result(self.call(ops::STAT, 0, [p, 0, 0]))
     }
     pub fn unlink(&mut self, path: &str) -> Result<i32, i32> {
         let p = self.string(0, path);
-        result(self.syscall(10, [p, 0, 0, 0, 0, 0]))
+        result(self.call(ops::UNLINK, 0, [p, 0, 0]))
     }
     pub fn mkdir(&mut self, path: &str) -> Result<i32, i32> {
         let p = self.string(0, path);
-        result(self.syscall(39, [p, 0o755, 0, 0, 0, 0]))
+        result(self.call(ops::MKDIR, 0, [p, 0, 0]))
     }
     pub fn rename(&mut self, from: &str, to: &str) -> Result<i32, i32> {
         let (f, t) = (self.string(0, from), self.string(0x800, to));
-        result(self.syscall(38, [f, t, 0, 0, 0, 0]))
+        result(self.call(ops::RENAME, 0, [f, t, 0]))
     }
     /// open(O_WRONLY|O_CREAT|O_TRUNC), write, close: what `open(path, "w")` does.
     pub fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), i32> {
@@ -622,28 +584,22 @@ impl AppHandle<'_> {
         let app = rt.apps[self.i].as_mut().unwrap();
         let va = app.scratch + 0x1000;
         assert!(app.space.write(&mut rt.k, &mut rt.pool, va, data));
-        result(self.syscall(4, [fd as u64, va, data.len() as u64, 0, 0, 0]))
+        result(self.call(ops::WRITE, fd as u32, [va, data.len() as u64, 0]))
     }
-    /// ftruncate(fd, len), as the dispatcher's ftruncate (93) or, as an app's
-    /// call enters it, ftruncate64 (194, the length in two words).
-    pub fn ftruncate(&mut self, fd: i32, len: u32, wide: bool) -> Result<i32, i32> {
-        result(if wide { self.syscall(194, [fd as u64, 0, len.into(), 0, 0, 0]) } else { self.syscall(93, [fd as u64, len.into(), 0, 0, 0, 0]) })
-    }
-    /// truncate(path, len).
-    pub fn truncate(&mut self, path: &str, len: u32) -> Result<i32, i32> {
-        let p = self.string(0, path);
-        result(self.syscall(92, [p, len.into(), 0, 0, 0, 0]))
+    /// Make the file of a descriptor `len` bytes long.
+    pub fn truncate(&mut self, fd: i32, len: u64) -> Result<i32, i32> {
+        result(self.call(ops::TRUNCATE, fd as u32, [len, 0, 0]))
     }
     pub fn read(&mut self, fd: i32, max: u32) -> Result<Vec<u8>, i32> {
         let va = self.w.rt.apps[self.i].as_ref().unwrap().scratch + 0x1000;
-        let n = result(self.syscall(3, [fd as u64, va, max.min(0x1000).into(), 0, 0, 0]))? as usize;
+        let n = result(self.call(ops::READ, fd as u32, [va, max.min(0x1000).into(), 0]))? as usize;
         let rt = &mut self.w.rt;
         let mut out = vec![0u8; n];
         let app = rt.apps[self.i].as_mut().unwrap();
         assert!(app.space.read(&mut rt.k, &mut rt.pool, va, &mut out));
         Ok(out)
     }
-    /// The names open() + getdents show for a directory.
+    /// The names OPEN and LIST show for a directory.
     pub fn listdir(&mut self, path: &str) -> Result<Vec<String>, i32> {
         let fd = self.open(path, O_RDONLY)?;
         let names = match self.w.rt.apps[self.i].as_ref().unwrap().fds[fd as usize].as_ref() {
@@ -664,39 +620,29 @@ impl AppHandle<'_> {
         let _ = self.close(fd);
         String::from_utf8_lossy(&answer).trim().to_string()
     }
-    /// socket(domain, type, 0).
-    pub fn socket(&mut self, domain: u32, kind: u32) -> Result<i32, i32> {
-        result(self.syscall(281, [domain.into(), kind.into(), 0, 0, 0, 0]))
+    pub fn socket(&mut self, family: u32, kind: u32) -> Result<i32, i32> {
+        result(self.call(ops::SOCKET, family, [kind.into(), 0, 0]))
     }
-    /// mmap(addr, len, prot, flags, fd, 0): the address, or the error.
-    pub fn mmap(&mut self, addr: Va, len: Va, prot: u32, flags: u32, fd: i32) -> Result<Va, i32> {
-        address(self.syscall(192, [addr, len, prot.into(), flags.into(), fd as u64, 0]))
+    /// Fresh memory: its address, or the error.
+    pub fn map(&mut self, len: Va, prot: u32) -> Result<Va, i32> {
+        address(self.call(ops::MAP, 0, [len, prot.into(), 0]))
     }
-    pub fn mprotect(&mut self, addr: Va, len: Va, prot: u32) -> Result<i32, i32> {
-        result(self.syscall(125, [addr, len, prot.into(), 0, 0, 0]))
+    /// The file of descriptor `fd`, from its first byte.
+    pub fn map_file(&mut self, fd: i32, len: Va, prot: u32, kind: u32) -> Result<Va, i32> {
+        address(self.call(ops::MAP, fd as u32, [len, u64::from(kind) << 32 | u64::from(prot), 0]))
     }
-    pub fn munmap(&mut self, addr: Va, len: Va) -> Result<i32, i32> {
-        result(self.syscall(91, [addr, len, 0, 0, 0, 0]))
+    pub fn protect(&mut self, addr: Va, len: Va, prot: u32) -> Result<i32, i32> {
+        result(self.call(ops::PROTECT, prot, [addr, len, 0]))
     }
-    pub fn brk(&mut self, to: Va) -> Va {
-        self.syscall(45, [to, 0, 0, 0, 0, 0]) as Va
+    pub fn unmap(&mut self, addr: Va, len: Va) -> Result<i32, i32> {
+        result(self.call(ops::UNMAP, 0, [addr, len, 0]))
     }
-    /// rt_sigaction(sig, {handler, flags, 0, mask}, NULL, 8).
-    pub fn sigaction(&mut self, sig: u32, handler: Va, flags: u32) -> Result<i32, i32> {
-        use crate::open::arch::compat::{put_sigaction, Sigaction};
-        let rt = &mut self.w.rt;
-        let app = rt.apps[self.i].as_mut().unwrap();
-        let va = app.scratch + 0x1800;
-        let b = put_sigaction(&Sigaction { handler, flags: flags.into(), restorer: 0, mask: 0 });
-        assert!(app.space.write(&mut rt.k, &mut rt.pool, va, &b));
-        result(self.syscall(174, [sig.into(), va, 0, 8, 0, 0]))
+    /// `len` random bytes to `at`.
+    pub fn random(&mut self, at: Va, len: u64) -> Result<i32, i32> {
+        result(self.call(ops::RANDOM, 0, [at, len, 0]))
     }
-    pub fn kill(&mut self, pid: i32, sig: u32) -> Result<i32, i32> {
-        result(self.syscall(37, [pid as u64, sig.into(), 0, 0, 0, 0]))
-    }
-    /// Signals delivered to this app's handlers so far: (signal, handler).
-    pub fn delivered(&self) -> Vec<(u32, Va)> {
-        self.w.rt.apps[self.i].as_ref().unwrap().delivered.clone()
+    pub fn exit(&mut self, status: u32) {
+        self.call(ops::EXIT, status, [0; 3]);
     }
     /// The app reads, writes or runs memory at `va`.
     pub fn touch(&mut self, va: Va, access: Access) -> Touched {
@@ -707,9 +653,6 @@ impl AppHandle<'_> {
     /// Where the loader put things (procmgr.rs, vma.rs `Layout`).
     pub fn layout(&self) -> open::vma::Layout {
         self.w.rt.apps[self.i].as_ref().unwrap().space.layout
-    }
-    pub fn at_random(&self) -> [u8; 16] {
-        self.w.rt.apps[self.i].as_ref().unwrap().random
     }
     pub fn entry(&self) -> Va {
         self.w.rt.apps[self.i].as_ref().unwrap().entry

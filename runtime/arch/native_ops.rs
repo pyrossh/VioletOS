@@ -1,10 +1,9 @@
-//! What a native app asks VioletOS for, and the message that carries it.
+//! What an app asks VioletOS for, and the message that carries it.
 //!
-//! A native app is a Rust program that knows no Linux: it calls the Open
-//! Runtime with an ordinary seL4_Call on its thread's own endpoint
-//! capability. This file is the whole protocol. The runtime reads it
-//! (native.rs) and the app's side is apps/lib/native, which includes the same
-//! file, so the two cannot disagree.
+//! An app is a Rust program that calls the Open Runtime with an ordinary
+//! seL4_Call on its thread's own endpoint capability. This file is the whole
+//! protocol. The runtime's side is ../open/syscall.rs and the app's is
+//! apps/lib/native; both include this file, so the two cannot disagree.
 //!
 //! The message: label `LABEL` and four words, which is what fits in registers
 //! (an app's thread has no IPC buffer).
@@ -22,6 +21,17 @@ pub const LABEL: u32 = 0x200;
 /// The capability a thread calls on is its number in the app plus one, and a
 /// program starts as its thread 0.
 pub const MAIN_ENDPOINT: u64 = 1;
+
+/// What a program finds on its stack as it starts (system/procmgr/procmgr.rs
+/// `load_finish`), 64-bit words: how many arguments, a pointer to each and a
+/// 0; a pointer to each NAME=VALUE setting and a 0; then pairs of one of these
+/// and its value, up to START_END.
+pub const START_END: u64 = 0;
+/// Where the program's own ELF program headers are, and how many.
+pub const START_HEADERS: u64 = 3;
+pub const START_HEADER_COUNT: u64 = 5;
+/// Where the clock page is (clock.rs).
+pub const START_CLOCK: u64 = 33;
 
 /// End the program: `n` status.
 pub const EXIT: u32 = 1;
@@ -70,7 +80,8 @@ pub const SEEK: u32 = 38;
 /// The `STAT_BYTES` of path `a`, or of descriptor `n`, to `b`.
 pub const STAT: u32 = 39;
 pub const FSTAT: u32 = 40;
-/// Entries of directory `n` to `a`, at most `b` bytes.
+/// Entries of directory `n` to `a`, at most `b` bytes (the ENTRY_ layout
+/// below); 0 after the last.
 pub const LIST: u32 = 41;
 pub const MKDIR: u32 = 42;
 pub const RMDIR: u32 = 43;
@@ -154,3 +165,12 @@ pub const STAT_INODE: usize = 8;
 pub const STAT_MODE: usize = 16;
 pub const STAT_SIZE: usize = 48;
 pub const STAT_MTIME: usize = 88;
+
+/// One of LIST's entries, a multiple of 8 bytes long: where its own length (2
+/// bytes), its kind (1) and its name are, the name ending in a zero byte. Each
+/// of its first two words is its number in the folder.
+pub const ENTRY_BYTES: usize = 16;
+pub const ENTRY_KIND: usize = 18;
+pub const ENTRY_NAME: usize = 19;
+pub const ENTRY_FOLDER: u8 = 4;
+pub const ENTRY_FILE: u8 = 8;

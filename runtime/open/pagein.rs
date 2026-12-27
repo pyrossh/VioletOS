@@ -1,4 +1,4 @@
-//! The page cache of sealed files (memory.rs `FileObj`: `/lib` and sealed
+//! The page cache of sealed files (memory.rs `FileObj`: the image's and sealed
 //! bundle files) kept across app launches, and its fills read while the
 //! loop serves on.
 //!
@@ -8,7 +8,7 @@
 //! Objects no app maps are let go, least recently used first, past a bound
 //! on the pages they hold (`set_limit`, `trim`), when the process manager's
 //! page cache is full (memory.rs `FileObj::fill`), and when memory runs
-//! short (mod.rs: pressure, a fault or mmap out of pages, either heap low:
+//! short (mod.rs: pressure, a fault or MAP out of pages, either heap low:
 //! `release`). A bundle installed over or removed (appstore.rs) forgets its
 //! objects (`forget`): a later mapping makes a new one, so pages of what was
 //! there are never mapped again. (An app still running keeps the object it
@@ -35,7 +35,7 @@
 //! whose app or wait is gone.
 //!
 //! What still waits in the loop: copies for system calls (memory.rs
-//! `populate`) and pages of `/lib` (the image is in memory already).
+//! `populate`) and pages of the image (it is in memory already).
 use super::{FileObj, Source};
 use alloc::rc::Rc;
 use alloc::string::String;

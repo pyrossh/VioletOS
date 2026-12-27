@@ -61,7 +61,7 @@ pub fn wall_ns(mono_ns: u64) -> u64 {
 }
 
 /// The wall clock's base: CLOCK_REALTIME is this plus CLOCK_MONOTONIC
-/// (saturating). AArch64 apps' vDSO adds it itself (abi64.rs `clock_data`).
+/// (saturating). Apps add it themselves (../arch/clock.rs; mod.rs `publish_clock`).
 pub fn base_ns() -> u64 {
     wall_ns(0)
 }

@@ -1,5 +1,5 @@
 //! Loopback TCP for open apps: an app can serve itself or another app on
-//! 127.0.0.0/8 (and ::1, sockaddr.rs) without Radio, and socketpair works.
+//! 127.0.0.0/8 (and ::1, sockaddr.rs) without Radio.
 //!
 //! A connection is a `Pipe` of two byte queues, one each way, held by its two
 //! `End`s; a listening socket holds the `Listener` its connections wait in
@@ -11,13 +11,11 @@
 //!   are closed, wherever they are (an app's descriptors or a backlog). The
 //!   app in front (`open_for`) is not held to `APP_PIPES`: it takes what the
 //!   others do not need, as it does of the socket slots (slots.rs). A
-//!   browser's processes hold a pipe for every connection between them and
-//!   one for every request in flight; with 64, a page whose trackers left
-//!   requests hanging (ign.com) made every later request fail. An app
-//!   is its owner (App::owner, which forked children and the programs it
-//!   starts share), not a pid; and the last `FLOOR_POOL` pipes go only to
+//!   browser holds a pipe for every request in flight; with 64, a page whose
+//!   trackers left requests hanging (ign.com) made every later request fail.
+//!   An app is its owner (App::owner), not a pid; and the last `FLOOR_POOL` pipes go only to
 //!   apps holding fewer than `PIPE_FLOOR`, so busy apps never leave another
-//!   app without its first socketpair (asyncio needs one);
+//!   app without its first connection;
 //! - a listener keeps at most its backlog (`MAX_BACKLOG`) waiting; a connect
 //!   past that is refused (ECONNREFUSED).
 //! Ports below 1024 are the system's (EACCES); a port 0 bind takes one of
@@ -100,8 +98,7 @@ pub fn may_reach(same: bool, serves: u8) -> bool {
 
 /// Does a UDP socket bound to `local`, connected to `peer` if it is, take a
 /// loopback datagram to `port` from `from_port`? Never one not bound to a
-/// port (port 0 is no destination), and a connected socket only its peer's
-/// (as Linux filters).
+/// port (port 0 is no destination), and a connected socket only its peer's.
 pub fn takes_datagram(local: (u32, u16), peer: Option<(u32, u16)>, port: u16, from_port: u16) -> bool {
     port != 0
         && local.1 == port
@@ -235,10 +232,6 @@ impl End {
         q.extend(data[..n].iter().copied());
         p.fed[o] = now;
         Ok(n)
-    }
-    /// Bytes waiting to be read here (FIONREAD).
-    pub fn pending(&self) -> usize {
-        self.pipe.borrow().to[self.side].len()
     }
     /// Bytes wait to be read here that were sent within WAKE_NS of `now`.
     pub fn wakes(&self, now: u64) -> bool {
@@ -475,15 +468,15 @@ mod tests {
     }
 
     #[test]
-    fn forked_processes_share_their_apps_quota() {
-        // The quota is the app's (App::owner, which a fork keeps), so four
-        // processes of one app hold what one would: the rest of the phone
-        // keeps the remaining pipes (it once could fill all 32 by forking).
+    fn an_apps_programs_share_its_quota() {
+        // The quota is the app's (App::owner), so four programs of
+        // one app hold what one would: the rest of the phone keeps the
+        // remaining pipes.
         let b = Budget::new();
         let mut held = Vec::new();
-        for _process in 0..4 {
+        for _program in 0..4 {
             for _ in 0..APP_PIPES {
-                if let Ok(p) = b.open("forker") {
+                if let Ok(p) = b.open("busy") {
                     held.push(p);
                 }
             }
@@ -491,7 +484,7 @@ mod tests {
         assert_eq!(held.len(), APP_PIPES);
         assert_eq!(b.live(), APP_PIPES);
         for _ in 0..APP_PIPES {
-            held.push(b.open("asyncio-app").unwrap());
+            held.push(b.open("other").unwrap());
         }
     }
 

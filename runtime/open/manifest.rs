@@ -289,23 +289,6 @@ impl Runtime {
         self.save_grants();
     }
 
-    /// An execve by app `i` of `path`, which Violet Shield gave `owner`
-    /// (shield.rs `owner_of`) and `new_hash` (written since boot): the
-    /// identity the new program runs under. Another app's program started
-    /// by a non-core app keeps the caller's owner and counts as written
-    /// since boot, so it gets the minimal profile (`profile`: not in its
-    /// own folder), no image role in the Shield and not Settings' or the
-    /// Agent's path checks (policy.rs `exec_crosses`).
-    pub fn exec_identity(&self, i: usize, path: &str, owner: String, new_hash: bool) -> (String, bool) {
-        let Some(app) = self.apps[i].as_ref() else { return (owner, true) };
-        let core = self.subject(i).role & super::shield::ROLE_CORE != 0;
-        if policy::exec_crosses(&app.owner, core, path) {
-            (app.owner.clone(), true)
-        } else {
-            (owner, new_hash)
-        }
-    }
-
     /// App `name` was uninstalled: the next app of that name starts with
     /// none of its answers and none of its /data.
     pub fn forget_app(&mut self, name: &str) {

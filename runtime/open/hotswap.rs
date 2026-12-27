@@ -298,14 +298,7 @@ pub fn validate_pie_elf(bytes: &[u8]) -> Result<(), (u32, &'static str)> {
     if !plan.pie {
         return Err((STATUS_UNSUPPORTED_APP, "non-PIE executable"));
     }
-    let mut vmas = Vec::new();
-    for s in &plan.segs {
-        elf::region(&mut vmas, s, vma::PIE_BASE, vma::MMAP_BASE)
-            .map_err(|e| (STATUS_INVALID_ELF, e))?;
-    }
-    if vma::mixed(&vmas) {
-        return Err((STATUS_INVALID_ELF, "code shares a 64 KiB page with data"));
-    }
+    elf::regions(&plan, vma::PIE_BASE, vma::MMAP_BASE).map_err(|e| (STATUS_INVALID_ELF, e))?;
     Ok(())
 }
 

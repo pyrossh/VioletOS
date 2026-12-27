@@ -360,7 +360,7 @@ impl Phone {
     /// The app opens the GPU and installs `mesh`, by ioctls alone.
     fn player(&mut self, app: usize, mesh: &[u8], flags: u32) -> Player {
         let fd = self.w.app(app).open("/dev/violet/gpu", 2).unwrap();
-        let at = self.w.app(app).mmap(0, 0x9_0000, 3, 0x22, -1).unwrap();
+        let at = self.w.app(app).map(0x9_0000, 3).unwrap();
         let mut g = Player { app, fd, at, client: 0, target: 0 };
         self.put(g, at, &[SIDE, SIDE, flags, 0]);
         assert_eq!(self.ioctl(g, CREATE_TARGET, at), 0);
@@ -397,7 +397,7 @@ impl Phone {
     /// One message handled to its end, and the rest of the pass.
     fn ioctl(&mut self, g: Player, cmd: u32, at: u64) -> i32 {
         self.pass(false); // a signal is received before a call
-        let r = self.w.rt.call(g.app, 54, [g.fd as u64, cmd.into(), at, 0, 0, 0]);
+        let r = self.w.rt.call(g.app, ops::IOCTL, g.fd as u32, [cmd.into(), at, 0]);
         if r != PARKED {
             self.pass(true);
         }
@@ -520,7 +520,7 @@ fn word(pa: u32) -> u32 {
 fn a_call_made_during_a_draw_does_not_wait() {
     let mut p = Phone::new();
     p.paint(PIXEL);
-    let page = p.w.app(p.other).mmap(0, 4 * u64::from(PAGE), 3, 0x22, -1).unwrap();
+    let page = p.w.app(p.other).map(4 * u64::from(PAGE), 3).unwrap();
     let start = clock::now_ns();
     let thread = p.draw();
     assert_eq!(clock::now_ns(), start);
@@ -528,7 +528,7 @@ fn a_call_made_during_a_draw_does_not_wait() {
         p.after(MS);
         let now = start + ms * MS;
         for app in [p.game.app, p.other] {
-            assert_eq!(p.w.rt.call(app, 20, [0; 6]), p.w.app(app).pid() as i32);
+            assert_eq!(p.w.rt.call(app, ops::PID, 0, [0; 3]), p.w.app(app).pid() as i32);
         }
         if ms == 1 {
             assert!(matches!(p.w.rt.touch(p.other, page, Access::Write), Touched::Ok));
@@ -634,7 +634,7 @@ fn a_draw_that_fails_is_never_a_success_and_frees_nothing() {
 /// destroyed, at once, and nothing is written for a thread that is gone.
 #[test]
 fn a_client_that_goes_mid_draw_keeps_its_memory_until_retirement() {
-    for how in ["exit", "SIGKILL", "execve", "close", "focus"] {
+    for how in ["exit", "close", "focus"] {
         let mut p = Phone::new();
         p.data(p.game, VERTICES, &[7; 0x80]);
         p.paint(PIXEL);
@@ -645,13 +645,7 @@ fn a_client_that_goes_mid_draw_keeps_its_memory_until_retirement() {
         let g = p.game;
         match how {
             "exit" => p.w.rt.end(g.app, 0),
-            "SIGKILL" => {
-                let pid = p.w.app(g.app).pid() as i32;
-                p.w.app(g.app).kill(pid, 9).unwrap();
-                assert!(!p.w.running(g.app));
-            }
-            "execve" => p.w.rt.exec(g.app, &[]),
-            "close" => assert_eq!(p.w.rt.call(g.app, 6, [g.fd as u64, 0, 0, 0, 0, 0]), 0),
+            "close" => assert_eq!(p.w.rt.call(g.app, ops::CLOSE, g.fd as u32, [0; 3]), 0),
             _ => p.w.front(Some(p.other)),
         }
         p.after(14 * MS);
@@ -664,10 +658,6 @@ fn a_client_that_goes_mid_draw_keeps_its_memory_until_retirement() {
         // Only a thread that is still there hears of it, and hears the truth.
         let there = matches!(how, "close" | "focus");
         assert_eq!(p.answers, if there { vec![(start + DRAW_NS, thread, 0)] } else { vec![] }, "{how}");
-        if how == "execve" {
-            // The descriptor went on to the new program, its client did not.
-            assert_eq!(p.ioctl(g, DRAW, g.at), ENODEV);
-        }
         if p.w.running(g.app) {
             assert_eq!(p.answer(), if there { (1, PIXEL) } else { (0, 0) }, "{how}");
         }
@@ -676,12 +666,9 @@ fn a_client_that_goes_mid_draw_keeps_its_memory_until_retirement() {
 }
 
 #[test]
-fn a_frozen_app_is_answered_when_it_thaws_and_a_signal_never_repeats_a_draw() {
+fn a_frozen_app_is_answered_when_it_thaws_and_its_draw_is_not_repeated() {
     let mut p = Phone::new();
-    p.w.app(p.game.app).sigaction(10, 0x20d90, 0).unwrap();
     let thread = p.draw();
-    let pid = p.w.app(p.game.app).pid() as i32;
-    p.w.app(p.game.app).kill(pid, 10).unwrap();
     p.w.rt.apps[p.game.app].as_mut().unwrap().life.state = State::Frozen;
     p.after(2 * DRAW_NS);
     assert!(p.answers.is_empty() && !gpu::lane_busy());
@@ -704,7 +691,7 @@ fn a_reused_slot_gets_its_own_draw() {
     let next = p.w.open_app("game");
     assert_eq!(next, p.game.app);
     let fd = p.w.app(next).open("/dev/violet/gpu", 2).unwrap();
-    let at = p.w.app(next).mmap(0, 0x9_0000, 3, 0x22, -1).unwrap();
+    let at = p.w.app(next).map(0x9_0000, 3).unwrap();
     p.w.app(next).write_mem(at, &[0xaa; 256]);
     let g = Player { app: next, fd, at, client: 0, target: 1 };
     p.put(g, at + 256, &[SIDE, SIDE, 0, 0]);
@@ -734,7 +721,7 @@ fn switching_between_games_with_work_outstanding() {
         // The next game opens the GPU at once. Its first call waits; the
         // rest of its start runs as soon as it is answered.
         let fd = p.w.app(next).open("/dev/violet/gpu", 2).unwrap();
-        let at = p.w.app(next).mmap(0, 4096, 3, 0x22, -1).unwrap();
+        let at = p.w.app(next).map(4096, 3).unwrap();
         let g = Player { app: next, fd, at, client: 0, target: 0 };
         p.put(g, at, &[SIDE, SIDE, 0, 0]);
         let first = p.park(g, CREATE_TARGET, at);
@@ -743,10 +730,10 @@ fn switching_between_games_with_work_outstanding() {
         assert_eq!(p.wait_for(first).1, 0);
         assert_eq!(p.wait_for(thread).1, 0, "the old game's draw is reported as it ended");
         assert_eq!(p.ran(), [proto::OP_3D_DESTROY_CLIENT, proto::OP_3D_CREATE_TARGET]);
-        assert_eq!(p.w.rt.call(next, 6, [fd as u64, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(p.w.rt.call(next, ops::CLOSE, fd as u32, [0; 3]), 0);
         // The old descriptor is of a retired client.
         assert_eq!(p.ioctl(old, DRAW, old.at), ENODEV);
-        assert_eq!(p.w.rt.call(old.app, 6, [old.fd as u64, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(p.w.rt.call(old.app, ops::CLOSE, old.fd as u32, [0; 3]), 0);
         p.game = p.player(next, &signed_mesh(), 0);
         p.assert_idle();
         let s = p.s.borrow();
@@ -931,7 +918,7 @@ fn motion_has_its_turn_between_two_draws() {
         p.s.borrow_mut().run(clock::now_ns() + DRAW_NS);
         p.tick(true);
         assert_eq!(p.answers.last().map(|a| (a.1, a.2)), Some((thread, 0)));
-        assert_eq!(p.w.rt.call(p.game.app, 54, [p.game.fd as u64, DRAW.into(), p.game.at, 0, 0, 0]), PARKED);
+        assert_eq!(p.w.rt.call(p.game.app, ops::IOCTL, p.game.fd as u32, [DRAW.into(), p.game.at, 0]), PARKED);
         thread = p.w.rt.gpu_parked.last().unwrap().thread;
         assert_eq!(hw(|h| h.kicks.len()), n, "not before motion");
         assert!(motion(&mut p));

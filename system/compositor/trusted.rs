@@ -954,8 +954,7 @@ pub struct Ui {
 }
 
 /// What the band shows, to redraw it when any of it changes: the overlay,
-/// the app in front (its pid and its program, which an in-place execve
-/// changes under the same pid), and the MIC and CAM indicators.
+/// the app in front (its pid and its program), and the MIC and CAM indicators.
 pub fn band_key(mode: Mode, pid: u32, path: &[u8], indicators: u32) -> [u32; 4] {
     let hash = path.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     [mode as u32 + 1, pid, indicators, hash]

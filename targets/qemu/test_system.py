@@ -13,14 +13,14 @@ Boot 1, from slot A of a model A/B bootloader (tools/ota_boot.py):
   - a native app's threads, files, clocks, heap, sockets and floating point,
     another call answered beside an fsync, and a TCP echo through the network
     bridge (targets/qemu/system-test-apps/nativestd);
-  - W^X on real page tables (system-test-apps/wxprobe, twelve launches): a
+  - W^X on real page tables (system-test-apps/wxprobe, thirteen launches): a
     write to code and to a constant, running the stack and the heap, reading
     hidden memory, writing memory made read-only after it was mapped and
     writing where nothing is each end the app with status 139 and the kind of
     access in the log; so do the timer that is the supervisor's, a receive on
-    the app's own endpoint, and a message forged there for a thread that waits
-    in a call, each by its own line; the program, stack, heap, mmap area and
-    its random bytes differ between launches;
+    the app's own endpoint, a Linux system call, and a message forged there
+    for a thread that waits in a call, each by its own line; the program,
+    stack, heap, mmap area and its random bytes differ between launches;
   - the capability policy through the real system call dispatch
     (system-test-apps/{probe,victim}): the probe's own run of every check;
   - an app's frames reach the screen only through Display, whose band stays;
@@ -308,11 +308,13 @@ passed("a native app (apps/lib/native): threads, locks, thread-local storage, fi
 
 # ---- 3. W^X on real page tables ----
 MEMORY = r"bad memory access \(%s\) at"
+CLOSED = r"%s at pc \S+ \(fault \d+\): closed"
 # (what the launch does last, the line that closes the app, its status)
 PROBES = [("write-code", MEMORY % "Write", 139), ("write-constant", MEMORY % "Write", 139), ("run-stack", MEMORY % "Exec", 139),
           ("run-heap", MEMORY % "Exec", 139), ("read-none", MEMORY % "Read", 139), ("write-readonly", MEMORY % "Write", 139),
-          ("write-nowhere", MEMORY % "Write", 139), ("read-timer", "fault 3 at pc", 132), ("set-timer", "fault 3 at pc", 132),
-          ("receive", "fault 1 at pc", 132),
+          ("write-nowhere", MEMORY % "Write", 139), ("read-timer", CLOSED % "a bad instruction", 132),
+          ("set-timer", CLOSED % "a bad instruction", 132), ("receive", CLOSED % "a capability it does not have", 132),
+          ("linux-call", CLOSED % "a call VioletOS does not have", 132),
           ("forge", "a message of its own on its fault endpoint, as a thread waiting in a call: closed", 132)]
 layouts = []
 ended = re.compile(r"wxprobe \(pid (\d+)\) exited with status (-?\d+)")
@@ -343,7 +345,7 @@ for n in range(len(PROBES) + 1):
 for part, column in zip(("program", "stack", "heap", "mmap area", "random bytes"), zip(*layouts)):
     if len(set(column)) != len(layouts):
         fail(f"The {part} did not move with every launch: {layouts}")
-passed(f"W^X on real page tables: 7 forbidden accesses stopped by the hardware; the supervisor's timer, a receive and a forged message "
+passed(f"W^X on real page tables: 7 forbidden accesses stopped by the hardware; the supervisor's timer, a receive, a Linux call and a forged message "
        f"refused; the program, stack, heap, mmap area and random bytes different in {len(layouts)} launches")
 
 # ---- 4. The capability policy through the real dispatch ----

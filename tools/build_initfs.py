@@ -525,10 +525,7 @@ def main(out, compress=False, skip=(), board=None):
             raise SystemExit(f"{notice} is missing: a map is never shipped without its notice")
         files["etc/lastbook-map.vmap"] = (src.read_bytes(), 0o100444)
         files["etc/lastbook-map-notice"] = (notice.read_bytes(), 0o100444)
-    # Name lookups go to the Open Runtime's own DNS answerer; certificates for TLS.
-    files["etc/resolv.conf"] = (b"nameserver 10.0.0.53\noptions attempts:2 timeout:2\n", 0o100644)
-    files["etc/hosts"] = (b"127.0.0.1 localhost\n", 0o100644)
-    files["etc/nsswitch.conf"] = (b"hosts: files dns\n", 0o100644)
+    # Certificates for TLS.
     files["etc/ssl/certs/ca-certificates.crt"] = (certs_fut.result(), 0o100644)
     # Bake OS git commit SHA for Phone Twin base_commit identification (zero Rust rebuild cost).
     base_commit = os.environ.get("VIOLET_BASE_COMMIT", "").strip()

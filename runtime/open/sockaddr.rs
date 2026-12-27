@@ -1,5 +1,5 @@
-//! Socket addresses as apps write them (struct sockaddr_in, sockaddr_in6),
-//! and as the runtime gives them back.
+//! Socket addresses as apps write them (../arch/native_ops.rs), and as the
+//! runtime gives them back.
 //!
 //! The runtime's sockets carry IPv4 addresses only (net.rs, loopback.rs). An
 //! AF_INET6 socket works with the IPv6 forms of those addresses: an
@@ -9,19 +9,18 @@
 //! Addresses given back to an AF_INET6 socket take the same forms, 127.0.0.1
 //! as ::1. Pure: tested on the host (make test-unit).
 
-pub const AF_UNIX: u32 = 1;
 pub const AF_INET: u32 = 2;
 pub const AF_INET6: u32 = 10;
 pub const LOOPBACK: u32 = 0x7f00_0001;
 pub const EINVAL: i32 = -22;
 pub const EAFNOSUPPORT: i32 = -97;
 pub const ENETUNREACH: i32 = -101;
-/// The most an address takes (sockaddr_in6).
+/// The most an address takes (an IPv6 one).
 pub const MAX: usize = 28;
 
-/// The IPv4 address and port in an app's sockaddr (`b`: the bytes it gave,
-/// at most MAX). An AF_INET6 socket (`v6`) takes both families, as Linux's
-/// connect and sendto do; an AF_INET socket only AF_INET.
+/// The IPv4 address and port in an app's address (`b`: the bytes it gave,
+/// at most MAX). An AF_INET6 socket (`v6`) takes both families; an AF_INET
+/// socket only AF_INET.
 pub fn parse(b: &[u8], v6: bool) -> Result<(u32, u16), i32> {
     if b.len() < 8 {
         return Err(EINVAL);
@@ -69,7 +68,7 @@ pub fn encode(addr: (u32, u16), v6: bool) -> ([u8; MAX], usize) {
     (b, MAX)
 }
 
-/// What getsockname gives a UDP socket bound to `bound`. One bound to the
+/// What LOCAL gives a UDP socket bound to `bound`. One bound to the
 /// wildcard that has sent to the network (`network`: its Radio slot's
 /// address and port, net.rs `local`) is known there by the phone's address:
 /// Radio bound the same port (sockets.rs `socket_send`), and a peer can only
@@ -101,7 +100,7 @@ mod tests {
         assert_eq!(n, 16);
         assert_eq!(&b[..8], &[2, 0, 0x1f, 0x90, 10, 0, 0, 9]);
         assert_eq!(parse(&b[..n], false), Ok((0x0a00_0009, 8080)));
-        // A v6 socket may connect to an AF_INET address, as on Linux.
+        // A v6 socket may connect to an AF_INET address.
         assert_eq!(parse(&b[..n], true), Ok((0x0a00_0009, 8080)));
     }
 

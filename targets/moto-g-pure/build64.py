@@ -19,8 +19,8 @@ the boot history and the two catalog banks.
   against a manifest signed for MOTO (link_loader signs it for the kernel it
   links); a refusal is boot stage 90 + the reason. No stored floor (LK keeps
   none). Accepted and refused on the phone (README, Boot path).
-- The packages are image/packages/build.py's, and the open apps are static
-  aarch64 Linux programs (tools/build_initfs.py).
+- The packages are image/packages/build.py's, and the open apps are
+  native ones (tools/build_initfs.py).
 
 VIOLET_COMPONENT_ONLY=NAME (make moto-component) builds that one package,
 DIR/packages/NAME.vpk, and no image.

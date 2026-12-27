@@ -1,4 +1,4 @@
-"""An app's code uses nothing that only fails once it runs without Linux.
+"""An app's code uses nothing that only fails once it runs on the phone.
 
 A native app has Rust's own standard library, built for `aarch64-unknown-hermit`. Most of
 what that lacks does not compile there. These compile, and then always fail or stop the
@@ -11,8 +11,7 @@ APPS = Path(__file__).resolve().parents[1] / "apps"
 REFUSED = re.compile(
     r"\bfs::rename\(|\b(?:remove_dir_all|canonicalize|set_permissions|read_link|hard_link|symlink|temp_dir|current_dir|"
     r"current_exe|home_dir)\(|\.set_len\(|\bprocess::(?:id\b|Command)|\bCommand::new\(|\bos::unix\b")
-# Not native apps: Linux programs (they try what Violet Shield stops), and the Mac's window.
-LINUX = {"shield-demo"}
+# Not in an app on the phone: the Mac's window.
 MAC = {"mac_host.rs", "build.rs", "os.rs"}
 
 
@@ -40,7 +39,7 @@ def test_modules(files):
 
 class NativeApps(unittest.TestCase):
     def test_nothing_that_only_fails_on_the_phone(self):
-        files = [p for p in APPS.rglob("*.rs") if not LINUX & set(p.parts) and p.name not in MAC and not {"tests", "examples", "target"} & set(p.parts)]
+        files = [p for p in APPS.rglob("*.rs") if p.name not in MAC and not {"tests", "examples", "target"} & set(p.parts)]
         files = sorted(set(files) - test_modules(files))
         self.assertGreater(len(files), 100)
         found = [f"{p.relative_to(APPS)}:{n}: {line.strip()}" for p in files for n, line in shipped(p.read_text()) if REFUSED.search(line)]

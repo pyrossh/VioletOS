@@ -184,8 +184,7 @@ impl Pool {
     pub fn available(&self) -> usize {
         self.free.len()
     }
-    /// The most pages one app may hold (procmgr.rs `Space::cap`, counted
-    /// over the app and every process it forked or they exec'd): seven
+    /// The most pages one app may hold (procmgr.rs `Space::cap`): seven
     /// eighths of the apps' memory, so no single app can take all of it and
     /// leave the low-memory killer nothing to close but every other app.
     pub fn app_cap(&self) -> u32 {

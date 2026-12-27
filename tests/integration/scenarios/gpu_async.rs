@@ -948,7 +948,8 @@ impl gpu::Link for GpuLink {
 
 #[derive(Clone, Copy)]
 enum Fault {
-    Syscall(u32, [u64; 6]),
+    /// An operation, its descriptor and arguments (runtime/arch/native_ops.rs).
+    Call(u32, u32, [u64; 3]),
     Page(u64),
 }
 /// A thread stopped in a fault since `at`, on the runtime's endpoint.
@@ -986,7 +987,7 @@ struct Loop {
 }
 /// A page of either build of these tests (4 KiB, and 64 KiB with `--cfg page64`).
 const PAGE: u64 = 65536;
-const GETPID: Fault = Fault::Syscall(20, [0; 6]);
+const GETPID: Fault = Fault::Call(ops::PID, 0, [0; 3]);
 
 impl Loop {
     fn new(answer: Answer) -> Loop {
@@ -997,10 +998,10 @@ impl Loop {
         let service = Rc::new(RefCell::new(Service { gpu: Gpu::new(), answer, draws: vec![] }));
         assert!(gpu::host::set(Box::new(GpuLink { service: service.clone(), window: vec![0; proto::WINDOW_BYTES] })));
         let other = w.open_app("other");
-        let fresh = std::cell::Cell::new(w.app(other).mmap(0, 4 * PAGE, 3, 0x22, -1).unwrap());
+        let fresh = std::cell::Cell::new(w.app(other).map(4 * PAGE, 3).unwrap());
         let game = w.open_app("game");
         let fd = w.app(game).open("/dev/violet/gpu", 2).unwrap();
-        let at = w.app(game).mmap(0, 4096, 3, 0x22, -1).unwrap();
+        let at = w.app(game).map(4096, 3).unwrap();
         let words = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
 
         w.app(game).write_mem(at, &words(&[SIDE, SIDE, 0, 0]));
@@ -1026,7 +1027,7 @@ impl Loop {
             ioc(3, proto::VIOLET_GPU_IOC_NR_SUBMIT_PASS, 32)
         };
         clock::advance_ns(MS - clock::now_ns() % MS);
-        Loop { w, service, game, other, draw: Fault::Syscall(54, [fd as u64, cmd.into(), at, 0, 0, 0]), fresh, _one: one }
+        Loop { w, service, game, other, draw: Fault::Call(ops::IOCTL, fd as u32, [cmd.into(), at, 0]), fresh, _one: one }
     }
     /// runtime/open/mod.rs `run`, its receive loop: take the next message,
     /// handle it to the end, take the next. With none waiting, sleep until
@@ -1047,7 +1048,7 @@ impl Loop {
     fn handle_fault(&mut self, a: &Arrival) -> i32 {
         let (index, _slot) = fault_sender(a.badge).expect("an app thread's badge");
         match a.fault {
-            Fault::Syscall(n, args) => self.w.rt.call(index, n, args),
+            Fault::Call(op, n, args) => self.w.rt.call(index, op, n, args),
             Fault::Page(va) => {
                 let pd = self.w.rt.apps[index].as_ref().unwrap().space.pd;
                 assert!(crate::kernel::sys::mmu(pd, va, true, false).is_err(), "the page is not there yet");

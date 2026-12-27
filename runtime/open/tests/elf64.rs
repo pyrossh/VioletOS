@@ -1,6 +1,6 @@
 //! AArch64 ELF files for the host tests, made in memory as small as the
 //! loader (runtime/open/elf.rs, system/procmgr/procmgr.rs) takes them.
-//! Included by path: memprot_host.rs, paging_host.rs, abi_host.rs and
+//! Included by path: memprot_host.rs, paging_host.rs, elf_host.rs and
 //! tests/integration/world.rs.
 
 /// The ELF header's and one program header's size in the file.
@@ -39,25 +39,12 @@ pub fn file(kind: u16, entry: u64, phdrs: &[Phdr], tail: &[u8]) -> Vec<u8> {
 
 /// A program of these PT_LOAD segments: (address, bytes in the file, bytes in memory, PF_* flags).
 pub fn elf(kind: u16, entry: u64, segments: &[(u64, Vec<u8>, u64, u32)]) -> Vec<u8> {
-    with_loader(kind, entry, segments, None)
-}
-
-/// `elf`, dynamically linked if it names a loader: PT_PHDR and PT_INTERP too.
-pub fn with_loader(kind: u16, entry: u64, segments: &[(u64, Vec<u8>, u64, u32)], loader: Option<&str>) -> Vec<u8> {
-    let n = segments.len() + if loader.is_some() { 2 } else { 0 };
-    let first = EHDR + PHDR * n;
+    let first = EHDR + PHDR * segments.len();
     let mut tail = Vec::new();
     let mut phdrs: Vec<Phdr> = Vec::new();
     for (va, bytes, memsz, flags) in segments {
         phdrs.push((PT_LOAD, *flags, (first + tail.len()) as u64, *va, bytes.len() as u64, *memsz));
         tail.extend_from_slice(bytes);
-    }
-    if let Some(path) = loader {
-        let (table, len) = ((PHDR * n) as u64, path.len() as u64 + 1);
-        phdrs.push((PT_PHDR, 4, EHDR as u64, EHDR as u64, table, table));
-        phdrs.push((PT_INTERP, 4, (first + tail.len()) as u64, 0, len, len));
-        tail.extend_from_slice(path.as_bytes());
-        tail.push(0);
     }
     file(kind, entry, &phdrs, &tail)
 }

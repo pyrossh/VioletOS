@@ -6,7 +6,7 @@ VARIABLES
   id,     \* a number for this state
   from    \* the state before it, and the request from there
 \* What an app has mapped: where, which page, whether it may write, and whose bytes are in it.
-Whose(w, s, place) == LET b == w.bytes[At(w, s, place)] IN IF place = "mem" THEN <<b # {}>> ELSE <<s \in b, "file" \in b, b \ {s, "file"} # {}>>
+Whose(w, s, place) == LET b == w.bytes[At(w, s, place)] IN <<s \in b, "file" \in b, b \ {s, "file"} # {}>>
 Shown(w) == <<{<<s, place, At(w, s, place), Writable(w, s, place), Whose(w, s, place)>> : <<s, place>> \in {x \in Slots \X Places : Mapped(w, x[1], x[2])}}, w.m.seen, Len(w.m.free)>>
 Asked(r) == <<r.do, r.s, r.x, r.page>>
 Row == <<id, from, Shown(W), {LET a == Answer(W, r) IN <<Asked(r), a.says, Shown(a.w)>> : r \in {r \in Requests : Can(W, r)}}>>
@@ -18,6 +18,5 @@ TNext ==
   /\ id' = TLCGet(1) + 1 /\ TLCSet(1, id') /\ from' = <<id, Asked(did'[1])>>
 TSpec == TInit /\ [][TNext]_<<vars, id, from>>
 \* (which free page is next, and what is in it, shows only in what an app gets)
-Same == <<{Role(p) : p \in {p \in Page : \A i \in DOMAIN m.free : m.free[i] # p}}, [s \in Slots |-> <<m.app[s].there, m.app[s].new, m.app[s].places, m.app[s].soft>>],
-          m.obj["mem"].there, m.obj["file"].there>>
+Same == <<{Role(p) : p \in {p \in Page : \A i \in DOMAIN m.free : m.free[i] # p}}, [s \in Slots |-> <<m.app[s].there, m.app[s].places, m.app[s].soft>>], m.file.there>>
 =============================================================================

@@ -797,8 +797,8 @@ fn raw_dri_and_pm4_rejected_structured_gpu_allowed() {
     assert_eq!(w.app(untrusted).ioctl(fd, ioc(IOC_R, b'X' as u32, 0x01, 4), scratch), Err(ENOTTY));
     assert_eq!(w.app(untrusted).ioctl(fd, ioc(IOC_R, proto::VIOLET_GPU_IOC_MAGIC, 0x99, 4), scratch), Err(ENOTTY));
 
-    // mmap on /dev/violet/gpu is refused with ENODEV (no GEM Shm allocation).
-    assert_eq!(w.app(untrusted).mmap(0, 4096, 3, 1, fd), Err(ENODEV));
+    // The GPU device is not mapped.
+    assert_eq!(w.app(untrusted).map_file(fd, 4096, 3, ops::MAP_SHARED), Err(ENODEV));
 }
 
 #[test]
@@ -844,7 +844,7 @@ fn structured_3d_pass_roundtrip_and_chunked_uploads() {
     .unwrap();
 
     // Upload 160 KiB in ONE user ioctl; OpenRT chunks across 3 IPCs (64 + 64 + 32 KiB).
-    let vb_va = w.app(app).mmap(0, 160 * 1024, 3, 0x22, -1).unwrap();
+    let vb_va = w.app(app).map(160 * 1024, 3).unwrap();
     let payload: Vec<u8> = (0..160 * 1024).map(|k| ((k * 37 + 11) & 0xff) as u8).collect();
     w.app(app).write_mem(vb_va, &payload);
     ioctl_struct(
@@ -876,7 +876,7 @@ fn structured_3d_pass_roundtrip_and_chunked_uploads() {
     .unwrap();
     assert!(tex.handle_out > 0 && tex.pitch_out >= 1024);
 
-    let tex_va = w.app(app).mmap(0, 128 * 1024, 3, 0x22, -1).unwrap();
+    let tex_va = w.app(app).map(128 * 1024, 3).unwrap();
     let tex_bytes: Vec<u8> = (0..128 * 1024).map(|k| ((k * 13 + 5) & 0xff) as u8).collect();
     w.app(app).write_mem(tex_va, &tex_bytes);
     ioctl_struct(
@@ -895,7 +895,7 @@ fn structured_3d_pass_roundtrip_and_chunked_uploads() {
     assert_eq!(gpu.borrow().upload_tex_ipcs, 2, "128 KiB texture split into 2x 64-row IPCs");
 
     // Strided patch upload of 2 rows at y=10 with src_stride = 1024 + 64 padding.
-    let strided_va = w.app(app).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let strided_va = w.app(app).map(4096, 3).unwrap();
     let mut strided = vec![0xEEu8; 2 * 1088];
     strided[..1024].fill(0x5A);
     strided[1088..1088 + 1024].fill(0xA5);
@@ -936,7 +936,7 @@ fn structured_3d_pass_roundtrip_and_chunked_uploads() {
 
     // 5. Submit two batched 3D passes without re-uploading static VB/Tex.
     let stream = build_sample_pass(0xFF_11_22_33, vb.handle_out, ib.handle_out, tex.handle_out, hud_vb.handle_out);
-    let stream_va = w.app(app).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let stream_va = w.app(app).map(4096, 3).unwrap();
     w.app(app).write_mem(stream_va, &stream);
 
     let uploads_before = (gpu.borrow().upload_buf_ipcs, gpu.borrow().upload_tex_ipcs);
@@ -1025,7 +1025,7 @@ fn per_app_handle_isolation() {
     .unwrap()
     .handle_out;
 
-    let buf_va_b = w.app(b).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let buf_va_b = w.app(b).map(4096, 3).unwrap();
     w.app(b).write_mem(buf_va_b, &[0xCC; 64]);
 
     // App B cannot upload into App A's buffer or texture.
@@ -1076,7 +1076,7 @@ fn per_app_handle_isolation() {
         &mut empty_pass,
         &proto::PassHeader { magic: proto::PASS_MAGIC, clear_flags: proto::CLEAR_COLOR, clear_color: 0xFF_AA_00_00, clear_depth: 1.0, cmd_count: 0, _reserved: [0; 3] },
     );
-    let pass_va = w.app(b).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let pass_va = w.app(b).map(4096, 3).unwrap();
     w.app(b).write_mem(pass_va, &empty_pass);
     assert_eq!(
         ioctl_struct(
@@ -1173,7 +1173,7 @@ fn trusted_ui_band_and_focus_guards() {
 
     // Foreground app renders bright magenta (0xFF_FF_12_34) across full 720x1600 target and presents.
     const FRONT_COLOR: u32 = 0xFF_FF_12_34;
-    let pass_va = w.app(front).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let pass_va = w.app(front).map(4096, 3).unwrap();
     let hdr = proto::PassHeader {
         magic: proto::PASS_MAGIC,
         clear_flags: proto::CLEAR_COLOR,
@@ -1207,7 +1207,7 @@ fn trusted_ui_band_and_focus_guards() {
 
     // Background app renders green and calls PRESENT: cleanly dropped, zero GPU present IPC!
     const BG_COLOR: u32 = 0xFF_00_EE_11;
-    let bg_va = w.app(bg).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let bg_va = w.app(bg).map(4096, 3).unwrap();
     let bg_hdr = proto::PassHeader { clear_color: BG_COLOR, ..hdr };
     w.app(bg).write_mem(bg_va, as_bytes(&bg_hdr));
     ioctl_struct(
@@ -1287,7 +1287,7 @@ fn clean_handle_cleanup_on_close_and_exit() {
         &proto::Gpu3dCreateTarget { width: 360, height: 800, flags: proto::TARGET_FLAG_DEPTH, handle_out: 0 },
     )
     .unwrap();
-    let pass_va = w.app(a).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let pass_va = w.app(a).map(4096, 3).unwrap();
     let hdr = proto::PassHeader {
         magic: proto::PASS_MAGIC,
         clear_flags: proto::CLEAR_COLOR,
@@ -1330,7 +1330,7 @@ fn clean_handle_cleanup_on_close_and_exit() {
         &proto::Gpu3dCreateTarget { width: 360, height: 800, flags: 0, handle_out: 0 },
     )
     .unwrap();
-    let pass_va_b = w.app(b).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let pass_va_b = w.app(b).map(4096, 3).unwrap();
     w.app(b).write_mem(pass_va_b, as_bytes(&hdr));
     ioctl_struct(
         &mut w.app(b),
@@ -1401,7 +1401,7 @@ fn invalid_args_and_bounds_rejected() {
     )
     .unwrap()
     .handle_out;
-    let va = w.app(app).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let va = w.app(app).map(4096, 3).unwrap();
     assert_eq!(
         ioctl_struct(
             &mut w.app(app),
@@ -1469,7 +1469,7 @@ fn cold_opening_motion_completes_on_gpu_present() {
 
     // Render a bright blue frame to the GPU target (never writing /dev/violet/screen).
     const GPU_COLOR: u32 = 0xFF_22_66_EE;
-    let pass_va = w.app(app).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let pass_va = w.app(app).map(4096, 3).unwrap();
     let hdr = proto::PassHeader {
         magic: proto::PASS_MAGIC,
         clear_flags: proto::CLEAR_COLOR,
@@ -1627,7 +1627,7 @@ mod program_upload;
 fn retained_structured_descriptor_resumes_and_failed_close_is_retried(){
  let mut w=World::boot(Image::new());w.install("retained-gpu","");let state=FakeGpuLink::install();let app=w.open_app("retained-gpu");let fd=w.app(app).open("/dev/violet/gpu",O_RDWR).unwrap();
  let target=ioctl_struct(&mut w.app(app),fd,VIOLET_GPU_IOC_CREATE_TARGET,&proto::Gpu3dCreateTarget{width:360,height:800,flags:0,handle_out:0}).unwrap().handle_out;
- let pass=proto::PassHeader{magic:proto::PASS_MAGIC,clear_flags:proto::CLEAR_COLOR,clear_color:0xff123456,clear_depth:1.,cmd_count:0,_reserved:[0;3]};let ptr=w.app(app).mmap(0,4096,3,0x22,-1).unwrap();w.app(app).write_mem(ptr,as_bytes(&pass));let request=proto::Gpu3dSubmitPass{target,stream_len:32,stream_ptr:ptr as u64,..Default::default()};
+ let pass=proto::PassHeader{magic:proto::PASS_MAGIC,clear_flags:proto::CLEAR_COLOR,clear_color:0xff123456,clear_depth:1.,cmd_count:0,_reserved:[0;3]};let ptr=w.app(app).map(4096, 3).unwrap();w.app(app).write_mem(ptr,as_bytes(&pass));let request=proto::Gpu3dSubmitPass{target,stream_len:32,stream_ptr:ptr as u64,..Default::default()};
  w.rt.set_foreground(None);assert!(state.borrow().handles.contains_key(&target));assert_eq!(ioctl_struct(&mut w.app(app),fd,VIOLET_GPU_IOC_SUBMIT_PASS,&request).err().unwrap(),crate::open::syscall::EAGAIN);
  w.rt.set_foreground(Some(app));assert!(ioctl_struct(&mut w.app(app),fd,VIOLET_GPU_IOC_SUBMIT_PASS,&request).is_ok());
  state.borrow_mut().destroy_error=Some(BUSY);w.app(app).close(fd).unwrap();assert!(state.borrow().handles.contains_key(&target));

@@ -1,21 +1,21 @@
 //! The stand-in for runtime/open/syscall.rs's dispatch and device.rs's
-//! /dev/violet/sys: the calls a scripted app makes, by the dispatcher's own
-//! numbers (runtime/arch/linux.rs), each calling the same shipped decisions in the same order as the phone
-//! (the comments name the line of syscall.rs they follow). Arguments are
-//! read from the app's own memory through the shipped address space
+//! /dev/violet/sys: the calls a scripted app makes, by the numbers of the
+//! native protocol (runtime/arch/native_ops.rs), each calling the same shipped
+//! decisions in the same order as the phone (the comments name the function of
+//! syscall.rs they follow). Arguments are read from the app's own memory through the shipped address space
 //! (procmgr.rs `Space`), so a pointer the app may not read is EFAULT here too.
 //!
 //! Every refusal comes from policy.rs, manifest.rs, shield.rs, sysui.rs,
 //! vma.rs, procmgr.rs, slots.rs or fs.rs. What joins them is copied from the
 //! shipped glue (guard.rs `gate_open`, `fd_write_error`, `gate_rename`;
-//! syscall.rs `open`, `kill`, `mmap`, `ftruncate`, `fault_signal`'s
-//! classification): a change to the shipped copy is not seen here, and
+//! syscall.rs `open`, `map`, `truncate`; mod.rs `handle_fault`): a change to the shipped copy is not seen here, and
 //! docs/test-map.md marks the properties that rest on it as stand-in.
+use super::arch::native_ops as ops;
 use super::policy::{AccessMode, Action, Cap};
 use super::shield::{self, ShieldVerdict};
 use super::syscall::*;
 use super::vma::{self, Access, Va};
-use super::{lifecycle, signal, trusted_ui, File, Runtime};
+use super::{lifecycle, trusted_ui, File, Runtime};
 use crate::kernel::{clock, sys};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -42,9 +42,7 @@ pub enum Gate {
 pub enum Touched {
     /// The hardware mapping serves it (after a fault the runtime resolved, or without one).
     Ok,
-    /// A handler for the signal runs: (signal, si_code).
-    Signal(u32, i32),
-    /// No handler: the app was ended with this status.
+    /// The app was ended with this status.
     Ended(i32),
 }
 
@@ -68,9 +66,6 @@ pub enum GpuWait {
     Held(i32),
 }
 
-const MAP_FIXED: u32 = 0x10;
-const MAP_ANONYMOUS: u32 = 0x20;
-
 /// syscall.rs `round_up`: None past the top.
 fn round_up(v: Va, a: Va) -> Option<Va> {
     v.checked_add(a - 1).map(|v| v & !(a - 1))
@@ -88,19 +83,9 @@ impl Runtime {
         let app = self.apps[i].as_mut()?;
         app.space.read_string(&mut self.k, &mut self.pool, ptr, 4096)
     }
-    /// syscall.rs `at`.
-    fn at(&mut self, i: usize, dirfd: i32, path_ptr: Va) -> Result<String, i32> {
-        let path = self.rstr(i, path_ptr).ok_or(EFAULT)?;
-        let base = if path.starts_with('/') || dirfd == AT_FDCWD {
-            self.apps[i].as_ref().unwrap().cwd.clone()
-        } else {
-            match self.apps[i].as_ref().unwrap().fds.get(dirfd as usize).and_then(|f| f.as_ref()) {
-                Some(File::Dir { path, .. }) | Some(File::Regular { path, .. }) => path.clone(),
-                Some(_) => return Err(ENOTDIR),
-                None => return Err(EBADF),
-            }
-        };
-        let path = super::fs::normalize(&base, &path);
+    /// syscall.rs `path`.
+    fn path(&mut self, i: usize, ptr: Va) -> Result<String, i32> {
+        let path = super::fs::normalize("/", &self.rstr(i, ptr).ok_or(EFAULT)?);
         if path == trusted_ui::LOCK_FILE {
             return Err(ENOENT);
         }
@@ -203,43 +188,30 @@ impl Runtime {
         self.apps[i] = None;
     }
 
-    /// One system call by app `i`, as the phone's dispatcher gets it
-    /// (runtime/arch/enter64.rs): its number `n`, its arguments in 32-bit
-    /// words `a`, and as the registers held them, `v`, which every address
-    /// and length of app memory is read from. Returns what the app sees in x0.
-    pub fn syscall(&mut self, i: usize, n: u32, a: [u32; 6], v: [Va; 6]) -> i64 {
+    /// One call by app `i`, as the phone's dispatcher gets it (syscall.rs
+    /// `syscall`): operation `op` with the arguments its message holds. Returns
+    /// what the app is answered.
+    pub fn syscall(&mut self, i: usize, op: u32, n: u32, [a, b, c]: [u64; 3]) -> i64 {
         if self.apps[i].is_none() {
-            return ESRCH.into();
+            return ENOENT.into();
         }
-        // A system call shows the program got past a fault (signal.rs `fault_reset`).
-        if signal::fault_reset(n) {
-            self.apps[i].as_mut().unwrap().thread.faults = 0;
-        }
-        match n {
-            // ---- memory (syscall.rs "memory"): the two that answer an address ----
-            45 => {
-                let app = self.apps[i].as_mut().unwrap();
-                app.space.set_brk(&mut self.k, &mut self.pool, v[0]) as i64
-            }
-            192 => self.mmap(i, v[0], v[1], a[2], a[3], a[4] as i32, a[5].wrapping_mul(4096)).map_or_else(i64::from, |at| at as i64),
-            _ => self.dispatch(i, n, a, v).into(),
+        match op {
+            ops::MAP => self.map(i, a, b as u32, (b >> 32) as u32, n as i32, c).map_or_else(i64::from, |at| at as i64),
+            _ => self.dispatch(i, op, n, a, b).into(),
         }
     }
-    /// The same, the arguments given once, as the registers hold them, for a
-    /// call whose answer is not an address.
-    pub fn call(&mut self, i: usize, n: u32, v: [Va; 6]) -> i32 {
-        use crate::open::arch::enter64::{narrow, NOWHERE};
-        self.syscall(i, n, v.map(|x| narrow(x).unwrap_or(NOWHERE)), v) as i32
+    /// The same, for a call whose answer is not an address.
+    pub fn call(&mut self, i: usize, op: u32, n: u32, args: [u64; 3]) -> i32 {
+        self.syscall(i, op, n, args) as i32
     }
-    fn dispatch(&mut self, i: usize, n: u32, a: [u32; 6], v: [Va; 6]) -> i32 {
-        match n {
-            // open, openat (syscall.rs `open`)
-            5 => self.open(i, AT_FDCWD, v[0], a[1]),
-            322 => self.open(i, a[0] as i32, v[1], a[2]),
-            6 => {
+    fn dispatch(&mut self, i: usize, op: u32, n: u32, a: u64, b: u64) -> i32 {
+        let fd = n as i32;
+        match op {
+            ops::OPEN => self.open(i, a, n),
+            ops::CLOSE => {
                 let closed = {
                     let fds = &mut self.apps[i].as_mut().unwrap().fds;
-                    fds.get_mut(a[0] as usize).and_then(|f| f.take())
+                    fds.get_mut(n as usize).and_then(|f| f.take())
                 };
                 match closed {
                     Some(File::Socket { kind }) => {
@@ -254,53 +226,33 @@ impl Runtime {
                     None => EBADF,
                 }
             }
-            3 => self.read(i, a[0] as i32, v[1], v[2]),
-            4 => self.write(i, a[0] as i32, v[1], v[2]),
-            // access, faccessat, stat64, lstat64, fstatat64: seen only if the policy lets it be.
-            33 | 334 | 195 | 196 | 327 => {
-                let (dirfd, ptr) = if matches!(n, 334 | 327) { (a[0] as i32, v[1]) } else { (AT_FDCWD, v[0]) };
-                let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return e };
+            ops::READ => self.read(i, fd, a, b),
+            ops::WRITE => self.write(i, fd, a, b),
+            // Seen only if the policy lets it be.
+            ops::STAT => {
+                let p = match self.path(i, a) { Ok(p) => p, Err(e) => return e };
                 if let Err(e) = self.path_allowed(i, &p, false) { return e; }
                 if p == "/dev/violet/gpu" {
                     return if super::gpu::present() { 0 } else { ENOENT };
                 }
                 if self.fs.stat(&p).is_some() { 0 } else { ENOENT }
             }
-            12 => {
-                let p = match self.at(i, AT_FDCWD, v[0]) { Ok(p) => p, Err(e) => return e };
-                if let Err(e) = self.path_allowed(i, &p, false) { return e; }
-                match self.fs.stat(&p) {
-                    Some(s) if s.mode & super::fs::S_IFMT == super::fs::S_IFDIR => {
-                        self.apps[i].as_mut().unwrap().cwd = p;
-                        0
-                    }
-                    Some(_) => ENOTDIR,
-                    None => ENOENT,
-                }
-            }
-            39 | 323 => {
-                let (dirfd, ptr) = if n == 39 { (AT_FDCWD, v[0]) } else { (a[0] as i32, v[1]) };
-                let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return e };
+            ops::MKDIR => {
+                let p = match self.path(i, a) { Ok(p) => p, Err(e) => return e };
                 if self.fs.stat(&p).is_none() { if let Some(e) = self.gate_errno(i, &p, AccessMode::Write) { return e; } }
-                let seen = self.fs.stat(&p).is_some() && self.path_allowed(i, &p, false).is_ok();
-                if !seen { if let Err(e) = self.path_allowed(i, &p, true) { return e; } }
+                if self.fs.stat(&p).is_some() && self.path_allowed(i, &p, false).is_ok() { return EEXIST; }
+                if let Err(e) = self.path_allowed(i, &p, true) { return e; }
                 match self.fs.mkdir(&p) { Ok(()) => 0, Err(e) => e }
             }
-            40 | 10 | 328 => {
-                let (dirfd, ptr, dir) = match n {
-                    40 => (AT_FDCWD, v[0], true),
-                    10 => (AT_FDCWD, v[0], false),
-                    _ => (a[0] as i32, v[1], a[2] & 0x200 != 0),
-                };
-                let p = match self.at(i, dirfd, ptr) { Ok(p) => p, Err(e) => return e };
+            ops::RMDIR | ops::UNLINK => {
+                let p = match self.path(i, a) { Ok(p) => p, Err(e) => return e };
                 if let Some(e) = self.gate_errno(i, &p, AccessMode::Write) { return e; }
                 if let Err(e) = self.path_allowed(i, &p, true) { return e; }
-                match self.fs.unlink(&p, dir) { Ok(()) => 0, Err(e) => e }
+                match self.fs.unlink(&p, op == ops::RMDIR) { Ok(()) => 0, Err(e) => e }
             }
-            38 | 329 | 382 => {
-                let (fa, fp, ta, tp) = if n == 38 { (AT_FDCWD, v[0], AT_FDCWD, v[1]) } else { (a[0] as i32, v[1], a[2] as i32, v[3]) };
-                let from = match self.at(i, fa, fp) { Ok(p) => p, Err(e) => return e };
-                let to = match self.at(i, ta, tp) { Ok(p) => p, Err(e) => return e };
+            ops::RENAME => {
+                let from = match self.path(i, a) { Ok(p) => p, Err(e) => return e };
+                let to = match self.path(i, b) { Ok(p) => p, Err(e) => return e };
                 // guard.rs `gate_rename`
                 if shield::cross_app(&from, self.subject(i).name()) {
                     if let Some(e) = self.gate_errno(i, &from, AccessMode::Read) { return e; }
@@ -310,173 +262,78 @@ impl Runtime {
                 if let Err(e) = self.path_allowed(i, &from, true).and(self.path_allowed(i, &to, true)) { return e; }
                 match self.fs.rename(&from, &to) { Ok(()) => 0, Err(e) => e }
             }
-            // truncate, ftruncate, truncate64, ftruncate64 (syscall.rs 92 | 93 | 193 | 194)
-            92 | 93 | 193 | 194 => {
-                let len = if matches!(n, 92 | 93) { u64::from(a[1]) } else { u64::from(a[2]) | u64::from(a[3]) << 32 };
-                let (path, flags) = if matches!(n, 93 | 194) {
-                    match self.apps[i].as_ref().unwrap().fds.get(a[0] as usize).and_then(|f| f.as_ref()) {
-                        Some(File::Regular { path, flags, .. }) => (path.clone(), Some(*flags)),
-                        Some(_) => return EINVAL,
-                        None => return EBADF,
-                    }
-                } else {
-                    match self.at(i, AT_FDCWD, v[0]) { Ok(p) => (p, None), Err(e) => return e }
+            // Only a descriptor opened for writing, and the rules are asked again.
+            ops::TRUNCATE => {
+                let (path, flags) = match self.apps[i].as_ref().unwrap().fds.get(n as usize).and_then(|f| f.as_ref()) {
+                    Some(File::Regular { path, flags, .. }) => (path.clone(), *flags),
+                    Some(_) => return EINVAL,
+                    None => return EBADF,
                 };
-                match flags {
-                    // By path: the Shield (guard.rs `gate_change`), then the policy.
-                    None => {
-                        if let Some(e) = self.gate_errno(i, &path, AccessMode::Write) { return e; }
-                        if let Err(e) = self.path_allowed(i, &path, true) { return e; }
-                    }
-                    // By descriptor: only if it was opened for writing, and the rules are asked again.
-                    Some(flags) => {
-                        if let Some(e) = self.fd_write_error(i, &path, flags) { return e; }
-                    }
-                }
+                if let Some(e) = self.fd_write_error(i, &path, flags) { return e; }
                 match self.fs.writable(&path, false, false, 0) {
                     Some(data) => {
-                        data.resize(len as usize, 0);
+                        data.resize(a as usize, 0);
                         0
                     }
                     None => ENOENT,
                 }
             }
-            // socket: a network socket needs the Net capability, then a slot.
-            281 => {
-                if a[0] != 1 && !self.may(i, Cap::Net) {
+            // A socket needs the Net capability, then a slot.
+            ops::SOCKET => {
+                if !self.may(i, Cap::Net) {
                     return if trusted_ui::pending(self.apps[i].as_ref().unwrap().pid, Cap::Net) { EAGAIN } else { EACCES };
                 }
                 let pid = self.apps[i].as_ref().unwrap().pid;
                 match self.slots.alloc(pid, super::slots::SLOTS, self.app_limit()) {
-                    Ok(slot) => self.new_fd(i, File::Socket { kind: Sock { slot, udp: a[1] & 0xf == 2 } }),
+                    Ok(slot) => self.new_fd(i, File::Socket { kind: Sock { slot, udp: a as u32 & 0xf == ops::DATAGRAMS } }),
                     Err(e) => e,
                 }
             }
-            91 => {
-                if v[0] & 0xfff != 0 || v[1] == 0 {
+            ops::UNMAP => {
+                if a & 0xfff != 0 || b == 0 {
                     return EINVAL;
                 }
                 let app = self.apps[i].as_mut().unwrap();
                 let top = app.space.layout.user_top;
-                let end = round_up(v[1], 4096).map_or(top, |l| v[0].saturating_add(l).min(top));
-                if app.space.pinned(v[0], end) {
+                let end = round_up(b, 4096).map_or(top, |l| a.saturating_add(l).min(top));
+                if app.space.pinned(a, end) {
                     return EINVAL;
                 }
-                app.space.remove(&mut self.k, &mut self.pool, v[0], end);
+                app.space.remove(&mut self.k, &mut self.pool, a, end);
                 0
             }
-            125 => {
-                if a[2] & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: telemetry(v[0]), len: telemetry(v[1]) }) != Gate::Allow {
+            ops::PROTECT => {
+                if n & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: telemetry(a), len: telemetry(b) }) != Gate::Allow {
                     return EACCES;
                 }
-                let Some(end) = round_up(v[1], 4096).and_then(|l| v[0].checked_add(l)) else { return ENOMEM };
-                match self.apps[i].as_mut().unwrap().space.protect(v[0], end, a[2] & 7) {
+                let Some(end) = round_up(b, 4096).and_then(|l| a.checked_add(l)) else { return ENOMEM };
+                match self.apps[i].as_mut().unwrap().space.protect(a, end, n & 7) {
                     Ok(()) => 0,
                     Err(e) => e,
                 }
             }
-            // getrandom: all of it must be writable before any of it is
-            // written; nothing unless the generator was seeded.
-            384 => {
-                let len = v[1].min(256 << 10);
-                if !self.apps[i].as_ref().unwrap().space.writable(v[0], len as usize) {
+            // All of it must be writable before any of it is written; nothing
+            // unless the generator was seeded.
+            ops::RANDOM => {
+                let len = b.min(256 << 10);
+                if !self.apps[i].as_ref().unwrap().space.writable(a, len as usize) {
                     return EFAULT;
                 }
-                let mut b = alloc::vec![0u8; len as usize];
-                if !self.entropy.fill(&mut b) {
+                let mut bytes = alloc::vec![0u8; len as usize];
+                if !self.entropy.fill(&mut bytes) {
                     return EIO;
                 }
                 let app = self.apps[i].as_mut().unwrap();
-                if app.space.write(&mut self.k, &mut self.pool, v[0], &b) { len as i32 } else { EFAULT }
+                if app.space.write(&mut self.k, &mut self.pool, a, &bytes) { len as i32 } else { EFAULT }
             }
-            // ioctl (syscall.rs `ioctl`)
-            54 => self.ioctl(i, a[0] as i32, a[1], v[2]),
-            // exit, exit_group
-            1 | 248 => {
-                self.end(i, a[0] as i32);
+            ops::IOCTL => self.ioctl(i, fd, a as u32, b),
+            ops::EXIT => {
+                self.end(i, n as i32 & 0xff);
                 0
             }
-            20 => self.apps[i].as_ref().unwrap().pid as i32,
-            37 => self.kill(i, a[0] as i32, a[1]),
-            174 => self.sigaction(i, a[0], v[1], a[3]),
+            ops::PID => self.apps[i].as_ref().unwrap().pid as i32,
             _ => ENOSYS,
         }
-    }
-
-    /// syscall.rs `sigaction` (setting an action).
-    fn sigaction(&mut self, i: usize, sig: u32, act: Va, size: u32) -> i32 {
-        if signal::bit(sig) == 0 || size != 8 {
-            return EINVAL;
-        }
-        if act == 0 {
-            return 0;
-        }
-        let mut b = [0u8; super::arch::compat::SIGACTION];
-        {
-            let app = self.apps[i].as_mut().unwrap();
-            if !app.space.read(&mut self.k, &mut self.pool, act, &mut b) {
-                return EFAULT;
-            }
-        }
-        if signal::bit(sig) & signal::UNBLOCKABLE != 0 {
-            return EINVAL;
-        }
-        let a = super::arch::compat::sigaction(&b).unwrap();
-        let action = signal::Action { handler: a.handler, flags: a.flags as u32, restorer: a.restorer, mask: a.mask };
-        self.apps[i].as_mut().unwrap().sig.set_action(sig, action);
-        0
-    }
-    /// syscall.rs `kill` and `descends`: an app may signal itself and its
-    /// descendants, nothing else.
-    fn kill(&mut self, i: usize, pid: i32, sig: u32) -> i32 {
-        if sig > signal::NSIG {
-            return EINVAL;
-        }
-        let me = self.apps[i].as_ref().unwrap().pid;
-        let ppid_of = |rt: &Runtime, pid: u32| rt.index_of(pid).and_then(|k| rt.apps[k].as_ref()).map_or(0, |a| a.sig.ppid);
-        let descends = |rt: &Runtime, pid: u32| {
-            let (mut chain, mut p) = (Vec::new(), pid);
-            for _ in 0..super::MAX_APPS * 2 {
-                p = ppid_of(rt, p);
-                if p == 0 {
-                    break;
-                }
-                chain.push(p);
-            }
-            signal::may_signal(me, pid, &chain)
-        };
-        let targets: Vec<usize> = if pid > 0 {
-            self.index_of(pid as u32).into_iter().collect()
-        } else {
-            (0..super::MAX_APPS).filter(|&k| self.apps[k].as_ref().is_some_and(|a| (k == i && pid != -1) || (k != i && descends(self, a.pid)))).collect()
-        };
-        if targets.is_empty() {
-            return ESRCH;
-        }
-        if targets.iter().any(|&k| !descends(self, self.apps[k].as_ref().unwrap().pid)) {
-            return EPERM;
-        }
-        if sig == 0 {
-            return 0;
-        }
-        for k in targets {
-            let app = self.apps[k].as_mut().unwrap();
-            let action = app.sig.action(sig);
-            match signal::disposition(&action, sig) {
-                signal::Disposition::Handle => app.delivered.push((sig, action.handler)),
-                signal::Disposition::Terminate { core } => {
-                    crate::log!("{} (pid {}) killed by signal {}", app.name, app.pid, sig);
-                    let (pid, ppid, status) = (app.pid, app.sig.ppid, signal::signaled(sig, core));
-                    // The parent finds the wait status (signal.rs `Child`).
-                    if let Some(parent) = self.index_of(ppid).and_then(|p| self.apps[p].as_mut()) {
-                        parent.sig.children.push(signal::Child { pid, status: Some(status), exit_signal: signal::SIGCHLD });
-                    }
-                    self.end(k, 128 + sig as i32);
-                }
-                _ => {}
-            }
-        }
-        0
     }
 
     /// syscall.rs `ioctl`.
@@ -508,20 +365,6 @@ impl Runtime {
             }
         }
         ENOTTY
-    }
-
-    /// syscall.rs `execve` in place, its point of no return: the GPU lease
-    /// retires, and every thread of the old program goes with its saved reply.
-    /// Of its descriptors only `cloexec` close.
-    pub fn exec(&mut self, i: usize, cloexec: &[i32]) {
-        super::gpu::close_owner(i);
-        if !self.focused || !self.foreground.is_some_and(|f| self.root(f) == self.root(i)) {
-            super::gpu::suspend_owner(i);
-        }
-        self.gpu_parked.retain(|p| p.app != i);
-        for &fd in cloexec {
-            self.apps[i].as_mut().unwrap().fds[fd as usize] = None;
-        }
     }
 
     /// mod.rs `gpu_tick`: the thread whose draw ended, and its answer unless
@@ -604,12 +447,11 @@ impl Runtime {
     }
 
     /// syscall.rs `open`.
-    fn open(&mut self, i: usize, dirfd: i32, path_ptr: Va, flags: u32) -> i32 {
-        let path = match self.at(i, dirfd, path_ptr) { Ok(p) => p, Err(e) => return e };
+    fn open(&mut self, i: usize, ptr: Va, flags: u32) -> i32 {
+        let path = match self.path(i, ptr) { Ok(p) => p, Err(e) => return e };
         let mode = shield::open_mode(flags, self.fs.stat(&path).is_some());
         match self.gate_open(i, &path, flags) {
             Gate::Allow => {}
-            Gate::Killed => return ESRCH,
             _ => return EACCES,
         }
         if let Err(e) = self.open_allowed(i, &path, mode == AccessMode::Write) {
@@ -719,49 +561,33 @@ impl Runtime {
         }
     }
 
-    /// syscall.rs `mmap` (anonymous and file mappings).
-    fn mmap(&mut self, i: usize, addr: Va, len: Va, prot: u32, flags: u32, fd: i32, offset: u32) -> Result<Va, i32> {
-        if len == 0 || len > vma::USER_TOP {
+    /// syscall.rs `map`.
+    fn map(&mut self, i: usize, len: Va, prot: u32, kind: u32, fd: i32, offset: u64) -> Result<Va, i32> {
+        if len == 0 || len > vma::USER_TOP || kind > ops::MAP_COPY {
             return Err(EINVAL);
         }
-        if prot & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: telemetry(addr), len: telemetry(len) }) != Gate::Allow {
+        if prot & 6 == 6 && self.gate(i, &Action::MapWriteExec { addr: 0, len: telemetry(len) }) != Gate::Allow {
             return Err(EACCES);
         }
         let Some(len) = round_up(len, 4096) else { return Err(EINVAL) };
-        let fixed = flags & MAP_FIXED != 0;
         let app = self.apps[i].as_mut().unwrap();
-        let start = if fixed {
-            if addr & 0xfff != 0 || addr.checked_add(len).map_or(true, |e| e > vma::USER_TOP) {
-                return Err(EINVAL);
-            }
-            addr
-        } else {
-            match app.space.free_range(len) {
-                Some(a) => a,
-                None => return Err(ENOMEM),
-            }
-        };
+        let start = app.space.free_range(len).ok_or(ENOMEM)?;
         // The W^X policy (vma.rs).
         if app.space.refuses(start, start + len, prot & 7) {
             return Err(EACCES);
         }
-        if fixed {
-            app.space.remove(&mut self.k, &mut self.pool, start, start + len);
-        }
         app.space.add(start, start + len, prot & 7);
-        if flags & MAP_ANONYMOUS == 0 {
-            let (path, fflags) = match app.fds.get(fd as usize).and_then(|f| f.as_ref()) {
+        if kind != ops::MAP_MEMORY {
+            let (path, flags) = match app.fds.get(fd as usize).and_then(|f| f.as_ref()) {
                 Some(File::Regular { path, flags, .. }) => (path.clone(), *flags),
-                Some(_) => {
+                other => {
+                    let e = if other.is_some() { ENODEV } else { EBADF };
                     app.space.remove(&mut self.k, &mut self.pool, start, start + len);
-                    return Err(ENODEV);
-                }
-                None => {
-                    app.space.remove(&mut self.k, &mut self.pool, start, start + len);
-                    return Err(EBADF);
+                    return Err(e);
                 }
             };
-            if !shield::fd_reads(fflags) {
+            if !shield::fd_reads(flags) {
+                app.space.remove(&mut self.k, &mut self.pool, start, start + len);
                 return Err(EACCES);
             }
             let data = self.fs.contents(&path).map(|c| {
@@ -807,23 +633,7 @@ impl Runtime {
             assert!(sys::mmu(pd, va, write, exec).is_ok(), "the fault handler said yes but the hardware would fault again at {va:#x}");
             return Touched::Ok;
         }
-        // syscall.rs `fault_signal`, line for line (it is not host-buildable;
-        // a copy, so docs/test-map.md lists what rests on it as stand-in only):
-        // no region MAPERR, a region that refuses the access ACCERR, an
-        // allowed access the hardware still refuses SIGBUS; caught only by a
-        // handler (> SIG_IGN) the thread does not block, FAULT_LIMIT times.
-        let (sig, code) = match self.apps[i].as_ref().unwrap().space.find(va) {
-            None => (signal::SIGSEGV, signal::SEGV_MAPERR),
-            Some(v) if !access.allowed(v.prot) => (signal::SIGSEGV, signal::SEGV_ACCERR),
-            Some(_) => (signal::SIGBUS, signal::BUS_ADRERR),
-        };
-        let app = self.apps[i].as_mut().unwrap();
-        let action = app.sig.action(sig);
-        app.thread.faults += 1;
-        if action.handler > signal::SIG_IGN && app.thread.blocked & signal::bit(sig) == 0 && app.thread.faults <= signal::FAULT_LIMIT {
-            app.delivered.push((sig, action.handler));
-            return Touched::Signal(sig, code);
-        }
+        let app = self.apps[i].as_ref().unwrap();
         crate::log!("{} (pid {}): bad memory access ({:?}) at {:#x}", app.name, app.pid, access, va);
         self.end(i, 139);
         Touched::Ended(139)

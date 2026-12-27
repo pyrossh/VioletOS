@@ -1048,7 +1048,7 @@ impl GpuClient {
     #[cfg(fogona_vulkan)]
     fn ioctl_mesh_data(&mut self, rt: &mut Runtime, i: usize, ptr: Va) -> i32 {
         // A background app can open a fresh fd without ever seeing focus loss.
-        if !rt.focused || !rt.foreground.is_some_and(|f| f == i || rt.root(f) == rt.root(i)) {
+        if !rt.focused || rt.foreground != Some(i) {
             return EAGAIN;
         }
         let Some(buf) = rt.rd(i, ptr, 24) else {
@@ -1099,7 +1099,7 @@ impl GpuClient {
 
     #[cfg(fogona_vulkan)]
     fn ioctl_load_program(&mut self, rt: &mut Runtime, i: usize, ptr: Va) -> i32 {
-        if !rt.focused||!rt.foreground.is_some_and(|front|front==i||rt.root(front)==rt.root(i)){return EAGAIN}
+        if !rt.focused || rt.foreground != Some(i) { return EAGAIN }
         let Some(buf) = rt.rd(i, ptr, 16) else { return EFAULT };
         let target = rd_u32(&buf, 0);
         let len = rd_u32(&buf, 4) as usize;

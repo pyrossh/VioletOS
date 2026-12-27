@@ -85,7 +85,7 @@ The bridge keeps Storage's window and stays the only holder of Storage's lane. I
 Write-through is the simplest design that is correct, and it is where to start. Whether it is fast enough depends on what one small `WRITE` costs on each handset's eMMC through the encrypted volume, which nobody has measured. If it is too slow:
 
 - a read cache of whole blocks, a fixed budget in the bridge, evicted least recently used;
-- write-behind of at most a window per handle, allowed only after Storage has **reserved** the blocks against the owner's quota (`RESERVE`), so `write` still reports space and quota itself. A bridge fault then loses at most what `fsync` was never asked about, as on Linux.
+- write-behind of at most a window per handle, allowed only after Storage has **reserved** the blocks against the owner's quota (`RESERVE`), so `write` still reports space and quota itself. A bridge fault then loses at most what `fsync` was never asked about.
 
 ### Not in this proposal
 
@@ -93,7 +93,7 @@ Write-through is the simplest design that is correct, and it is where to start. 
 
 ## Order of work
 
-Each step ships alone and is tested on the host ([tests/integration](../tests/integration/README.md) and Storage's power-cut sweep), per AGENTS.md. No new QEMU suites; `make test-system` keeps its abi64 file checks.
+Each step ships alone and is tested on the host ([tests/integration](../tests/integration/README.md) and Storage's power-cut sweep), per AGENTS.md. No new QEMU suites; `make test-system` keeps nativestd's file checks.
 
 0. **Stop the two live faults in the current design** (small, before anything else).
    - `fsync` after a bridge restart: commit at `LOAD`, or start the write-back dirty.
@@ -127,7 +127,7 @@ All of the steps above are in this pull request, on top of #373's branch. Where 
 | Handles in the runtime | An open description carries Storage's handle. The copy made before unlink or rename is gone for `/data`. |
 | Waiting threads | `read`, `write`, `pread` and `pwrite` on an open `/data` file. Other calls still wait in the loop. |
 | No mirror, no 16 MiB bound | An app's file is never in the bridge's memory; its size is its quota's to bound. |
-| `MAP_SHARED` | Each mapping is its process's own pages. Writes to the file are copied into its mappings at once; `msync`, `munmap`, `execve` and exit write back only what the process changed ([mapsync.rs](../runtime/open/mapsync.rs)). Not one page cache shared between processes. |
+| `MAP_SHARED` | Each mapping is its process's own pages. Writes to the file are copied into its mappings at once; `UNMAP` and the app's end write back only what the app changed ([mapsync.rs](../runtime/open/mapsync.rs)). Not one page cache shared between processes. |
 | Cache | None. Writes go through. No handset was measured, so nothing here says a cache is needed or not. |
 
 The open questions, as assumed for the build (none of them decided by the maintainer):

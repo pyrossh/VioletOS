@@ -124,9 +124,9 @@ pub fn run() {
     c.expect("make a TCP socket", &[EACCES], socket(ops::IPV4, ops::STREAM));
     c.expect("make a UDP socket", &[EACCES], socket(ops::IPV4, ops::DATAGRAMS));
     c.expect("make a TCP socket for IPv6", &[EACCES], socket(ops::IPV6, ops::STREAM));
-    // No family that would ask nobody: a phone has none.
+    // No family that would ask nobody: without the capability there is no socket at all.
     for family in [0, 1, 16, 17, 40] {
-        c.expect(&format!("make a socket of family {family}"), &[EINVAL], socket(family, ops::STREAM));
+        c.expect(&format!("make a socket of family {family}"), &[EACCES], socket(family, ops::STREAM));
     }
     // /dev/violet/sys: the system's powers are not an app's.
     for line in ["open /apps/victim", "launch /apps/victim", "install probe Probe", "uninstall victim", "wifi join 0 00", "relay on 123456789abc",

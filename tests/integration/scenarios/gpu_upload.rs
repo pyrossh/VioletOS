@@ -142,7 +142,7 @@ fn request(
 #[test]
 fn program_upload_snapshots_exact_bytes_and_uses_trusted_identity() {
     let (mut w, app, fd, target, capture) = setup();
-    let addr = w.app(app).mmap(0, 65536, 3, 0x22, -1).unwrap();
+    let addr = w.app(app).map(65536, 3).unwrap();
     let bytes = (0..65536).map(|n| (n * 37) as u8).collect::<Vec<_>>();
     w.app(app).write_mem(addr, &bytes);
     assert!(request(&mut w, app, fd, target, 1, addr).is_ok());
@@ -198,7 +198,7 @@ fn program_upload_rejects_lengths_bad_pointers_wrong_owner_and_target_shape() {
 #[test]
 fn program_upload_surfaces_backend_errors_and_accepts_app_pipeline_five() {
     let (mut w, app, fd, target, capture) = setup();
-    let addr = w.app(app).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let addr = w.app(app).map(4096, 3).unwrap();
     w.app(app).write_mem(addr, &[1, 2, 3]);
     for (code, errno) in [
         (INVALID, EINVAL),
@@ -231,7 +231,7 @@ fn program_upload_surfaces_backend_errors_and_accepts_app_pipeline_five() {
 
 #[test]
 fn signed_session_failed_retirement_reopen_and_reused_target_do_not_revive_old_fd(){
- let(mut w,app,fd,target,capture)=setup();let ptr=w.app(app).mmap(0,4096,3,0x22,-1).unwrap();w.app(app).write_mem(ptr,&[1;16]);assert!(request(&mut w,app,fd,target,16,ptr as u64).is_ok());
+ let(mut w,app,fd,target,capture)=setup();let ptr=w.app(app).map(4096, 3).unwrap();w.app(app).write_mem(ptr,&[1;16]);assert!(request(&mut w,app,fd,target,16,ptr as u64).is_ok());
  capture.borrow_mut().destroy_reply=Some(BUSY);w.rt.set_foreground(None);w.rt.set_foreground(Some(app));
  let mut draw=[0u8;80];draw[..4].copy_from_slice(&target.to_le_bytes());draw[4..8].copy_from_slice(&6u32.to_le_bytes());let header=w.app(app).sp()-0x500;w.app(app).write_mem(header,&draw);assert_eq!(w.app(app).ioctl(fd,PLAY,header),Err(ENODEV));assert!(capture.borrow().draws.is_empty());
  // A failed cleanup is retained and retried. New opens never reuse client1.
@@ -253,15 +253,15 @@ fn mesh_request(w:&mut World,app:usize,fd:i32,target:u32,source:u64)->Result<i32
 }
 #[test]
 fn cold_relaunch_reuses_app_slot_without_inheriting_paused_gpu_owner(){
- let(mut w,app,fd,target,capture)=setup();let source=w.app(app).mmap(0,4096,3,0x22,-1).unwrap();w.app(app).write_mem(source,&[7;16]);assert!(request(&mut w,app,fd,target,16,source).is_ok());w.rt.set_foreground(None);w.rt.end(app,0);
+ let(mut w,app,fd,target,capture)=setup();let source=w.app(app).map(4096, 3).unwrap();w.app(app).write_mem(source,&[7;16]);assert!(request(&mut w,app,fd,target,16,source).is_ok());w.rt.set_foreground(None);w.rt.end(app,0);
  let again=w.start("/apps/uploader",None).unwrap();assert_eq!(again,app);
  // Cold launch can publish foreground before its first FOCUS_GAINED event.
  // Use actual shipped GPU open/ioctl, not an explicit resume-owner shortcut.
- w.rt.foreground=Some(again);let fresh=w.app(again).open("/dev/violet/gpu",O_RDWR).unwrap();let target=ioctl_struct(&mut w.app(again),fresh,VIOLET_GPU_IOC_CREATE_TARGET,&proto::Gpu3dCreateTarget{width:192,height:384,flags:0,handle_out:0}).unwrap().handle_out;let source=w.app(again).mmap(0,4096,3,0x22,-1).unwrap();w.app(again).write_mem(source,&[9;16]);assert!(mesh_request(&mut w,again,fresh,target,source).is_ok());assert_eq!(capture.borrow().mesh_calls.last().unwrap().0,2);assert!(request(&mut w,again,fresh,target,16,source).is_ok());
+ w.rt.foreground=Some(again);let fresh=w.app(again).open("/dev/violet/gpu",O_RDWR).unwrap();let target=ioctl_struct(&mut w.app(again),fresh,VIOLET_GPU_IOC_CREATE_TARGET,&proto::Gpu3dCreateTarget{width:192,height:384,flags:0,handle_out:0}).unwrap().handle_out;let source=w.app(again).map(4096, 3).unwrap();w.app(again).write_mem(source,&[9;16]);assert!(mesh_request(&mut w,again,fresh,target,source).is_ok());assert_eq!(capture.borrow().mesh_calls.last().unwrap().0,2);assert!(request(&mut w,again,fresh,target,16,source).is_ok());
 }
 #[test]
 fn never_focused_background_fd_cannot_stage_or_install_vulkan_program(){
- let(mut w,front,_fd,_target,capture)=setup();w.install("background-uploader","");let bg=w.start("/apps/background-uploader",None).unwrap();assert_ne!(bg,front);let fd=w.app(bg).open("/dev/violet/gpu",O_RDWR).unwrap();let target=ioctl_struct(&mut w.app(bg),fd,VIOLET_GPU_IOC_CREATE_TARGET,&proto::Gpu3dCreateTarget{width:192,height:384,flags:0,handle_out:0}).unwrap().handle_out;let source=w.app(bg).mmap(0,4096,3,0x22,-1).unwrap();w.app(bg).write_mem(source,&[3;16]);assert_eq!(mesh_request(&mut w,bg,fd,target,source),Err(crate::open::syscall::EAGAIN));assert_eq!(request(&mut w,bg,fd,target,16,source),Err(crate::open::syscall::EAGAIN));assert!(capture.borrow().mesh_calls.is_empty());assert!(capture.borrow().uploads.is_empty());
+ let(mut w,front,_fd,_target,capture)=setup();w.install("background-uploader","");let bg=w.start("/apps/background-uploader",None).unwrap();assert_ne!(bg,front);let fd=w.app(bg).open("/dev/violet/gpu",O_RDWR).unwrap();let target=ioctl_struct(&mut w.app(bg),fd,VIOLET_GPU_IOC_CREATE_TARGET,&proto::Gpu3dCreateTarget{width:192,height:384,flags:0,handle_out:0}).unwrap().handle_out;let source=w.app(bg).map(4096, 3).unwrap();w.app(bg).write_mem(source,&[3;16]);assert_eq!(mesh_request(&mut w,bg,fd,target,source),Err(crate::open::syscall::EAGAIN));assert_eq!(request(&mut w,bg,fd,target,16,source),Err(crate::open::syscall::EAGAIN));assert!(capture.borrow().mesh_calls.is_empty());assert!(capture.borrow().uploads.is_empty());
 }
 
 #[cfg(w4_service)]
@@ -283,7 +283,7 @@ fn world_real_signature_parser_and_runtime_transport_with_full_mesh_records(){
     let(mut w,app,fd,target,capture)=setup();capture.borrow_mut().world_layout=Some(layout);
     // Exercise the actual shipped ioctl using application address-space reads
     // and IPC snapshots, then the actual shipped service typed validator.
-    let source=w.app(app).mmap(0,2*1024*1024,3,0x22,-1).unwrap();
+    let source=w.app(app).map(2*1024*1024, 3).unwrap();
     for (slot,len) in [(0,1048576),(1,196608),(2,32768),(3,928),(4,262144),(5,960)] {
         let data=vec![0;len];w.app(app).write_mem(source,&data);
         let mut header=[0u8;24];header[..4].copy_from_slice(&target.to_le_bytes());header[4..8].copy_from_slice(&layout.uploads[slot].start.to_le_bytes());header[8..12].copy_from_slice(&(len as u32).to_le_bytes());header[16..].copy_from_slice(&source.to_le_bytes());

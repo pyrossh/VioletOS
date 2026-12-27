@@ -159,7 +159,7 @@ impl Game {
         Game { w, s, app, fd, at, client, target }
     }
     fn ioctl(&mut self, cmd: u32, at: u64) -> i32 {
-        self.w.rt.call(self.app, 54, [self.fd as u64, cmd.into(), at, 0, 0, 0])
+        self.w.rt.call(self.app, ops::IOCTL, self.fd as u32, [cmd.into(), at, 0])
     }
     fn draw(&mut self) -> i32 {
         self.ioctl(DRAW, self.at)
@@ -187,7 +187,7 @@ impl Game {
 /// The app opens the GPU and makes a target, its draw ready at the address returned.
 fn open_gpu(w: &mut World, app: usize) -> (i32, u64, u32) {
     let fd = w.app(app).open("/dev/violet/gpu", 2).unwrap();
-    let at = w.app(app).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let at = w.app(app).map(4096, 3).unwrap();
     let words = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
     w.app(app).write_mem(at, &words(&[192, 384, 0, 0]));
     w.app(app).ioctl(fd, ioc(3, proto::VIOLET_GPU_IOC_NR_CREATE_TARGET, 16), at).unwrap();
@@ -206,7 +206,7 @@ fn the_draws_thread_waits_and_everyone_else_is_served() {
     for ms in 1..20 {
         clock::advance_ns(MS);
         assert_eq!(g.tick(true), None, "{ms} ms");
-        assert_eq!(g.w.rt.call(g.app, 20, [0; 6]), pid);
+        assert_eq!(g.w.rt.call(g.app, ops::PID, 0, [0; 3]), pid);
         assert_eq!(g.answer(), (0, 0), "nothing is written before the fence");
     }
     assert!(g.s.borrow().polls <= 6, "a poll every 4 ms: {}", g.s.borrow().polls);
@@ -297,7 +297,7 @@ fn a_client_that_goes_mid_draw_is_destroyed_at_retirement() {
             let next = g.w.open_app("other");
             assert_eq!(next, g.app, "the slot is used again");
         } else {
-            assert_eq!(g.w.rt.call(g.app, 6, [g.fd as u64, 0, 0, 0, 0, 0]), 0);
+            assert_eq!(g.w.rt.call(g.app, ops::CLOSE, g.fd as u32, [0; 3]), 0);
         }
         gpu::retry_retirements();
         assert_eq!((g.ops(proto::OP_3D_DESTROY_CLIENT), g.s.borrow().refused.len()), (0, 0));
@@ -320,9 +320,9 @@ fn a_reused_slot_never_takes_the_old_draws_result() {
     assert_eq!(next, g.app);
     // Its first GPU call waits for the old draw.
     let fd = g.w.app(next).open("/dev/violet/gpu", 2).unwrap();
-    let at = g.w.app(next).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let at = g.w.app(next).map(4096, 3).unwrap();
     g.w.app(next).write_mem(at, &[0xaa; 256]);
-    assert_eq!(g.w.rt.call(next, 54, [fd as u64, DRAW.into(), at, 0, 0, 0]), PARKED);
+    assert_eq!(g.w.rt.call(next, ops::IOCTL, fd as u32, [DRAW.into(), at, 0]), PARKED);
     clock::advance_ns(DRAW_NS);
     assert_eq!(g.tick(true), None, "nobody waits for it");
     assert_eq!(g.w.app(next).read_mem(at, 256), [0xaa; 256]);
@@ -513,7 +513,7 @@ fn a_parked_call_keeps_its_client_until_it_is_made() {
     g.put(other, &[64, 1, 0, 0]);
     assert_eq!(g.draw(), PARKED);
     assert_eq!(g.ioctl(ioc(3, proto::VIOLET_GPU_IOC_NR_CREATE_BUF, 16), other), PARKED);
-    assert_eq!(g.w.rt.call(g.app, 6, [g.fd as u64, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(g.w.rt.call(g.app, ops::CLOSE, g.fd as u32, [0; 3]), 0);
     clock::advance_ns(DRAW_NS);
     assert_eq!(g.tick(true).map(|r| r.1), Some(0));
     assert_eq!(g.ops(proto::OP_3D_DESTROY_CLIENT), 0);
@@ -521,7 +521,7 @@ fn a_parked_call_keeps_its_client_until_it_is_made() {
     assert_eq!(g.s.borrow().done.last().unwrap().1, proto::OP_3D_DESTROY_CLIENT);
 }
 
-/// A forked child has the same client: its call parks behind its parent's
+/// Two processes with one client: the second's call parks behind the first's
 /// draw as a thread's does.
 #[test]
 fn a_shared_descriptor_parks_too() {
@@ -533,12 +533,12 @@ fn a_shared_descriptor_parks_too() {
     };
     let fds = &mut g.w.rt.apps[child].as_mut().unwrap().fds;
     fds.push(Some(crate::open::File::Gpu(shared)));
-    let fd = fds.len() as u64 - 1;
-    let at = g.w.app(child).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let fd = fds.len() as u32 - 1;
+    let at = g.w.app(child).map(4096, 3).unwrap();
     g.w.app(child).write_mem(at, &[64, 0, 0, 0, 1, 0, 0, 0]);
     g.w.front(Some(g.app));
     assert_eq!(g.draw(), PARKED);
-    assert_eq!(g.w.rt.call(child, 54, [fd, ioc(3, proto::VIOLET_GPU_IOC_NR_CREATE_BUF, 16).into(), at, 0, 0, 0]), PARKED);
+    assert_eq!(g.w.rt.call(child, ops::IOCTL, fd, [ioc(3, proto::VIOLET_GPU_IOC_NR_CREATE_BUF, 16).into(), at, 0]), PARKED);
     clock::advance_ns(DRAW_NS);
     assert_eq!(g.tick(true).map(|r| r.1), Some(0));
     assert_eq!(g.w.rt.gpu_pass().iter().map(|r| r.1).collect::<Vec<_>>(), [0]);
@@ -559,14 +559,14 @@ fn closed_descriptors_do_not_delay_the_games_own_client() {
         assert_eq!(g.draw(), PARKED);
         for _ in 0..500 {
             let fd = g.w.app(other).open("/dev/violet/gpu", 2).unwrap();
-            assert_eq!(g.w.rt.call(other, 6, [fd as u64, 0, 0, 0, 0, 0]), 0);
+            assert_eq!(g.w.rt.call(other, ops::CLOSE, fd as u32, [0; 3]), 0);
         }
         clock::advance_ns(DRAW_NS);
         assert_eq!(g.tick(true).map(|r| r.1), Some(0));
     }
     let before = g.ops(proto::OP_3D_DESTROY_CLIENT);
     assert!(before <= 20, "{before}");
-    assert_eq!(g.w.rt.call(g.app, 6, [g.fd as u64, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(g.w.rt.call(g.app, ops::CLOSE, g.fd as u32, [0; 3]), 0);
     let gone: Vec<u32> = g.s.borrow().done.iter().filter(|d| d.1 == proto::OP_3D_DESTROY_CLIENT).map(|d| d.2).collect();
     assert!(gone[before..].contains(&g.client), "at its close");
 }

@@ -169,7 +169,7 @@ fn random_space(seed: &mut u64, steps: usize) -> Vec<Vma> {
         let prot = [0, R, RW, RX, 7, PROT_EXEC, PROT_WRITE][(next(seed) % 7) as usize];
         match next(seed) % 3 {
             0 => {
-                // mmap (MAP_FIXED or brk): a fresh mapping.
+                // MAP: a fresh mapping.
                 if !vma::refuses(&vmas, start, end, prot, true) {
                     vma::insert(&mut vmas, start, end, prot);
                 }
@@ -288,7 +288,7 @@ fn the_policy_window_stays_64k_whatever_the_page_size() {
 // ---- Layout::random ----
 
 #[test]
-fn random_layout_reads_its_bytes_as_six_words() {
+fn random_layout_reads_its_bytes_as_five_words() {
     let mut seed = 0x0dd_ba11u64;
     for round in 0..2000 {
         let mut bytes = [0u8; 32];
@@ -297,15 +297,14 @@ fn random_layout_reads_its_bytes_as_six_words() {
         }
         // Any length: words the slice does not hold are zero (no randomness
         // there, but no panic and no read past the end either).
-        let len = if round < 40 { round as usize % 33 } else { 24 };
+        let len = if round < 40 { round as usize % 33 } else { 20 };
         let word = |i: usize| bytes[..len].get(i * 4..i * 4 + 4).map_or(0, |b| u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
         let l = Layout::random(&bytes[..len]);
         assert_eq!(l.pie_base, vma::PIE_BASE + (word(0) & 0xff_ffff) * 0x1_0000);
-        assert_eq!(l.brk_gap, (word(1) & 0xfff) * 0x1_0000);
-        assert_eq!(l.mmap_top, vma::MMAP_TOP - (word(2) & 0xfff_ffff) * 0x1_0000);
-        assert_eq!(l.stack_top, vma::STACK_TOP - (word(3) & 0x3f_ffff) * 0x1_0000);
-        assert_eq!(l.stack_pad, (word(4) & 0xff) * 16);
-        assert_eq!(l.stubs, vma::STUBS_BASE + (word(5) % vma::STUBS_PAGES) * 0x1_0000);
+        assert_eq!(l.mmap_top, vma::MMAP_TOP - (word(1) & 0xfff_ffff) * 0x1_0000);
+        assert_eq!(l.stack_top, vma::STACK_TOP - (word(2) & 0x3f_ffff) * 0x1_0000);
+        assert_eq!(l.stack_pad, (word(3) & 0xff) * 16);
+        assert_eq!(l.clock, vma::CLOCK_BASE + (word(4) % vma::CLOCK_PLACES) * 0x1_0000);
         // A position-independent program (every shipped one) lands in the
         // first TiB of its band, on a 64 KiB boundary, below the mmap area.
         assert!(l.pie_base % 0x1_0000 == 0 && l.pie_base >= vma::PIE_BASE && l.pie_base < vma::PIE_BASE + (1 << 40) && l.pie_base < vma::MMAP_BASE);
@@ -318,7 +317,7 @@ fn a_pie_gets_twenty_four_bits_of_base() {
     // Each of the first word's low 24 bits moves the base by its own step,
     // the others do nothing, and the word steers only its own part.
     let base = |n: u32| {
-        let mut bytes = [0u8; 24];
+        let mut bytes = [0u8; 20];
         bytes[..4].copy_from_slice(&n.to_le_bytes());
         let l = Layout::random(&bytes);
         assert_eq!(Layout { pie_base: Layout::fixed().pie_base, ..l }, Layout::fixed());

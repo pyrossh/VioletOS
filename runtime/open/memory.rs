@@ -6,13 +6,13 @@
 //! app kernel memory. It names an app by its slot and asks: map the page a
 //! fault needs, copy these bytes in or out of the app (the process manager
 //! checks them against the app's own regions and rights), load this
-//! program, give this app a thread, fork this space. What it sees of the
+//! program, give this app a thread. What it sees of the
 //! pool is its own heap, its unpacked /apps image and each app's screen
 //! surface, which it shares with that app on purpose.
 //!
-//! `Space` keeps a copy of each app's regions, break and layout, made by the
-//! same vma.rs functions the process manager applies, so the system call
-//! code can ask `find`, `refuses` or `free_range` without a request; the
+//! `Space` keeps a copy of each app's regions and layout, made by the
+//! same vma.rs functions the process manager applies, so the calls
+//! can ask `find`, `refuses` or `free_range` without a request; the
 //! process manager's copy is the one memory follows. The method names and
 //! arguments are procmgr.rs's (the kernel and pool arguments are unused
 //! here), so syscall.rs calls them as it did when the process manager was
@@ -188,15 +188,9 @@ pub struct Loaded {
     pub sp: Va,
 }
 
-/// The dynamic loader a program needs (procmgr.rs `interp`).
-pub fn interp(image: &[u8]) -> Option<&'static str> {
-    elf::plan(image).ok().filter(|p| p.interp).map(|_| elf::LOADER)
-}
-
-/// An app's address space, as the process manager keeps it in `index`.
 /// What a small read fetched with it (`Space::read`): the bytes around it,
-/// in one request, so the next small reads of the same call (a msghdr and
-/// its iovec, a pollfd array and its timeout, all on the caller's stack)
+/// in one request, so the next small reads of the same call (one
+/// buffer's pair after another, a descriptor of POLL's after another)
 /// need none. It is good only for the call it was read in: the serve loop
 /// starts a new one (`new_call`) before each event and each look at a
 /// waiting thread, and any write to app memory ends it too.
@@ -209,7 +203,7 @@ pub struct Near {
 /// Reads of at most this many bytes fetch what is around them.
 const NEAR_READ: usize = 256;
 /// What is fetched: up to this many bytes from 192 bytes below the read
-/// (a caller's iovec may sit below its msghdr), within the read's page.
+/// (what a call reads first may be the higher), within the read's page.
 const NEAR_BYTES: Va = 512;
 static CALL: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 /// The serve loop starts serving another event: what was read before may
@@ -221,13 +215,12 @@ fn this_call() -> u32 {
     CALL.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// An app's address space, as the process manager keeps it in `index`.
 pub struct Space {
     /// Bytes read around the last small read of this call.
     pub near: Near,
     pub index: usize,
     pub vmas: Vec<Vma>,
-    pub brk_start: Va,
-    pub brk: Va,
     pub layout: Layout,
     /// This process's capability slots holding copies of the app's threads
     /// (and scheduling contexts): empty once the slot is dropped.
@@ -242,10 +235,9 @@ impl Space {
     /// entries are slot numbers now).
     pub fn new<K>(_k: &mut K, slot: u32) -> Result<Space, i32> {
         status(&call(request(NEW, slot as usize, 0, 0, &[])))?;
-        Ok(Space { near: Near::default(), index: slot as usize, vmas: Vec::new(), brk_start: 0, brk: 0, layout: Layout::fixed(), object_slots: Vec::new(), files: Vec::new() })
+        Ok(Space { near: Near::default(), index: slot as usize, vmas: Vec::new(), layout: Layout::fixed(), object_slots: Vec::new(), files: Vec::new() })
     }
-    /// Read the process manager's regions, break and layout (after a load
-    /// or fork): as many requests as the regions take windows.
+    /// Read the process manager's regions and layout (after a load): as many requests as the regions take windows.
     pub fn refresh(&mut self) -> bool {
         let mut vmas = Vec::new();
         loop {
@@ -253,20 +245,20 @@ impl Space {
             if status(&r).is_err() {
                 return false;
             }
-            let Some((bs, b, layout, total, page)) = with(|l| decode_regions(l.window(), r.value as usize)) else { return false };
+            let Some((layout, total, page)) = with(|l| decode_regions(l.window(), r.value as usize)) else { return false };
             vmas.extend(page);
             if vmas.len() > total || (r.value == 0 && vmas.len() < total) {
                 return false;
             }
             if vmas.len() == total {
-                (self.brk_start, self.brk, self.layout, self.vmas) = (bs, b, layout, vmas);
+                (self.layout, self.vmas) = (layout, vmas);
                 return true;
             }
         }
     }
     /// Whether [start, end) may change with `adds` new regions within the
-    /// bound on an app's regions (vma.rs MAX_REGIONS): mmap, munmap and
-    /// mprotect answer ENOMEM otherwise, as the process manager would.
+    /// bound on an app's regions (vma.rs MAX_REGIONS): MAP, UNMAP and
+    /// PROTECT answer ENOMEM otherwise, as the process manager would.
     pub fn room(&self, start: Va, end: Va, adds: usize) -> bool {
         vma::room(&self.vmas, start, end, adds)
     }
@@ -291,51 +283,30 @@ impl Space {
         Ok((tcb, sc))
     }
     fn slot_word(&self, n: usize) -> u32 {
-        status_word(ST_SLOTS + 4 * self.index + n)
+        status_word(ST_SLOTS + ST_PER_SLOT * self.index + n)
     }
     /// Pool pages owned, and page tables made.
     pub fn usage(&self) -> (usize, usize) {
         (self.slot_word(0) as usize, self.slot_word(1) as usize)
     }
-    /// Pool pages its family (the app's processes) owns.
-    pub fn family(&self) -> usize {
-        self.slot_word(2) as usize
-    }
-    /// At its family's cap: no new page.
+    /// At its cap (server.rs `app_cap`): no new page.
     pub fn capped(&self) -> bool {
-        self.slot_word(2) >= status_word(ST_CAP)
-    }
-    pub fn starved(&self, va: Va, access: Access) -> bool {
-        self.find(va).is_some_and(|v| access.allowed(v.prot)) && !self.holds(va)
+        self.slot_word(0) >= status_word(ST_CAP)
     }
     pub fn holds(&self, va: Va) -> bool {
         call(request(HOLDS, self.index, 0, 0, &[va])).value == 1
-    }
-    /// execve: this new space counts with `old`'s family.
-    pub fn join(&mut self, old: &Space) {
-        call(request(JOIN, self.index, old.index as u32, 0, &[]));
     }
     pub fn find(&self, va: Va) -> Option<&Vma> {
         vma::find(&self.vmas, va)
     }
     pub fn pinned(&self, start: Va, end: Va) -> bool {
-        let stubs = self.layout.stubs;
-        start < end && start < stubs.saturating_add(WINDOW) && end > stubs
+        let clock = self.layout.clock;
+        start < end && start < clock.saturating_add(WINDOW) && end > clock
     }
-    /// New clock data for this app's vDSO (procmgr server.rs `clock64`):
-    /// false if it has none (not started yet).
-    pub fn clock64(&self, hz: u64, wall: u64) -> bool {
-        status(&call(request(CLOCK64, self.index, 0, 0, &[hz, wall]))).is_ok()
-    }
-    /// fork: `child` (a new, empty space) gets a copy of this one.
-    pub fn fork_into<K, P>(&self, child: &mut Space, _k: &mut K, _p: &mut P) -> Result<(), i32> {
-        status(&call(request(FORK, self.index, child.index as u32, 0, &[])))?;
-        // The child maps the same files (its pages so far are the parent's, shared or copied).
-        child.files = self.files.clone();
-        if child.refresh() { Ok(()) } else { Err(ENOMEM) }
-    }
-    pub fn resolve<K, P>(&mut self, _k: &mut K, _p: &mut P, va: Va) -> Option<usize> {
-        (call(request(RESOLVE, self.index, 0, 0, &[va])).value == 1).then_some(1)
+    /// The data of this app's clock page (../arch/clock.rs): the counter's
+    /// frequency and the wall-clock base.
+    pub fn set_clock(&self, hz: u64, wall: u64) -> Result<(), i32> {
+        status(&call(request(CLOCK, self.index, 0, 0, &[hz, wall])))
     }
     /// A page fault: whether the page is now mapped to serve `access`.
     /// Where file-backed pages follow closely, only the page itself comes
@@ -429,7 +400,7 @@ impl Space {
     }
     /// The page cache could not take page `n` (its bound, or no memory):
     /// the space gets a page of its own with the file's bytes, as an eager
-    /// mmap gave it, unless the pool is empty.
+    /// MAP gave it, unless the pool is empty.
     fn private_page(&mut self, m: &FileMap, n: u64, va: Va, access: Access) -> bool {
         let page = m.object.page;
         if status_word(ST_AVAILABLE) == 0 {
@@ -571,21 +542,10 @@ impl Space {
     pub fn writable(&self, va: Va, len: usize) -> bool {
         vma::permits(&self.vmas, va, len, PROT_WRITE)
     }
-    /// File contents for mmap (procmgr.rs `poke`).
+    /// A mapped file's contents (procmgr.rs `poke`).
     pub fn poke<K, P>(&mut self, _k: &mut K, _p: &mut P, va: Va, data: &[u8]) -> bool {
         new_call();
         self.copy(POKE, va, data.len(), |w, off| w.copy_from_slice(&data[off..off + w.len()]))
-    }
-    /// Write immutable shared-library code into a `PROT_READ | PROT_EXEC` region.
-    pub fn poke_code<K, P>(&mut self, _k: &mut K, _p: &mut P, va: Va, data: &[u8]) -> bool {
-        self.copy(POKE_CODE, va, data.len(), |w, off| w.copy_from_slice(&data[off..off + w.len()]))
-    }
-    /// Add a read+exec (never writable) code region for a verified immutable `.so`.
-    pub fn add_code(&mut self, start: Va, end: Va) -> Result<(), i32> {
-        status(&call(request(ADD_CODE, self.index, 0, 0, &[start, end])))?;
-        vma::insert(&mut self.vmas, start, end, vma::PROT_READ | vma::PROT_EXEC);
-        self.unback(start, end);
-        Ok(())
     }
     pub fn read_u32<K, P>(&mut self, k: &mut K, p: &mut P, va: Va) -> Option<u32> {
         let mut b = [0u8; 4];
@@ -619,7 +579,7 @@ impl Space {
         }
     }
     /// A region, by the W^X policy (the process manager refuses what
-    /// `refuses` would, except the trampoline region after a load).
+    /// `refuses` would).
     pub fn add(&mut self, start: Va, end: Va, prot: u32) {
         new_call(); // the regions change: bytes read before may no longer be there
         if status(&call(request(ADD, self.index, prot, 0, &[start, end]))).is_ok() {
@@ -640,29 +600,20 @@ impl Space {
             self.carve(start, end);
         }
     }
-    /// The regions `remove` leaves (procmgr.rs `remove`: the trampoline stays).
+    /// The regions `remove` leaves (procmgr.rs `remove`: the clock page stays).
     fn carve(&mut self, start: Va, end: Va) {
         if start >= end {
             return;
         }
         if self.pinned(start, end) {
-            let stubs = self.layout.stubs;
-            self.carve(start, stubs);
-            return self.carve(stubs.saturating_add(WINDOW), end);
+            let clock = self.layout.clock;
+            self.carve(start, clock);
+            return self.carve(clock.saturating_add(WINDOW), end);
         }
         vma::carve(&mut self.vmas, start, end);
         self.unback(start, end);
     }
-    /// madvise(MADV_DONTNEED, MADV_FREE): this app's own pages in
-    /// [start, end) go back to the pool, its regions stay (procmgr.rs `discard`).
-    pub fn discard(&mut self, start: Va, end: Va) {
-        if start < end {
-            // What was read around here may read differently now (`Near`).
-            new_call();
-            call(request(DISCARD, self.index, 0, 0, &[start, end]));
-        }
-    }
-    /// mprotect.
+    /// PROTECT: only addresses that are already valid change protection.
     pub fn protect(&mut self, start: Va, end: Va, prot: u32) -> Result<(), i32> {
         new_call(); // the regions change: bytes read before may no longer be there
         status(&call(request(PROTECT, self.index, prot, 0, &[start, end])))?;
@@ -682,35 +633,6 @@ impl Space {
     }
     pub fn free_range(&self, len: Va) -> Option<Va> {
         elf::free_in(&self.vmas, self.layout.mmap_base, self.layout.mmap_top, len)
-    }
-    pub fn overlaps(&self, start: Va, end: Va) -> bool {
-        vma::union(&self.vmas, start, end) != 0
-    }
-    /// brk(2): the process manager moves the break; the copy follows.
-    pub fn set_brk<K, P>(&mut self, _k: &mut K, _p: &mut P, want: Va) -> Va {
-        new_call(); // the regions change: bytes read before may no longer be there
-        let r = call(request(BRK, self.index, 0, 0, &[want]));
-        if status(&r).is_err() {
-            return self.brk;
-        }
-        let brk = words(&r)[0];
-        if brk == want && want != self.brk {
-            let up = |v: Va| v.wrapping_add(4095) & !4095;
-            let (old_end, new_end) = (up(self.brk), up(want));
-            if new_end > old_end {
-                vma::insert(&mut self.vmas, old_end, new_end, PROT_READ | PROT_WRITE);
-                vma::merge(&mut self.vmas);
-            } else if new_end < old_end {
-                self.carve(new_end, old_end);
-            }
-        }
-        self.brk = brk;
-        brk
-    }
-    pub fn destroy<K, P>(&mut self, _k: &mut K, _p: &mut P) {
-        call(request(DESTROY, self.index, 0, 0, &[]));
-        self.vmas.clear();
-        self.files.clear();
     }
     pub fn sync_code(&self, start: Va, end: Va) {
         if start < end {
@@ -744,7 +666,7 @@ pub enum Step {
     Parked,
 }
 /// Where a sealed file object's bytes come from: an immutable file of the
-/// system image (`/lib`), or a sealed bundle's file on Storage.
+/// system image, or a sealed bundle's file on Storage.
 #[derive(Clone, Copy)]
 pub enum Source {
     Bytes(&'static [u8]),
@@ -771,7 +693,7 @@ pub fn sys_page() -> Va {
 pub mod pagein;
 
 /// A sealed file object of the process manager's (proto.rs FILE_*): the
-/// page cache of one immutable file (`/lib`, a sealed bundle's), which every
+/// page cache of one immutable file, which every
 /// app mapping that file shares. This process fills a page
 /// the first time any app touches it, and only then; it remembers which it
 /// filled, as nothing else writes the object. The spaces mapping it hold it
@@ -806,7 +728,7 @@ impl FileObj {
         Ok(FileObj { id: r.value, page, pages, key, source, filled, count: core::cell::Cell::new(0), failed: Default::default() })
     }
     /// `len` bytes at `off` from the page cache (FILE_READ), if every page
-    /// they lie in is filled already: a read(2) of the file costs no Storage
+    /// they lie in is filled already: a READ of the file costs no Storage
     /// read then. None: some page is not, or the process manager refused.
     pub fn read_cached(&self, off: u64, len: usize) -> Option<Vec<u8>> {
         let end = off.checked_add(len as u64)?.min(self.pages * self.page);
@@ -893,22 +815,22 @@ pub struct FileMap {
     pub page: u64,
 }
 
-/// A memfd_create file: a shared memory object of the process manager's
-/// (proto.rs SHM_*), whose pages any number of apps map at once with
-/// MAP_SHARED and which read, write and ftruncate reach through the window.
-/// Its descriptors (dup, fork, posix_spawn, SCM_RIGHTS) share one `Shm`;
-/// the object goes when the last one closes, its pages when no app maps
-/// them any more.
+/// A file kept whole for its open descriptors after its name went
+/// (syscall.rs `keep_open`): an object of the process manager's (proto.rs
+/// SHM_*), reached through the window. Its descriptors share one `Shm`; it
+/// goes when the last one closes.
 pub struct Shm {
     pub id: u32,
-    /// The process manager's page size: offsets of shared mappings.
-    pub page: u64,
+    /// The process manager's page size.
+    page: u64,
     size: core::cell::Cell<u64>,
 }
 impl Shm {
-    /// One of the runtime's own (its pages count in no app's family).
+    /// An empty one.
     pub fn new() -> Result<Shm, i32> {
-        Shm::made_by(None)
+        let r = call(request(SHM_NEW, 0, 0, 0, &[]));
+        status(&r)?;
+        Ok(Shm { id: r.value, page: words(&r)[0].max(1), size: core::cell::Cell::new(0) })
     }
     /// Keep a file whose name is about to disappear. Prepare the complete
     /// object first, using one window of temporary memory. On any failure
@@ -928,17 +850,10 @@ impl Shm {
         }
         Ok(shm)
     }
-    /// One app `slot` makes (memfd_create): its pages count in that app's
-    /// family, under the same cap as the rest of its memory.
-    pub fn made_by(slot: Option<usize>) -> Result<Shm, i32> {
-        let r = call(request(SHM_NEW, 0, slot.map_or(0, |s| s as u32 + 1), 0, &[]));
-        status(&r)?;
-        Ok(Shm { id: r.value, page: words(&r)[0].max(1), size: core::cell::Cell::new(0) })
-    }
     pub fn size(&self) -> u64 {
         self.size.get()
     }
-    /// ftruncate: the bytes past a shorter length read as zeros if it grows again.
+    /// TRUNCATE: the bytes past a shorter length read as zeros if it grows again.
     pub fn resize(&self, len: u64) -> Result<(), i32> {
         let old = self.size.get();
         status(&call(request(SHM_SIZE, 0, self.id, 0, &[len.div_ceil(self.page)])))?;
@@ -963,7 +878,7 @@ impl Shm {
         }
         true
     }
-    /// pwrite: the file grows to hold it.
+    /// The file grows to hold it.
     pub fn write(&self, off: u64, data: &[u8]) -> Result<(), i32> {
         let end = off.checked_add(data.len() as u64).ok_or(EFBIG)?;
         if end > self.size.get() {
@@ -971,7 +886,7 @@ impl Shm {
         }
         if self.write_at(off, data) { Ok(()) } else { Err(ENOMEM) }
     }
-    /// pread: at most `max` bytes, none past the end.
+    /// At most `max` bytes, none past the end.
     pub fn read(&self, off: u64, max: usize) -> Vec<u8> {
         let end = off.saturating_add(max as u64).min(self.size.get());
         let mut out = alloc::vec![0u8; end.saturating_sub(off) as usize];
@@ -993,76 +908,59 @@ impl Drop for Shm {
         call(request(SHM_FREE, 0, self.id, 0, &[]));
     }
 }
-impl Space {
-    /// mmap(MAP_SHARED) of `shm`: `count` of its pages from page `first`,
-    /// at `va`, inside a region mmap has added.
-    pub fn map_shm(&mut self, va: Va, shm: &Shm, first: u64, count: u64) -> Result<(), i32> {
-        new_call(); // the pages there change: bytes read before may no longer be there
-        status(&call(request(SHM_MAP, self.index, shm.id, 0, &[va, first, count])))
+/// One step of a load (proto.rs LOAD_*), or why it was refused.
+fn load_step(slot: usize, step: u32, w: &[u64]) -> Result<Message, &'static str> {
+    let r = call(request(LOAD, slot, step, 0, w));
+    match status(&r) {
+        Ok(()) => Ok(r),
+        Err(_) => Err(LOAD_ERRORS.get(r.value as usize).copied().unwrap_or(LOAD_ERRORS[0])),
     }
 }
-
-/// Load an ELF program into `space` (procmgr.rs `load`, done by the process
-/// manager from the bytes sent here): its first window, its loader's, the
-/// layout, every segment's file bytes, then argv and envp.
-pub fn load<K, P>(space: &mut Space, _k: &mut K, _p: &mut P, image: &[u8], interp: Option<&[u8]>, argv: &[String], envp: &[String], random: [u8; 16], layout: Layout) -> Result<Loaded, &'static str> {
-    // The headers' own checks, here first, for their reasons in the log.
-    let plan = elf::plan(image)?;
-    let ld = match (plan.interp, interp) {
-        (true, Some(i)) => Some((elf::plan(i)?, i)),
-        (true, None) => return Err(elf::NO_LOADER),
-        _ => None,
-    };
-    let j = space.index;
-    let refused = |r: &Message| LOAD_ERRORS.get(r.value as usize).copied().unwrap_or(LOAD_ERRORS[0]);
-    let step = |value: u32, arg: u32, w: &[u64]| call(request(LOAD, j, value, arg, w));
-    let files: Vec<(&[u8], &elf::Plan)> = core::iter::once((image, &plan)).chain(ld.as_ref().map(|(p, i)| (*i, p))).collect();
-    for (which, (file, _)) in files.iter().enumerate() {
-        let n = file.len().min(proto::WINDOW);
-        with(|l| l.window()[..n].copy_from_slice(&file[..n]));
-        let r = step(LOAD_HEAD, which as u32, &[file.len() as u64, n as u64]);
-        status(&r).map_err(|_| refused(&r))?;
+/// The program's first bytes `head`, of `len` in all, and its place.
+fn load_begin(slot: usize, head: &[u8], len: u64, layout: &Layout) -> Result<(), &'static str> {
+    let n = head.len().min(proto::WINDOW);
+    with(|l| l.window()[..n].copy_from_slice(&head[..n]));
+    load_step(slot, LOAD_HEAD, &[len, n as u64])?;
+    with(|l| encode_layout(layout, &mut l.window()[..LAYOUT_BYTES]));
+    load_step(slot, LOAD_BEGIN, &[]).map(|_| ())
+}
+/// `bytes` of `step`'s stream, from offset `at` of it on.
+fn load_send(slot: usize, step: u32, at: u64, bytes: &[u8]) -> Result<(), &'static str> {
+    for (k, piece) in bytes.chunks(proto::WINDOW).enumerate() {
+        with(|l| l.window()[..piece.len()].copy_from_slice(piece));
+        load_step(slot, step, &[at + (k * proto::WINDOW) as u64, piece.len() as u64])?;
     }
-    with(|l| encode_layout(&layout, &mut l.window()[..LAYOUT_BYTES]));
-    let r = step(LOAD_BEGIN, 0, &[]);
-    status(&r).map_err(|_| refused(&r))?;
-    for (which, (file, p)) in files.iter().enumerate() {
-        for s in &p.segs {
-            let (mut at, end) = (s.offset as usize, (s.offset + s.filesz) as usize);
-            while at < end {
-                let n = (end - at).min(proto::WINDOW);
-                with(|l| l.window()[..n].copy_from_slice(&file[at..at + n]));
-                let r = step(LOAD_DATA, which as u32, &[at as u64, n as u64]);
-                status(&r).map_err(|_| refused(&r))?;
-                at += n;
-            }
-        }
-    }
-    let args = encode_args(argv, envp, &random);
-    let mut at = 0;
-    while at < args.len() {
-        let n = (args.len() - at).min(proto::WINDOW);
-        with(|l| l.window()[..n].copy_from_slice(&args[at..at + n]));
-        let r = step(LOAD_ARGS, 0, &[at as u64, n as u64]);
-        status(&r).map_err(|_| refused(&r))?;
-        at += n;
-    }
-    let r = step(LOAD_FINISH, 0, &[]);
-    status(&r).map_err(|_| refused(&r))?;
-    let w = words(&r);
+    Ok(())
+}
+/// What the program starts with; then this process's copy of its regions.
+fn load_finish(space: &mut Space, argv: &[String], envp: &[String]) -> Result<Loaded, &'static str> {
+    load_send(space.index, LOAD_ARGS, 0, &encode_args(argv, envp))?;
+    let w = words(&load_step(space.index, LOAD_FINISH, &[])?);
     if !space.refresh() {
         return Err(LOAD_ERRORS[0]);
     }
     Ok(Loaded { entry: w[0], sp: w[1] })
 }
 
-/// Whether a static ELF (`!plan.interp`) from an immutable sealed bundle can
-/// be demand-paged via `FileObj` + `pagein.rs` on the current page size
-/// (`sys_page()`): every `PT_LOAD` segment must be page-congruent
-/// (`offset % page == vaddr % page`), in bounds, and have mutually disjoint
-/// page ranges `[align_down(vaddr, page), align_up(vaddr + memsz, page))`.
+/// Load the program `image` into `space` (procmgr.rs `load`, done by the
+/// process manager from the bytes sent here).
+pub fn load<K, P>(space: &mut Space, _k: &mut K, _p: &mut P, image: &[u8], argv: &[String], envp: &[String], layout: Layout) -> Result<Loaded, &'static str> {
+    // The headers' own checks, here first, for their reasons in the log.
+    let plan = elf::plan(image)?;
+    load_begin(space.index, image, image.len() as u64, &layout)?;
+    for s in &plan.segs {
+        load_send(space.index, LOAD_DATA, s.offset, &image[s.offset as usize..(s.offset + s.filesz) as usize])?;
+    }
+    load_finish(space, argv, envp)
+}
+
+/// Whether a program in an immutable sealed bundle can be demand-paged via
+/// `FileObj` + `pagein.rs` on the current page size (`sys_page()`): every
+/// `PT_LOAD` segment must be page-congruent (`offset % page == vaddr % page`),
+/// in bounds, and have mutually disjoint page ranges
+/// `[align_down(vaddr, page), align_up(vaddr + memsz, page))`.
 pub fn static_backed_ok(plan: &elf::Plan, file_len: u64) -> bool {
-    if plan.interp || plan.segs.is_empty() {
+    if plan.segs.is_empty() {
         return false;
     }
     let page = sys_page();
@@ -1088,12 +986,11 @@ pub fn static_backed_ok(plan: &elf::Plan, file_len: u64) -> bool {
     true
 }
 
-/// Load a static ELF program from a sealed bundle (`FileObj`) into `space`
-/// without eagerly reading or copying its segments: `LOAD_HEAD` + `LOAD_BEGIN`
-/// create the W^X VMAs, whole file pages are demand-backed via `space.back()`
-/// (after `LOAD_FINISH` + `space.refresh()`), and only a partial BSS-tail page
-/// (`memsz > filesz && file_end % page != 0`) is read and placed via `LOAD_DATA`
-/// so trailing bytes `[file_end % page .. page)` are strictly zeroed.
+/// Load a program from a sealed bundle (`FileObj`) into `space` without
+/// reading or copying its segments: its whole file pages are demand-backed
+/// via `space.back()` once it is loaded, and only a partial BSS-tail page
+/// (`memsz > filesz && file_end % page != 0`) is read and placed via
+/// `LOAD_DATA`, so trailing bytes `[file_end % page .. page)` are zeros.
 #[allow(clippy::too_many_arguments)]
 pub fn load_static_backed<K, P, F>(
     space: &mut Space,
@@ -1104,7 +1001,6 @@ pub fn load_static_backed<K, P, F>(
     object: alloc::rc::Rc<FileObj>,
     argv: &[String],
     envp: &[String],
-    random: [u8; 16],
     layout: Layout,
     mut read_tail: F,
 ) -> Result<Loaded, &'static str>
@@ -1115,18 +1011,7 @@ where
     if !static_backed_ok(&plan, file_len) {
         return Err(LOAD_ERRORS[0]);
     }
-    let j = space.index;
-    let refused = |r: &Message| LOAD_ERRORS.get(r.value as usize).copied().unwrap_or(LOAD_ERRORS[0]);
-    let step = |value: u32, arg: u32, w: &[u64]| call(request(LOAD, j, value, arg, w));
-    let n = head.len().min(proto::WINDOW);
-    with(|l| l.window()[..n].copy_from_slice(&head[..n]));
-    let r = step(LOAD_HEAD, 0, &[file_len, n as u64]);
-    status(&r).map_err(|_| refused(&r))?;
-
-    with(|l| encode_layout(&layout, &mut l.window()[..LAYOUT_BYTES]));
-    let r = step(LOAD_BEGIN, 0, &[]);
-    status(&r).map_err(|_| refused(&r))?;
-
+    load_begin(space.index, head, file_len, &layout)?;
     let base = if plan.pie { layout.pie_base } else { 0 };
     let page = sys_page();
     let mut backings: Vec<(Va, Va, u64)> = Vec::with_capacity(plan.segs.len());
@@ -1152,46 +1037,14 @@ where
             let tail_va = va.max(whole_end);
             let tail_len = (file_end - tail_va) as usize;
             let tail_off = s.offset + (tail_va - va);
-            let tail = read_tail(tail_off, tail_len).ok_or(LOAD_ERRORS[0])?;
-            if tail.len() != tail_len {
-                return Err(LOAD_ERRORS[0]);
-            }
-            let mut done = 0usize;
-            while done < tail_len {
-                let chunk = (tail_len - done).min(proto::WINDOW);
-                with(|l| l.window()[..chunk].copy_from_slice(&tail[done..done + chunk]));
-                let r = step(LOAD_DATA, 0, &[tail_off + done as u64, chunk as u64]);
-                status(&r).map_err(|_| refused(&r))?;
-                done += chunk;
-            }
+            let tail = read_tail(tail_off, tail_len).filter(|t| t.len() == tail_len).ok_or(LOAD_ERRORS[0])?;
+            load_send(space.index, LOAD_DATA, tail_off, &tail)?;
         }
     }
-
-    let args = encode_args(argv, envp, &random);
-    let mut at = 0;
-    while at < args.len() {
-        let n = (args.len() - at).min(proto::WINDOW);
-        with(|l| l.window()[..n].copy_from_slice(&args[at..at + n]));
-        let r = step(LOAD_ARGS, 0, &[at as u64, n as u64]);
-        status(&r).map_err(|_| refused(&r))?;
-        at += n;
-    }
-    let r = step(LOAD_FINISH, 0, &[]);
-    status(&r).map_err(|_| refused(&r))?;
-    let w = words(&r);
-    if !space.refresh() {
-        return Err(LOAD_ERRORS[0]);
-    }
-    // Attach FileObj backings ONLY after LOAD_FINISH + space.refresh() succeed.
+    let loaded = load_finish(space, argv, envp)?;
+    // The file's pages are behind the regions only once these are there.
     for (start, end, file_page) in backings {
         space.back(start, end, object.clone(), file_page);
     }
-    Ok(Loaded { entry: w[0], sp: w[1] })
-}
-
-/// The signal gate in the trampoline page (abi64.rs), and the
-/// vDSO with its clock data before it: counter frequency `hz`, wall-clock
-/// base `wall` (../arch/vdso64.rs).
-pub fn install_gate<K, P>(space: &mut Space, _k: &mut K, _p: &mut P, hz: u64, wall: u64) -> bool {
-    status(&call(request(GATE64, space.index, 0, 0, &[hz, wall]))).is_ok()
+    Ok(loaded)
 }

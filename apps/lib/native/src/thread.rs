@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicU32, Ordering::*};
 
 const PAGE: usize = 4096;
 /// An app may have this many threads besides its first: more than the runtime
-/// allows (runtime/open/mod.rs `spawn64`), which is what refuses one.
+/// allows (runtime/open/mod.rs `spawn`), which is what refuses one.
 const MOST: usize = 256;
 
 /// The program's thread-local variables as they start (PT_TLS).

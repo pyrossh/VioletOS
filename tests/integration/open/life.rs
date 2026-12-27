@@ -1,10 +1,10 @@
 //! The stand-in for the part of runtime/open/mod.rs that applies
-//! lifecycle.rs to running apps (own_facts, life_facts, root, candidates,
+//! lifecycle.rs to running apps (life_facts, bundle_of, candidates,
 //! fault_victim_for, close_for_memory, park, unpark, lifecycle_tick,
 //! update_pressure) and for `launch`. Each function follows the one of the
 //! same name there; the decisions are lifecycle.rs's.
 use super::lifecycle::{self, Pressure, State};
-use super::{procmgr, signal, vma, App, Runtime, INSTALLER, MAX_APPS, SETTINGS_APP};
+use super::{procmgr, vma, App, Runtime, INSTALLER, MAX_APPS, SETTINGS_APP};
 use crate::kernel::clock;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -14,46 +14,36 @@ impl Runtime {
     pub fn app_limit(&self) -> usize {
         8
     }
-    fn own_facts(&self, i: usize, app: &App) -> lifecycle::Facts {
+    pub fn life_facts(&self, i: usize, app: &App) -> lifecycle::Facts {
         let reason = app.path == INSTALLER || app.reason;
         lifecycle::Facts { front: self.foreground == Some(i), home: self.home == Some(i), reason, shield: false, left_ns: app.used_ns }
     }
-    pub fn life_facts(&self, i: usize, app: &App) -> lifecycle::Facts {
-        let own = self.own_facts(i, app);
-        let r = self.root(i);
-        match self.apps[r].as_ref() {
-            Some(top) if r != i => lifecycle::inherit(own, &self.own_facts(r, top)),
-            _ => own,
-        }
-    }
-    pub fn root(&self, i: usize) -> usize {
-        let index_of = |pid: u32| (0..MAX_APPS).find(|&p| pid != 0 && self.apps[p].as_ref().is_some_and(|q| q.pid == pid));
-        let parent: Vec<Option<usize>> = (0..MAX_APPS).map(|n| self.apps[n].as_ref().and_then(|a| index_of(a.sig.ppid))).collect();
-        lifecycle::root_of(&parent, i)
+    fn bundle_of(&self, i: usize) -> Option<&str> {
+        let a = self.apps[i].as_ref()?;
+        (a.new_hash && !a.owner.is_empty()).then_some(a.owner.as_str())
     }
     pub fn candidates(&self, caller: Option<usize>) -> Vec<Option<lifecycle::Candidate>> {
         let now = clock::now_ns();
-        let family = caller.map(|c| self.root(c));
+        let front_bundle = self.foreground.and_then(|f| self.bundle_of(f));
         (0..MAX_APPS)
             .map(|i| {
                 let app = self.apps[i].as_ref()?;
                 let f = self.life_facts(i, app);
-                let r = self.root(i);
-                let kept = self.foreground == Some(r) || self.home == Some(r) || Some(r) == family;
+                let kept = Some(i) == caller || (front_bundle.is_some() && self.bundle_of(i) == front_bundle);
                 Some(lifecycle::Candidate {
                     state: lifecycle::next_state(&f, now, self.life.pressure),
                     protected: f.front || f.home || f.shield || kept || app.path == INSTALLER,
                     core: app.path == SETTINGS_APP,
                     audio: app.fds.iter().flatten().any(|f| matches!(f, super::File::Device { node, .. } if node == "audio")),
                     used_ns: app.used_ns,
-                    heap: 0,
                 })
             })
             .collect()
     }
     pub fn fault_victim_for(&self, i: usize) -> Option<usize> {
-        let r = self.root(i);
-        let privileged = self.foreground == Some(r) || self.home == Some(r) || self.apps[r].as_ref().is_some_and(|a| a.path == INSTALLER);
+        let front_bundle = self.foreground.and_then(|f| self.bundle_of(f));
+        let privileged = self.foreground == Some(i) || self.home == Some(i) || self.apps[i].as_ref().is_some_and(|a| a.path == INSTALLER)
+            || (front_bundle.is_some() && self.bundle_of(i) == front_bundle);
         lifecycle::fault_victim(&self.candidates(Some(i)), privileged)
     }
     pub fn close_for_memory(&mut self, i: usize) {
@@ -119,13 +109,17 @@ impl Runtime {
     pub fn set_foreground(&mut self, next: Option<usize>) {
         let now = clock::now_ns();
         if let Some(old) = self.foreground.filter(|&o| Some(o) != next) {
-            let root=self.root(old);let family:Vec<usize>=(0..MAX_APPS).filter(|&n|self.apps[n].is_some()&&self.root(n)==root).collect();for n in family{super::gpu::suspend_owner(n);}super::gpu::retry_retirements();super::gpu::clear_stage_cache();
+            super::gpu::suspend_owner(old);
+            super::gpu::retry_retirements();
+            super::gpu::clear_stage_cache();
             if let Some(app) = self.apps[old].as_mut() {
                 app.used_ns = now;
             }
         }
         self.foreground = next;
-        if let Some(n)=next{let root=self.root(n);let family:Vec<usize>=(0..MAX_APPS).filter(|&n|self.apps[n].is_some()&&self.root(n)==root).collect();for n in family{super::gpu::resume_owner(n);}}
+        if let Some(n) = next {
+            super::gpu::resume_owner(n);
+        }
         if let Some(app) = next.and_then(|n| self.apps[n].as_mut()) {
             app.used_ns = now;
             app.life.state = State::Foreground;
@@ -138,7 +132,7 @@ impl Runtime {
     /// app starts while the generator is unseeded.
     pub fn launch(&mut self, path: &str, caller: Option<usize>) -> Result<usize, String> {
         // An installed bundle's folder runs its entrypoint, and runs as it
-        // (App::path: /proc/self/exe, musl's $ORIGIN); its files' bytes are
+        // (App::path); its files' bytes are
         // read from Storage (`Store::bundled` here).
         let program = String::from(self.fs.resolve_app_entry(path).unwrap_or(path));
         let bundled = self.fs.bundle_file(&program).and_then(|_| self.store.bundled.iter().find(|(p, _)| *p == program)).map(|(_, b)| b.clone());
@@ -154,25 +148,12 @@ impl Runtime {
         let digest = super::sha256(&image);
         let new_hash = self.fs.from_layer(&program) || bundled_file;
         let owner = self.shield_owner(path, &digest, caller);
-        let (owner, new_hash) = match caller {
-            Some(c) if self.system_caller(c) => (owner, new_hash),
-            Some(c) => self.exec_identity(c, path, owner, new_hash),
-            None => (owner, new_hash),
-        };
-        let mut random = [0u8; 40];
+        let mut random = [0u8; 20];
         self.entropy.fill(&mut random);
-        let layout = vma::Layout::random(&random[..24]);
-        let mut at_random = [0u8; 16];
-        at_random.copy_from_slice(&random[24..]);
+        let layout = vma::Layout::random(&random);
         let mut space = procmgr::Space::new(&mut self.k, 1).map_err(|e| alloc::format!("no address space ({})", e))?;
         let args = [String::from(path)];
-        let loaded = procmgr::load(&mut space, &mut self.k, &mut self.pool, &image, None, &args, &[], at_random, layout).map_err(String::from)?;
-        // mod.rs `start`: the trampoline page, the runtime's own region.
-        space.add(layout.stubs, layout.stubs + crate::kernel::sys::PAGE as u64, procmgr::PROT_READ | procmgr::PROT_EXEC);
-        if space.resolve(&mut self.k, &mut self.pool, layout.stubs).is_none() {
-            space.destroy(&mut self.k, &mut self.pool);
-            return Err(String::from("out of memory"));
-        }
+        let loaded = procmgr::load(&mut space, &mut self.k, &mut self.pool, &image, &args, &[], layout).map_err(String::from)?;
         let pid = self.next_pid;
         self.next_pid += 1;
         let name = String::from(path.rsplit('/').next().unwrap_or(path));
@@ -182,13 +163,11 @@ impl Runtime {
         crate::log!("started {} as pid {}", path, pid);
         self.apps[slot] = Some(App {
             pid,
-            ppid: caller.and_then(|c| self.apps[c].as_ref()).map_or(0, |a| a.pid),
             name,
             path: program,
             owner,
             digest,
             new_hash,
-            cwd: String::from("/"),
             space,
             fds: Vec::new(),
             exit_code: None,
@@ -196,12 +175,8 @@ impl Runtime {
             used_ns: now,
             reason: false,
             life: lifecycle::Life::default(),
-            sig: signal::Proc::new(0),
-            thread: signal::Thread::new(0),
-            delivered: Vec::new(),
             low_memory: 0,
             scratch,
-            random: at_random,
             entry: loaded.entry,
             sp: loaded.sp,
             frame_color: None,
@@ -210,11 +185,6 @@ impl Runtime {
         self.gpu_started(slot, caller);
         Ok(slot)
     }
-    /// Home, Settings or the Agent from the image asked (they open apps for the user).
-    fn system_caller(&self, c: usize) -> bool {
-        self.subject(c).role & super::shield::ROLE_CORE != 0
-    }
-
     /// mod.rs `lifecycle_report`: pool stats, each process's entry via the
     /// shipped `lifecycle::write_proc` (including its owning app), then
     /// pressure and closings. `only`: a non-system caller sees only its own

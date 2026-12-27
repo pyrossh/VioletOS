@@ -4,8 +4,8 @@
 //! Plain constants: no code of its own lands in the runtime.
 use super::Object;
 
-/// The page apps' memory is handed out and mapped in: 4 KiB (12), the unit
-/// Linux programs expect. `--cfg page64` selects 64 KiB pages (16) for the
+/// The page apps' memory is handed out and mapped in: 4 KiB (12).
+/// `--cfg page64` selects 64 KiB pages (16) for the
 /// host tests, which are built both ways (`make test-unit`) so nothing relies
 /// on the size; no phone can use it, as AArch64 has no 64 KiB frame.
 pub const PAGE_BITS: u32 = if cfg!(page64) { 16 } else { 12 };

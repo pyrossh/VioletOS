@@ -260,10 +260,6 @@ fn wakelock_command() {
     assert_eq!(class_under(7, t0, Pressure::Critical), Some(0));
     let apps = [Some(lifecycle::Candidate { state: state_behind(7, t0), ..Default::default() })];
     assert_eq!(lifecycle::fault_victim(&apps, false), Some(0));
-    // A child takes its parent's facts (lifecycle::inherit): running, still Cached.
-    let parent = lifecycle::Facts { left_ns: powerctl::left_ns(7, t0 * 1_000_000, sys::now_ns()), ..Default::default() };
-    let child = lifecycle::inherit(lifecycle::Facts { left_ns: t0 * 1_000_000, ..Default::default() }, &parent);
-    assert_eq!(lifecycle::next_state(&child, sys::now_ns(), Pressure::Normal), State::Cached);
     // Released: cached and then frozen like any other app.
     assert_eq!(powerctl::command(7, "/apps/podcast", "wakelock 0"), "ok\n");
     assert_eq!(state_behind(7, t0), State::Frozen);

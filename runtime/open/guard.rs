@@ -1,13 +1,15 @@
 //! Violet Shield at the Open Runtime's choke point: the check every guarded
-//! system call goes through, quarantine, freezing and thawing apps, bytes-sent
+//! call goes through, quarantine, freezing and thawing apps, bytes-sent
 //! telemetry, the on-device scorer's turn and the companion link's
 //! (docs/violet-shield-poc.md). The per-call rules and limits are decided in
 //! shield.rs, which the host tests run. The on-device scorer runs in the
 //! Sentinel (system/sentinel/scoring.rs): this file sends it what was
 //! recorded and carries out what it decides.
 use super::policy::{self, wire, AccessMode, Action, AppId};
+use super::arch::native_ops as ops;
 use super::sentinel::Command;
 use super::shield::{self, EventKind, Mode, ShieldVerdict, Subject, TelemetryEvent};
+use super::syscall::Call;
 use super::{sys, Frozen, Gate, Runtime, TxStat, Wait, MAX_APPS};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -109,20 +111,19 @@ impl Runtime {
 
     /// Is this a network send (or connect) by a quarantined app? Checked
     /// before the call is dispatched, so connections it opened earlier are
-    /// cut off too. `number` is the Linux system call, `fd` its first
-    /// argument. These are all the calls that send: connect, send, sendto,
-    /// sendmsg here, and write, writev and pwrite64, which all end in
-    /// `Runtime::write`; that asks `quarantined` again for sockets and the
-    /// Bluetooth controller, so a send that was already waiting when the
-    /// quarantine began is refused too. (sendmmsg is not implemented.)
-    pub fn quarantine_blocks(&mut self, i: usize, number: u32, fd: i32) -> bool {
+    /// cut off too. These are all the calls that send: CONNECT and SEND
+    /// here, and WRITE and WRITEV, which both end in `Runtime::write`; that
+    /// asks `quarantined` again for sockets and the Bluetooth controller, so
+    /// a send that was already waiting when the quarantine began is refused
+    /// too.
+    pub fn quarantine_blocks(&mut self, i: usize, call: &Call) -> bool {
         if !self.shield.guards.iter().any(|g| g.until_ns != 0) {
             return false;
         }
-        let socket = match number {
-            283 | 289 | 290 | 296 => true,
-            // write, writev, pwrite64: only when the descriptor is a socket.
-            4 | 146 | 181 => self.apps[i].as_ref().and_then(|a| a.fds.get(fd as usize)).and_then(|f| f.as_ref())
+        let socket = match call.op {
+            ops::CONNECT | ops::SEND => true,
+            // Only when the descriptor is a socket.
+            ops::WRITE | ops::WRITEV => self.apps[i].as_ref().and_then(|a| a.fds.get(call.fd() as usize)).and_then(|f| f.as_ref())
                 .map_or(false, |f| matches!(f.borrow().kind, super::device::Kind::Tcp { .. } | super::device::Kind::Udp { .. })),
             _ => false,
         };
@@ -132,11 +133,11 @@ impl Runtime {
     /// After a call returned `r`: bytes sent on a UDP socket (name lookups
     /// included) count toward the exfiltration limit like TCP's, which
     /// `count_sent` counts where they are sent.
-    pub fn shield_after(&mut self, i: usize, number: u32, fd: i32, r: i32) {
-        if r <= 0 || !matches!(number, 4 | 146 | 181 | 289 | 290 | 296) {
+    pub fn shield_after(&mut self, i: usize, call: &Call, r: i32) {
+        if r <= 0 || !matches!(call.op, ops::WRITE | ops::WRITEV | ops::SEND) {
             return;
         }
-        let udp = self.apps[i].as_ref().and_then(|a| a.fds.get(fd as usize)).and_then(|f| f.as_ref())
+        let udp = self.apps[i].as_ref().and_then(|a| a.fds.get(call.fd() as usize)).and_then(|f| f.as_ref())
             .map_or(false, |f| matches!(f.borrow().kind, super::device::Kind::Udp { .. }));
         if udp {
             let who = self.subject(i);
@@ -145,8 +146,8 @@ impl Runtime {
         }
     }
 
-    /// The Shield's say on open(): the rules see what the open does
-    /// (`open_mode`), and an O_RDWR open of another app's file is a read as
+    /// The Shield's say on OPEN: the rules see what the open does
+    /// (`open_mode`), and an open of another app's file to read and write is a read as
     /// well as a write (a write-only descriptor cannot be read: `read_now`).
     pub fn gate_open(&mut self, i: usize, path: &str, flags: u32) -> Gate {
         let exists = self.fs.stat(path).is_some();

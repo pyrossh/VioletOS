@@ -17,12 +17,11 @@ pub mod procmgr;
 pub mod proto;
 #[path = "../../../system/procmgr/server.rs"]
 pub mod server;
-#[path = "../../../runtime/open/signal.rs"]
-pub mod signal;
-#[path = "../../../runtime/arch/signal64.rs"]
-pub mod signal64;
-#[path = "../../../runtime/arch/vdso64.rs"]
-pub mod vdso64;
+#[path = "../../../runtime/arch/clock.rs"]
+pub mod clock;
+#[allow(dead_code)]
+#[path = "../../../runtime/arch/native_ops.rs"]
+pub mod native_ops;
 #[path = "../../../runtime/open/vma.rs"]
 pub mod vma;
 use vma::{Layout, Vma};
@@ -80,7 +79,7 @@ pub fn manager(pages: usize) -> server::Server {
 
 /// The kernel memory of each slot.
 pub const SLICES: [u32; 2] = [40, 41];
-const PLACES: [&str; 4] = ["own", "file", "mem", "screen"];
+const PLACES: [&str; 3] = ["own", "file", "screen"];
 const READ: u32 = vma::PROT_READ;
 const RW: u32 = vma::PROT_READ | vma::PROT_WRITE;
 fn va(place: &str) -> u64 {
@@ -96,24 +95,24 @@ const OTHER: usize = PAGE - 1;
 struct Phone {
     server: server::Server,
     window: Vec<u8>,
-    /// The programs that ran, and which of them each slot's program may know the bytes of.
+    /// How many programs ran, and which of them each slot's is or was the last of.
     programs: usize,
-    kin: [Vec<usize>; 2],
-    objects: [u32; 2],
+    ran: [usize; 2],
+    file: u32,
 }
 impl Phone {
     fn new(pages: usize) -> Phone {
         // Nothing is known of what was in the memory before.
         // SAFETY: the pages are this thread's own.
         unsafe { std::ptr::write_bytes(sys::pool_base() as *mut u8, 0xee, pages * PAGE) };
-        Phone { server: manager(pages), window: vec![0; proto::WINDOW], programs: 0, kin: [vec![], vec![]], objects: [0; 2] }
+        Phone { server: manager(pages), window: vec![0; proto::WINDOW], programs: 0, ran: [OTHER; 2], file: 0 }
     }
     fn ask(&mut self, op: u32, slot: usize, value: u32, w: &[u64]) -> Message {
         self.server.handle(&proto::request(op, slot, value, 0, w), &mut self.window)
     }
     /// The byte the program in slot `j` writes.
     fn mark(&self, j: usize) -> usize {
-        self.kin[j].last().copied().unwrap_or(OTHER)
+        self.ran[j]
     }
 
     /// One request, and its answer.
@@ -121,7 +120,7 @@ impl Phone {
         let (j, x) = (slot(r.at(1)), r.at(2).str());
         let says = |m: Message| i64::from(if m.op != 0 { m.op as i32 } else { m.value as i32 });
         let one = PAGE as u64;
-        let object = self.objects[(x == "file") as usize];
+        let object = self.file;
         let m = match r.at(0).str() {
             "store" => {
                 // By the app itself, where the hardware lets it.
@@ -134,27 +133,13 @@ impl Phone {
                 let m = self.ask(proto::NEW, j, 0, &[]);
                 if m.op == 0 {
                     self.programs += 1;
-                    self.kin[j] = vec![self.programs];
+                    self.ran[j] = self.programs;
                 }
                 return says(m);
             }
             "regions" => PLACES.iter().map(|p| self.ask(proto::ADD, j, if *p == "file" { READ } else { RW }, &[va(p), va(p) + one])).max_by_key(|m| m.op).unwrap(),
-            "discard" => self.ask(proto::DISCARD, j, 0, &[va("own"), va("screen") + one]),
-            "destroy" => self.ask(proto::DESTROY, j, 0, &[]),
+            "remove" => self.ask(proto::REMOVE, j, 0, &[va("own"), va("screen") + one]),
             "drop" => self.ask(proto::DROP, j, 0, &[]),
-            "fork" => {
-                let child = 1 - j;
-                let m = self.ask(proto::FORK, j, child as u32, &[]);
-                if m.op as i32 != proto::EINVAL {
-                    // The child was its parent until now.
-                    self.kin[child] = [&self.kin[j][..], &self.kin[child]].concat();
-                    // Its screen, if that was there before its regions, comes with the first touch.
-                    if self.ask(proto::HOLDS, child, 0, &[va("screen")]).value == 1 {
-                        self.ask(proto::FAULT, child, 0, &[va("screen")]);
-                    }
-                }
-                return says(m);
-            }
             "read" => self.ask(proto::FAULT, j, 0, &[va(x)]),
             "write" => self.ask(proto::FAULT, j, 1, &[va(x)]),
             what @ ("write to" | "poke") => {
@@ -164,13 +149,9 @@ impl Phone {
             }
             "soft" => self.ask(proto::PROTECT, j, RW, &[va(x), va(x) + one]),
             "hard" => self.ask(proto::PROTECT, j, READ, &[va(x), va(x) + one]),
-            "object" => {
-                let (op, w): (_, &[u64]) = if x == "file" { (proto::FILE_NEW, &[1]) } else { (proto::SHM_NEW, &[]) };
-                let mut m = self.ask(op, 0, 0, w);
-                self.objects[(x == "file") as usize] = std::mem::take(&mut m.value);
-                if x == "mem" {
-                    assert_eq!(self.ask(proto::SHM_SIZE, 0, self.objects[0], &[1]).op, 0);
-                }
+            "open" => {
+                let mut m = self.ask(proto::FILE_NEW, 0, 0, &[1]);
+                self.file = std::mem::take(&mut m.value);
                 m
             }
             "fill" => {
@@ -181,7 +162,6 @@ impl Phone {
                 self.ask(proto::FILE_FILL, 0, object, &[0, 1])
             }
             "let go" => self.ask(proto::SHM_FREE, 0, object, &[]),
-            "share" => self.ask(proto::SHM_MAP, j, object, &[va(x), 0, 1]),
             what @ ("map read" | "map write") => self.ask(proto::FILE_MAP, j, object, &[0, 1, va(x), va(x) | (what == "map write") as u64]),
             "screen" => self.ask(proto::SURFACE, j, 1, &[]),
             "map screen" => self.ask(proto::MAP, j, r.at(3).int() as u32 - 1, &[va("screen")]),
@@ -213,10 +193,8 @@ impl Phone {
             for (place, page, writable) in self.maps(j) {
                 let b = self.page(page);
                 let has: Vec<usize> = (0..PAGE).filter(|i| b[*i] != 0).collect();
-                let whose = if place == "mem" { t([is(!has.is_empty())]) } else {
-                    let own = |i: &usize| self.kin[j].contains(i);
-                    t([is(has.iter().any(own)), is(b[FILE] != 0), is(has.iter().any(|i| !own(i) && *i != FILE))])
-                };
+                let own = |i: &usize| *i == self.ran[j];
+                let whose = t([is(has.iter().any(own)), is(b[FILE] != 0), is(has.iter().any(|i| !own(i) && *i != FILE))]);
                 maps.push(t([s(name), s(place), Value::Int(i64::from(page) + 1), is(writable), whose]));
             }
         }

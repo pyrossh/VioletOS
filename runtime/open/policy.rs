@@ -273,14 +273,6 @@ pub fn sys_cap(line: &str) -> Option<Cap> {
     }
 }
 
-/// Does an execve of `path` by app `caller` (not Home, Settings or the
-/// Agent: `core`) start another app's program? With no answer it does: the
-/// new program then runs under the caller's name with the minimal profile
-/// (manifest.rs `exec_identity`).
-pub fn exec_crosses(caller: &str, core: bool, path: &str) -> bool {
-    !matches!(call(OP_EXEC, core as u8, 0, &[caller.as_bytes(), path.as_bytes()]), Some((V_ALLOW, 0)))
-}
-
 /// May app `owner` (with `profile`) reach `path`, for writing or not? Err is
 /// the errno the Sentinel chose (ENOENT, EROFS or EACCES); EACCES with no answer.
 pub fn path_rule(owner: &str, profile: &Profile, path: &str, write: bool) -> Result<(), i32> {

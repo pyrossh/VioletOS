@@ -1,8 +1,6 @@
-//! Language-agnostic ABI for `/dev/violet/*` virtual devices.
-//!
-//! Any language that can open files, `mmap` memory, and read/write structs
-//! (Python, Go, Rust, C, Zig, ...) uses these exact layouts directly—no
-//! VioletOS-specific FFI or SDK required.
+//! The layouts of the `/dev/violet/*` virtual devices, for the apps that use
+//! them (../arch/native_ops.rs has the calls: OPEN, READ, WRITE, IOCTL, MAP,
+//! POLL and CLOSE).
 
 pub const DEV_SCREEN: &str = "/dev/violet/screen";
 pub const DEV_AUDIO: &str = "/dev/violet/audio";
@@ -16,11 +14,11 @@ pub const DEV_BIO: &str = "/dev/violet/bio";
 
 // ---------- /dev/violet/screen ----------
 //
-// 1. open("/dev/violet/screen", O_RDWR) -> allocates a private 720x1600 double buffer.
-// 2. ioctl(fd, SCREEN_IOC_INFO, &SurfaceInfo) -> learn width, height, stride, format.
-// 3. mmap(NULL, stride * height * buffers, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0)
+// 1. OPEN "/dev/violet/screen" to read and write -> allocates a private 720x1600 double buffer.
+// 2. IOCTL SCREEN_IOC_INFO, &SurfaceInfo -> learn width, height, stride, format.
+// 3. MAP stride * height * buffers bytes of it, MAP_SHARED, to read and write.
 // 4. Draw directly into the mapped BGRA8888 pixels.
-// 5. write(fd, &PresentRect, sizeof(PresentRect)) -> the Open Runtime copies the
+// 5. WRITE a PresentRect -> the Open Runtime copies the
 //    rectangle to scanout when the panel is not reading those rows (no tearing);
 //    the write returns once it is on its way to the panel.
 
@@ -65,8 +63,8 @@ pub struct PresentRect {
 // ---------- /dev/violet/audio ----------
 //
 // Apps can either:
-//   (a) Simple path: open("/dev/violet/audio", O_WRONLY) and write() 48kHz stereo s16le PCM.
-//   (b) Zero-copy path: mmap() the shared AudioRingHeader + PCM ring buffer directly.
+//   (a) Simple path: OPEN "/dev/violet/audio" to write, and WRITE 48kHz stereo s16le PCM.
+//   (b) Zero-copy path: MAP the shared AudioRingHeader + PCM ring buffer directly.
 // Audio service mixes all open streams and applies hardware volume & headphone routing.
 
 pub const AUDIO_IOC_CONFIG: u32 = 0x5610;
@@ -96,12 +94,12 @@ pub struct AudioRingHeader {
 // ---------- /dev/violet/camera ----------
 //
 // The rear camera, for the app in front.
-// 1. open("/dev/violet/camera", O_RDONLY) starts the sensor (ENODEV without one).
-// 2. read(fd, buf, len) returns a CameraFrame and then the newest frame's
+// 1. OPEN "/dev/violet/camera" to read starts the sensor (ENODEV without one).
+// 2. READ returns a CameraFrame and then the newest frame's
 //    pixels (up to len - 32 bytes), once per new frame. It blocks (or, with
-//    O_NONBLOCK, returns EAGAIN) until there is one, and while the app is not
-//    in front. poll() reports POLLIN when a new frame is ready.
-// 3. close(fd), or leaving the front, turns the camera off.
+//    OPEN_NONBLOCK, returns EAGAIN) until there is one, and while the app is not
+//    in front. POLL reports POLLIN when a new frame is ready.
+// 3. CLOSE, or leaving the front, turns the camera off.
 // Frames are raw Bayer as the sensor delivers them: demosaic them yourself.
 // The Moto G Pure's Hi-1336 gives 1280 x 720 RAW8 at 30 frames per second.
 
@@ -129,7 +127,7 @@ pub struct CameraFrame {
 
 // ---------- /dev/violet/events ----------
 //
-// Readable stream of fixed 24-byte events; works with poll()/epoll() in every language.
+// Readable stream of fixed 24-byte events; works with POLL.
 
 pub const EVENT_TOUCH_DOWN: u16 = 1;
 pub const EVENT_TOUCH_MOVE: u16 = 2;
@@ -186,6 +184,6 @@ pub struct InputEvent {
 // Line-oriented text control socket/file for system queries and actions:
 //   write "status\n"        -> read "battery_mv=4120 wifi=up volume=10 headphones=0\n"
 //   write "volume 12\n"     -> sets hardware volume 0..15
-//   write "launch /apps/music/main.py\n" -> opens another app
+//   write "launch /apps/music\n" -> opens another app
 //   write "wakelock 1\n"    -> keeps CPU awake while streaming in background
 //   write "lock\n"          -> read "locked=0 set=1 wait=0\n" (the screen lock: runtime/open/power.rs)

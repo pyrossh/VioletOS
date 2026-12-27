@@ -1,5 +1,5 @@
 //! The file system open apps see: a read-only image (a cpio "newc" archive
-//! built on the Mac, holding /apps, /bin and /lib) under a writable in-memory
+//! built on the Mac, holding /apps and /etc) under a writable in-memory
 //! layer. Writing to an image file copies it up; deleting one hides it.
 //!
 //! /data is the part of the layer that is kept: data.rs loads it from the
@@ -142,7 +142,7 @@ impl Fs {
             moved: BTreeSet::new(),
             dirs: BTreeSet::new(),
         };
-        for d in ["/", "/apps", "/bin", "/lib", "/tmp", "/data", "/dev", "/dev/dri", "/dev/violet", "/proc", "/proc/self", "/proc/self/fd", "/proc/self/task"] {
+        for d in ["/", "/apps", "/bin", "/lib", "/tmp", "/data", "/dev", "/dev/violet"] {
             fs.dirs.insert(String::from(d));
         }
         fs.add_archive(image, |_| true);

@@ -9,7 +9,6 @@ use crate::open::vma::Access::Write;
 use crate::world::*;
 
 const RW: u32 = 3;
-const ANON: u32 = 0x22;
 const PAGE: u64 = crate::kernel::sys::PAGE as u64;
 
 fn phone() -> World {
@@ -17,7 +16,7 @@ fn phone() -> World {
 }
 /// The app maps `pages` pages and writes to each: resident memory.
 fn allocate(w: &mut World, i: usize, pages: u64) -> Result<u64, Touched> {
-    let base = w.app(i).mmap(0, pages * PAGE, RW, ANON, -1).expect("address space");
+    let base = w.app(i).map(pages * PAGE, RW).expect("address space");
     for n in 0..pages {
         match w.app(i).touch(base + n * PAGE, Write) {
             Touched::Ok => {}
@@ -55,19 +54,22 @@ fn an_app_left_behind_home_runs_through_its_grace_then_freezes() {
     assert_eq!(w.state(home), State::Visible);
 }
 
+/// A bundle's other program beside the one in front: frozen like any app that
+/// is not shown, and never closed to make room.
 #[test]
-fn the_child_of_the_app_in_front_is_never_frozen() {
+fn the_other_program_of_the_app_in_front_is_not_closed_for_memory() {
     let mut w = phone();
-    let jobs = w.open_app("jobs");
-    let child = w.fork(jobs);
+    w.install_bundle("game", "", "main", &[("main", program("game"))]);
+    let main = w.open_app("game");
+    let helper = w.again(main);
+    allocate(&mut w, helper, 96).expect("the helper is resident");
+    let cache = w.open_app("cache");
+    w.front(Some(main));
     w.advance_secs(20);
-    assert_ne!(w.state(child), State::Frozen, "the parent's waitpid would never end");
-    assert_eq!(w.state(child), State::Visible);
-    assert_eq!(w.logged("lifecycle: froze jobs"), 0);
-    // Once its parent is behind Home, the child is cached and frozen with it.
-    w.front(None);
-    w.advance_secs(16);
-    assert_eq!((w.state(jobs), w.state(child)), (State::Frozen, State::Frozen));
+    assert_eq!((w.state(helper), w.state(cache)), (State::Frozen, State::Frozen));
+    let free = w.rt.pool.available() as u64;
+    allocate(&mut w, main, free + 2).expect("the foreground allocation survives");
+    assert!(!w.running(cache) && w.running(helper) && w.running(main), "{}", w.log());
 }
 
 #[test]
@@ -95,7 +97,7 @@ fn closing_mic_drops_background_reason_while_agent_with_mic_stays_visible() {
     assert_eq!(w.state(agent), State::Visible);
     assert_eq!(w.state(rec), State::Visible, "active mic keeps app visible");
     // Closing the mic drops the reason so an idle app freezes normally.
-    assert_eq!(w.app(rec).syscall(6, [fd as u64, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(w.app(rec).call(ops::CLOSE, fd as u32, [0; 3]), 0);
     w.advance_secs(20);
     assert_eq!(w.state(rec), State::Frozen, "closing mic allows normal freeze");
     assert_eq!(w.state(agent), State::Visible);
@@ -132,7 +134,7 @@ fn low_memory_closes_the_frozen_app_not_the_one_in_front_or_home() {
     assert_ne!(w.rt.life.pressure, Pressure::Normal);
     assert_eq!(w.rt.life.total_closed, 1);
     // Pressure ends; Cache opens again from scratch.
-    assert_eq!(w.app(pressure).syscall(248, [0; 6]), 0);
+    assert_eq!(w.app(pressure).call(ops::EXIT, 0, [0; 3]), 0);
     w.front(None);
     w.advance_secs(2);
     assert_eq!(w.rt.life.pressure, Pressure::Normal);
@@ -232,7 +234,7 @@ fn replacing_a_bundle_with_a_new_entrypoint_closes_all_old_processes() {
     let mut w = phone();
     w.install_bundle("refresh", "", "old/main", &[("old/main", program("old"))]);
     let old = w.open_app("refresh");
-    let child = w.fork(old);
+    let child = w.again(old);
     w.front(w.rt.home);
     w.advance_secs(20);
     w.install_bundle("refresh", "", "new/main", &[("new/main", program("new"))]);

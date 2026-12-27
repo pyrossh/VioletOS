@@ -698,8 +698,8 @@ fn idle_auto_lock() {
     assert!(q.idle(AUTO_LOCK_NS, 0) && q.locked && q.digits.len == 0 && q.salt.is_none());
 }
 
-/// Review finding: an in-place execve kept the pid, so the band kept the old
-/// title; and installed apps' notifications were not marked.
+/// Review finding: the band kept the old title when only the program behind a
+/// pid was another; and installed apps' notifications were not marked.
 #[test]
 fn band_key_and_marked_notifications() {
     let a = band_key(Mode::App, 9, b"/apps/evil", 0);

@@ -147,7 +147,7 @@ fn a_switch_during_the_failure_loses_the_new_game_nothing() {
         p.after(3 * MS);
         p.w.front(Some(p.other));
         let fd = p.w.app(p.other).open("/dev/violet/gpu", 2).unwrap();
-        let at = p.w.app(p.other).mmap(0, 4096, 3, 0x22, -1).unwrap();
+        let at = p.w.app(p.other).map(4096, 3).unwrap();
         let g = Player { app: p.other, fd, at, client: 0, target: 0 };
         p.put(g, at, &[SIDE, SIDE, 0, 0]);
         let first = p.park(g, CREATE_TARGET, at);
@@ -155,7 +155,7 @@ fn a_switch_during_the_failure_loses_the_new_game_nothing() {
         assert_eq!(p.wait_for(first).1, 0, "{what}");
         assert_eq!(p.wait_for(thread).1, ENODEV, "{what}");
         assert!(p.ready());
-        assert_eq!(p.w.rt.call(p.other, 6, [fd as u64, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(p.w.rt.call(p.other, ops::CLOSE, fd as u32, [0; 3]), 0);
         p.reopen(p.other);
         p.draws(PIXEL);
         assert_eq!(p.ioctl(old, DRAW, old.at), ENODEV);
@@ -210,7 +210,7 @@ fn a_recovery_that_fails_anywhere_is_offline_for_good() {
         p.w.rt.end(old.app, 0);
         p.w.front(Some(p.other));
         let fd = p.w.app(p.other).open("/dev/violet/gpu", 2).unwrap();
-        let at = p.w.app(p.other).mmap(0, 4096, 3, 0x22, -1).unwrap();
+        let at = p.w.app(p.other).map(4096, 3).unwrap();
         let g = Player { app: p.other, fd, at, client: 0, target: 0 };
         p.put(g, at, &[SIDE, SIDE, 0, 0]);
         assert_eq!(p.ioctl(g, CREATE_TARGET, at), ENODEV, "{what}");
@@ -312,7 +312,7 @@ fn a_gpu_that_fails_without_an_app_is_turned_off() {
     p.w.advance_ms(3_600_000);
     p.w.front(Some(p.other));
     let fd = p.w.app(p.other).open("/dev/violet/gpu", 2).unwrap();
-    let at = p.w.app(p.other).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let at = p.w.app(p.other).map(4096, 3).unwrap();
     let g = Player { app: p.other, fd, at, client: 0, target: 0 };
     p.put(g, at, &[SIDE, SIDE, 0, 0]);
     assert_eq!(p.ioctl(g, CREATE_TARGET, at), ENODEV);
@@ -771,7 +771,7 @@ fn the_service_may_end_in_any_call_of_a_game() {
             for _ in 0..3 {
                 // A life by hand; anything may fail.
                 let fd = p.w.app(app).open("/dev/violet/gpu", 2).unwrap();
-                let at = p.w.app(app).mmap(0, 0x9_0000, 3, 0x22, -1).unwrap();
+                let at = p.w.app(app).map(0x9_0000, 3).unwrap();
                 let mut g = Player { app, fd, at, client: 0, target: 0 };
                 p.put(g, at, &[SIDE, SIDE, 0, 0]);
                 if p.ioctl(g, CREATE_TARGET, at) == 0 {

@@ -15,22 +15,16 @@
 //! pool's frames (process.rs), on the host the fakes tests/integration
 //! builds this file against.
 use super::pool::{page_va, Kernel, Pool};
-use super::procmgr::{self, Access, Layout, Loading, Space, Va, Vma, PROT_EXEC, PROT_READ, PROT_WRITE, WINDOW as REGION_WINDOW};
+use super::procmgr::{self, Access, Layout, Loading, Space, Va, Vma, PROT_WRITE};
+use super::clock;
 use super::proto::{self, *};
 use super::sys::{self, Object};
-use super::vdso64;
 use super::vma;
-
-// The vDSO and its data fit in the gate's page, before the gate.
-const _: () = assert!(vdso64::OFFSET as usize + vdso64::LEN <= super::signal64::GATE_OFFSET as usize);
-const _: () = assert!(vdso64::VVAR & !0xfff == super::signal64::GATE_OFFSET & !0xfff);
 use crate::protocol::Message;
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::Cell;
 
-/// A shared memory object's page that has no pool page yet.
+/// An object's page that has no pool page yet.
 const NO_PAGE: u32 = u32::MAX;
 
 /// Kernel objects: each app's CNode holds one badged fault endpoint per thread.
@@ -47,7 +41,7 @@ struct Ans {
 /// A program part way through LOAD.
 struct Load {
     slot: usize,
-    heads: [Option<(Vec<u8>, u64)>; 2],
+    head: Option<(Vec<u8>, u64)>,
     plan: Option<Loading>,
     args: Vec<u8>,
 }
@@ -56,9 +50,6 @@ pub struct Server {
     pub k: Kernel,
     pub pool: Pool,
     pub spaces: Vec<Option<Space>>,
-    /// The space that last ended in each slot: an in-place execve's new
-    /// space joins its family (JOIN with key == value).
-    retired: Vec<Option<Space>>,
     /// Each slot's CNode (0: none).
     cnodes: Vec<u32>,
     /// Each slot's kernel memory.
@@ -73,24 +64,20 @@ pub struct Server {
     load: Option<Load>,
     /// Each slot's space is new (NEW) and no program was loaded into it
     /// yet: LOAD is taken only then, so a running app never gets code or a
-    /// layout from it, and the trampoline region only after it.
+    /// layout from it.
     loadable: Vec<bool>,
     /// One app's most pages (procmgr.rs `Space::cap`).
     pub app_cap: u32,
-    /// Shared memory objects (SHM_*): each one's pool pages, NO_PAGE for a
-    /// page not written or mapped yet. Their pages belong to no space; all of
+    /// Objects (SHM_*, FILE_*): each one's pool pages, NO_PAGE for a
+    /// page not written yet. Their pages belong to no space; all of
     /// them together hold at most `shm_cap` pages.
     shm: BTreeMap<u32, Vec<u32>>,
-    /// The family a memfd object's pages count in, and its maker's cap,
-    /// which bounds them with the family's own pages: the app that made
-    /// it, wherever it is passed.
-    shm_family: BTreeMap<u32, (Rc<Cell<u32>>, u32)>,
     next_shm: u32,
     pub shm_cap: u32,
     /// The objects of `shm` that are sealed file objects (FILE_*): the page
-    /// cache of `/lib` and sealed bundle files, written once per page and
+    /// cache of immutable files, written once per page and
     /// never mapped writable. Their pages (frames.rs `sealed`) are bounded
-    /// by `file_cap` apart from the memfd objects' `shm_cap`.
+    /// by `file_cap` apart from the other objects' `shm_cap`.
     files: BTreeSet<u32>,
     pub file_cap: u32,
     pub served: u32,
@@ -113,7 +100,6 @@ impl Server {
             k,
             pool,
             spaces: (0..n).map(|_| None).collect(),
-            retired: (0..n).map(|_| None).collect(),
             cnodes: alloc::vec![0; n],
             slices,
             surfaces: (0..n).map(|_| Vec::new()).collect(),
@@ -123,7 +109,6 @@ impl Server {
             loadable: alloc::vec![false; n],
             app_cap: (app_pages - app_pages / 8) as u32,
             shm: BTreeMap::new(),
-            shm_family: BTreeMap::new(),
             next_shm: 1,
             shm_cap: (app_pages / 4) as u32,
             files: BTreeSet::new(),
@@ -164,15 +149,15 @@ impl Server {
         out[ST_SERVED] = self.served;
         out[ST_DENIED] = self.denied;
         for j in 0..SLOTS {
-            let at = ST_SLOTS + 4 * j;
-            let (owned, tables, family, present) = match self.spaces.get(j).and_then(|s| s.as_ref()) {
+            let at = ST_SLOTS + ST_PER_SLOT * j;
+            let (owned, tables, present) = match self.spaces.get(j).and_then(|s| s.as_ref()) {
                 Some(s) => {
                     let (o, t) = s.usage();
-                    (o as u32, t as u32, s.family() as u32, 1)
+                    (o as u32, t as u32, 1)
                 }
-                None => (0, 0, 0, 0),
+                None => (0, 0, 0),
             };
-            out[at..at + 4].copy_from_slice(&[owned, tables, family, present]);
+            out[at..at + ST_PER_SLOT].copy_from_slice(&[owned, tables, present]);
         }
     }
 
@@ -185,7 +170,7 @@ impl Server {
             let r = if sys::heap_low() && matches!(m.value, LOAD_HEAD | LOAD_ARGS) {
                 Message::new(ENOMEM as u32, 0, 1)
             } else {
-                self.load(m.key as usize, m.value, m.arg, words(m), window)
+                self.load(m.key as usize, m.value, words(m), window)
             };
             if r.op != 0 {
                 self.denied = self.denied.wrapping_add(1);
@@ -213,13 +198,12 @@ impl Server {
         }
         let none = Ans::default();
         let value = |v: u32| Ans { value: v, ..Ans::default() };
-        let word = |v: u64| Ans { word: v, ..Ans::default() };
         // At the heap's margin (sys.rs `heap_low`) nothing that allocates is
-        // taken: a new space, thread, region, object or fork. What lets
-        // memory go (DROP, DESTROY, SHM_FREE, DISCARD) always is; faults
+        // taken: a new space, thread, region or object. What lets
+        // memory go (DROP, DESTROY, SHM_FREE) always is; faults
         // and copies are refused page by page where a page record would be
         // added (procmgr.rs `map`, `map_shared`).
-        if sys::heap_low() && matches!(m.op, NEW | THREAD | ADD | ADD_CODE | REMOVE | PROTECT | BRK | FORK | SHM_NEW | SHM_SIZE | FILE_NEW) {
+        if sys::heap_low() && matches!(m.op, NEW | THREAD | ADD | REMOVE | PROTECT | SHM_NEW | SHM_SIZE | FILE_NEW) {
             return Err(ENOMEM);
         }
         if m.op == SURFACE_TRIM {
@@ -233,16 +217,16 @@ impl Server {
             if !self.surface_pool.is_empty() && self.pool.available() < 64 {
                 self.drain_surface_pool(64);
             }
-            let r = self.shared(j, m.op, m.value, w, window);
+            let r = self.object(j, m.op, m.value, w, window);
             if r.as_ref().is_err_and(|&e| e == ENOMEM) && !self.surface_pool.is_empty() {
                 self.drain_surface_pool(usize::MAX);
-                return self.shared(j, m.op, m.value, w, window);
+                return self.object(j, m.op, m.value, w, window);
             }
             return r;
         }
         // Requests about an address space need one in the slot.
         let present = self.spaces[j].is_some();
-        if !present && !matches!(m.op, NEW | DROP | DESTROY) {
+        if !present && !matches!(m.op, NEW | DROP) {
             return Err(EINVAL);
         }
         let (k, pool) = (&mut self.k, &mut self.pool);
@@ -251,12 +235,6 @@ impl Server {
             NEW => self.new_space(j).map(|()| none),
             DROP => {
                 self.drop_slot(j);
-                Ok(none)
-            }
-            DESTROY => {
-                if let Some(s) = s {
-                    s.destroy(k, pool);
-                }
                 Ok(none)
             }
             THREAD => self.thread(j, m.value, m.arg, w[0] as u32, w[1] as u32).map(|()| none),
@@ -286,10 +264,9 @@ impl Server {
             }
             READ_STRING => self.read_string(j, w[0], w[1] as usize, window).map(|(n, ended)| Ans { value: n as u32, arg: ended as u32, word: 0 }),
             ADD => self.add(j, w[0], w[1], m.value).map(|()| none),
-            ADD_CODE => self.add_code(j, w[0], w[1]).map(|()| none),
             // Each app's regions are bounded (vma.rs MAX_REGIONS), so this
             // process's heap holds every app's at once: a split that would
-            // pass the bound is ENOMEM, as Linux's vm.max_map_count.
+            // pass the bound is ENOMEM.
             REMOVE if w[0] <= w[1] => {
                 let s = s.ok_or(EINVAL)?;
                 if !vma::room(&s.vmas, w[0], w[1], 0) {
@@ -305,43 +282,15 @@ impl Server {
                 }
                 s.protect(w[0], w[1], m.value & 7).map(|()| none)
             }
-            BRK => {
-                let s = s.ok_or(EINVAL)?;
-                if w[0] > s.brk && !vma::room(&s.vmas, s.brk, w[0], 1) {
-                    return Ok(word(s.brk));
-                }
-                Ok(word(s.set_brk(k, pool, w[0])))
-            }
-            DISCARD if w[0] <= w[1] => {
-                s.ok_or(EINVAL)?.discard(k, pool, w[0], w[1]);
-                Ok(none)
-            }
             SYNC_CODE => {
                 s.ok_or(EINVAL)?.sync_code(w[0], w[1]);
                 Ok(none)
             }
-            FORK => {
-                if !self.surface_pool.is_empty() {
-                    let need = self.spaces[j].as_ref().map_or(16, |s| s.usage().0 as usize + 16);
-                    if self.pool.available() < need {
-                        self.drain_surface_pool(need);
-                    }
-                }
-                self.fork(j, m.value as usize).map(|()| none)
-            }
-            JOIN => self.join(j, m.value as usize).map(|()| none),
-            GATE64 => {
+            CLOCK => {
                 if !self.surface_pool.is_empty() && self.pool.available() < 8 {
                     self.drain_surface_pool(8);
                 }
-                self.gate64(j, w[0], w[1]).map(|()| none)
-            }
-            CLOCK64 => self.clock64(j, w[0], w[1]).map(|()| none),
-            RESOLVE => {
-                if !self.surface_pool.is_empty() && self.pool.available() < 4 {
-                    self.drain_surface_pool(4);
-                }
-                Ok(value(self.spaces[j].as_mut().ok_or(EINVAL)?.resolve(&mut self.k, &mut self.pool, w[0]).is_some() as u32))
+                self.clock(j, w[0], w[1]).map(|()| none)
             }
             SURFACE => self.surface(j, m.value as usize, window),
             MAP => self.map(j, m.value, w[0]).map(|()| none),
@@ -352,7 +301,7 @@ impl Server {
                 if from > s.vmas.len() {
                     return Err(EINVAL);
                 }
-                Ok(value(encode_regions(s.brk_start, s.brk, &s.layout, &s.vmas, from, window) as u32))
+                Ok(value(encode_regions(&s.layout, &s.vmas, from, window) as u32))
             }
             _ => Err(EINVAL),
         }
@@ -400,10 +349,6 @@ impl Server {
                 // held the Open Runtime for seconds when Ladybird ended.
                 self.release(j, &mut s);
                 s.destroy(&mut self.k, &mut self.pool);
-                // Kept for its family's count only (JOIN): no regions, no pages.
-                s.vmas = Vec::new();
-                s.object_slots = Vec::new();
-                self.retired[j] = Some(s);
             }
             // A slot half built when the Open Runtime faulted (contain.rs):
             // its kernel memory may still hold objects.
@@ -484,11 +429,9 @@ impl Server {
         Ok((max, false))
     }
 
-    /// A region the Open Runtime adds: by the W^X policy, as mmap must
-    /// (procmgr.rs `refuses`), except the trampoline region itself, which
-    /// only the runtime maps (once a program is loaded).
+    /// A region the Open Runtime adds, by the W^X policy (procmgr.rs
+    /// `refuses`): never over the clock page.
     fn add(&mut self, j: usize, start: Va, end: Va, prot: u32) -> Result<(), i32> {
-        let loaded = !self.loadable[j];
         let s = self.spaces[j].as_mut().ok_or(EINVAL)?;
         if start >= end || end > s.layout.user_top {
             return Err(EINVAL);
@@ -496,78 +439,17 @@ impl Server {
         if !vma::room(&s.vmas, start, end, 1) {
             return Err(ENOMEM);
         }
-        // The trampoline region: once, where the loaded program's layout put it.
-        let stubs = s.layout.stubs;
-        let trampoline = loaded && start == stubs && end == stubs + REGION_WINDOW && prot == PROT_READ | PROT_EXEC && s.find(stubs).is_none();
         // vma::PROT_JIT: a JIT region, which the runtime asks for only for
-        // an app holding the `jit` permission (runtime/open/syscall.rs `mmap`).
+        // an app holding the `jit` permission (runtime/open/syscall.rs `map`).
         let prot = prot & (7 | vma::PROT_JIT);
-        if !trampoline && s.refuses(start, end, prot) {
+        if s.refuses(start, end, prot) {
             return Err(-13); // EACCES
         }
         s.add(start, end, prot);
         Ok(())
     }
 
-    /// Add a read+exec (never writable) code region for a verified immutable
-    /// shared library (`.so` from `/lib` or a sealed VBDL1 bundle).
-    fn add_code(&mut self, j: usize, start: Va, end: Va) -> Result<(), i32> {
-        let loaded = !self.loadable[j];
-        let s = self.spaces[j].as_mut().ok_or(EINVAL)?;
-        if !loaded || start >= end || end > s.layout.user_top || start & 0xfff != 0 || end & 0xfff != 0 {
-            return Err(EINVAL);
-        }
-        if s.pinned(start, end) || s.overlaps(start, end) {
-            return Err(-13); // EACCES
-        }
-        // Keep the 64 KiB page-granularity W^X invariant: never share a page
-        // window with writable or non-exec mappings.
-        let win_lo = vma::page_down(start);
-        let win_hi = vma::page_up(end);
-        let around = vma::union(&s.vmas, win_lo, start) | vma::union(&s.vmas, end, win_hi);
-        if around & PROT_WRITE != 0 || (around != 0 && around & PROT_EXEC == 0) {
-            return Err(-13);
-        }
-        if !vma::room(&s.vmas, start, end, 1) {
-            return Err(ENOMEM);
-        }
-        s.add(start, end, PROT_READ | PROT_EXEC);
-        Ok(())
-    }
-
-    fn fork(&mut self, parent: usize, child: usize) -> Result<(), i32> {
-        if parent == child || child >= self.spaces.len() || self.spaces[parent].is_none() {
-            return Err(EINVAL);
-        }
-        // Only into a new space: the child's memory is the copy and nothing else.
-        if !self.loadable[child] || !self.spaces[child].as_ref().is_some_and(|c| c.vmas.is_empty()) {
-            return Err(EINVAL);
-        }
-        let mut c = self.spaces[child].take().ok_or(EINVAL)?;
-        let r = self.spaces[parent].as_ref().unwrap().fork_into(&mut c, &mut self.k, &mut self.pool);
-        self.spaces[child] = Some(c);
-        self.loadable[child] = false;
-        r
-    }
-
-    fn join(&mut self, j: usize, old: usize) -> Result<(), i32> {
-        if old >= self.spaces.len() {
-            return Err(EINVAL);
-        }
-        let mut s = self.spaces[j].take().ok_or(EINVAL)?;
-        let from = if old == j { self.retired[j].as_ref() } else { self.spaces[old].as_ref() };
-        let r = match from {
-            Some(o) => {
-                s.join(o);
-                Ok(())
-            }
-            None => Err(EINVAL),
-        };
-        self.spaces[j] = Some(s);
-        r
-    }
-
-    fn load(&mut self, j: usize, step: u32, arg: u32, w: [u64; 4], window: &mut [u8]) -> Message {
+    fn load(&mut self, j: usize, step: u32, w: [u64; 4], window: &mut [u8]) -> Message {
         let refused = |code: u32| Message::new(EINVAL as u32, 0, code);
         // Into a new space only (NEW, nothing loaded or added since): a
         // running app's regions and layout are never the loader's to change.
@@ -576,18 +458,14 @@ impl Server {
         }
         if step == LOAD_HEAD {
             let n = w[1] as usize;
-            if arg > 1 || n > WINDOW || n as u64 > w[0] {
+            if n > WINDOW || n as u64 > w[0] {
                 return refused(0);
             }
-            let l = self.load.get_or_insert_with(|| Load { slot: j, heads: [None, None], plan: None, args: Vec::new() });
-            if l.slot == j && l.plan.is_some() {
+            if self.load.as_ref().is_some_and(|l| l.slot == j && l.plan.is_some()) {
                 return refused(0); // its plan is made: no new headers
             }
-            if l.slot != j {
-                *l = Load { slot: j, heads: [None, None], plan: None, args: Vec::new() };
-            }
             // Copied out of the window before anything reads it.
-            l.heads[arg as usize] = Some((window[..n].to_vec(), w[0]));
+            self.load = Some(Load { slot: j, head: Some((window[..n].to_vec(), w[0])), plan: None, args: Vec::new() });
             return Message::new(0, 0, 0);
         }
         let Some(mut l) = self.load.take().filter(|l| l.slot == j) else { return refused(0) };
@@ -604,22 +482,18 @@ impl Server {
             LOAD_BEGIN if l.plan.is_some() || !s.vmas.is_empty() => Err(0),
             LOAD_BEGIN => (|| {
                 let layout = decode_layout(&window[..LAYOUT_BYTES]).ok_or(0u32)?;
-                let (head, len) = l.heads[0].as_ref().ok_or(0u32)?;
+                let (head, len) = l.head.as_ref().ok_or(0u32)?;
                 let plan = super::procmgr::elf::plan_head(head, *len).map_err(|_| 0u32)?;
-                let ld = match (&l.heads[1], plan.interp) {
-                    (Some((h, n)), true) => Some(super::procmgr::elf::plan_head(h, *n).map_err(|_| 3u32)?),
-                    _ => None,
-                };
-                l.plan = Some(procmgr::load_begin(s, plan, ld, layout).map_err(|_| 0u32)?);
+                l.plan = Some(procmgr::load_begin(s, plan, layout).map_err(|_| 0u32)?);
                 Ok(None)
             })(),
             LOAD_DATA => match l.plan.as_ref() {
-                Some(p) if (w[1] as usize) <= WINDOW => procmgr::load_place(s, k, pool, p, arg as usize, w[0], &window[..w[1] as usize]).map(|()| None).map_err(|_| 1),
+                Some(p) if (w[1] as usize) <= WINDOW => procmgr::load_place(s, k, pool, p, w[0], &window[..w[1] as usize]).map(|()| None).map_err(|_| 1),
                 _ => Err(0),
             },
             LOAD_ARGS => {
                 let n = w[1] as usize;
-                if n > WINDOW || w[0] != l.args.len() as u64 || l.args.len() + n > super::signal::ARG_BYTES * 2 + 64 * 1024 {
+                if n > WINDOW || w[0] != l.args.len() as u64 || l.args.len() + n > ARGS_BYTES {
                     Err(0)
                 } else {
                     l.args.extend_from_slice(&window[..n]);
@@ -627,7 +501,7 @@ impl Server {
                 }
             }
             LOAD_FINISH => match (l.plan.take(), decode_args(&l.args)) {
-                (Some(p), Some((argv, envp, random))) => match procmgr::load_finish(s, k, pool, p, &argv, &envp, random) {
+                (Some(p), Some((argv, envp))) => match procmgr::load_finish(s, k, pool, p, &argv, &envp) {
                     Ok(loaded) => {
                         self.loadable[j] = false;
                         Ok(Some(with_words(Message::new(0, 0, 0), &[loaded.entry, loaded.sp])))
@@ -648,40 +522,15 @@ impl Server {
         }
     }
 
-    /// The signal gate (and fork helper) in the trampoline page, which the app
-    /// has read-execute and cannot change (abi64.rs), and before it the vDSO and
-    /// its clock data (vdso64.rs), counter frequency `hz` and wall-clock base
-    /// `wall`: AT_SYSINFO_EHDR (procmgr.rs `vdso_ehdr`) points at the image.
-    fn gate64(&mut self, j: usize, hz: u64, wall: u64) -> Result<(), i32> {
-        let (k, pool) = (&mut self.k, &mut self.pool);
-        let s = self.spaces[j].as_mut().ok_or(EINVAL)?;
-        let stubs = s.layout.stubs;
-        let at = s.resolve(k, pool, stubs + super::signal64::GATE_OFFSET).ok_or(ENOMEM)?;
-        for (n, word) in super::signal64::GATE.iter().enumerate() {
-            unsafe { ((at + 4 * n) as *mut u32).write_volatile(*word) };
-        }
-        let image = s.resolve(k, pool, stubs + vdso64::OFFSET).ok_or(ENOMEM)?;
-        for (n, byte) in vdso64::IMAGE.iter().enumerate() {
-            unsafe { ((image + n) as *mut u8).write_volatile(*byte) };
-        }
-        let data = s.resolve(k, pool, stubs + vdso64::VVAR).ok_or(ENOMEM)?;
-        unsafe { vdso64::publish(data as *mut u8, hz, wall) };
-        s.sync_code(stubs, stubs + REGION_WINDOW);
-        Ok(())
-    }
-
-    /// New clock data for slot `j`'s vDSO, only into the runtime's whole
-    /// trampoline region and only where its page is there
-    /// already (written by `gate64`): no page is taken for it.
-    fn clock64(&mut self, j: usize, hz: u64, wall: u64) -> Result<(), i32> {
-        let s = self.spaces[j].as_mut().ok_or(EINVAL)?;
-        let stubs = s.layout.stubs;
-        let whole = Vma { start: stubs, end: stubs + REGION_WINDOW, prot: PROT_READ | PROT_EXEC };
-        if s.find(stubs) != Some(&whole) || !s.holds(stubs + vdso64::VVAR) {
+    /// The clock page of slot `j`'s loaded program: counter frequency `hz` and
+    /// wall-clock base `wall` (runtime/arch/clock.rs).
+    fn clock(&mut self, j: usize, hz: u64, wall: u64) -> Result<(), i32> {
+        if self.loadable[j] {
             return Err(EINVAL);
         }
-        let data = s.resolve(&mut self.k, &mut self.pool, stubs + vdso64::VVAR).ok_or(ENOMEM)?;
-        unsafe { vdso64::publish(data as *mut u8, hz, wall) };
+        let s = self.spaces[j].as_mut().ok_or(EINVAL)?;
+        let page = s.resolve(&mut self.k, &mut self.pool, s.layout.clock).ok_or(ENOMEM)?;
+        unsafe { clock::publish(page as *mut u8, hz, wall) };
         Ok(())
     }
 
@@ -784,13 +633,11 @@ impl Server {
         Ok(Ans { value: 1, ..Ans::default() })
     }
 
-    /// Shared memory objects (proto.rs SHM_*), for the Open Runtime's memfd
-    /// descriptors. Their pages are frames.rs SHARED: no space holds them,
-    /// so only SHM_MAP maps them, and only into the slot the runtime names.
-    fn shared(&mut self, j: usize, op: u32, id: u32, w: [u64; 4], window: &mut [u8]) -> Result<Ans, i32> {
+    /// Objects (proto.rs SHM_*): files the Open Runtime keeps whole for their
+    /// open descriptors. Their pages are frames.rs SHARED: no space holds
+    /// them and no request maps one.
+    fn object(&mut self, j: usize, op: u32, id: u32, w: [u64; 4], window: &mut [u8]) -> Result<Ans, i32> {
         if op == SHM_NEW || op == FILE_NEW {
-            // SHM_NEW's value: the maker's slot + 1 (0: the runtime's own).
-            let maker = (id as usize).checked_sub(1).and_then(|o| self.spaces.get(o)?.as_ref()).map(|s| (s.family_count(), s.cap));
             // A file object is its file's length in pages from the start (at most one app's share).
             let n = if op == FILE_NEW { usize::try_from(w[0]).ok().filter(|&n| n <= self.app_cap as usize).ok_or(EFBIG)? } else { 0 };
             if self.shm.len() >= SHM_OBJECTS {
@@ -804,12 +651,10 @@ impl Server {
             self.shm.insert(id, alloc::vec![NO_PAGE; n]);
             if op == FILE_NEW {
                 self.files.insert(id);
-            } else if let Some(f) = maker {
-                self.shm_family.insert(id, f);
             }
             return Ok(Ans { value: id, arg: 0, word: sys::PAGE as u64 });
         }
-        // memfd requests take memfd objects only, FILE_* sealed file objects only (SHM_FREE either).
+        // SHM_* take their own objects only, FILE_* sealed file objects only (SHM_FREE either).
         let sealed = self.files.contains(&id);
         if op != SHM_FREE && sealed != ((FILE_NEW..=FILE_MAP).contains(&op) || op == FILE_READ) {
             return Err(-13); // EACCES
@@ -818,16 +663,13 @@ impl Server {
             return self.file(j, op, id, w, window);
         }
         let cap = self.shm_cap;
-        let family = self.shm_family.get(&id).cloned();
-        let fam = (family.as_ref().map(|f| &f.0), family.as_ref().map_or(0, |f| f.1));
         let Some(pages) = self.shm.get_mut(&id) else { return Err(EINVAL) };
         let pool = &mut self.pool;
-        // A page of the object, taken from the pool the first time it is
-        // needed, and counted in its maker's family (`fam`: its count and cap).
-        fn page(pool: &mut Pool, pages: &mut [u32], n: usize, cap: u32, fam: (Option<&Rc<Cell<u32>>>, u32)) -> Result<u32, i32> {
+        // A page of the object, taken from the pool the first time it is needed.
+        fn page(pool: &mut Pool, pages: &mut [u32], n: usize, cap: u32) -> Result<u32, i32> {
             if pages[n] == NO_PAGE {
                 let ledger = procmgr::ledger();
-                if ledger.shared - ledger.sealed >= cap || fam.0.is_some_and(|f| f.get() >= fam.1) {
+                if ledger.shared - ledger.sealed >= cap {
                     return Err(ENOMEM);
                 }
                 let index = loop {
@@ -839,9 +681,6 @@ impl Server {
                 if procmgr::ledger().share(index).is_err() {
                     pool.give_back(index);
                     return Err(ENOMEM);
-                }
-                if let Some(f) = fam.0 {
-                    f.set(f.get() + 1);
                 }
                 pages[n] = index;
             }
@@ -856,13 +695,8 @@ impl Server {
                 }
                 if n < pages.len() {
                     for index in pages.drain(n..) {
-                        if index != NO_PAGE {
-                            if let Some(f) = fam.0 {
-                                f.set(f.get().saturating_sub(1));
-                            }
-                            if procmgr::ledger().orphan(index) {
-                                pool.give_back(index);
-                            }
+                        if index != NO_PAGE && procmgr::ledger().orphan(index) {
+                            pool.give_back(index);
                         }
                     }
                 } else {
@@ -883,7 +717,7 @@ impl Server {
                     let piece = (sys::PAGE - within).min(len - done);
                     let buf = &mut window[done..done + piece];
                     if op == SHM_WRITE {
-                        let index = page(pool, pages, n, cap, fam)?;
+                        let index = page(pool, pages, n, cap)?;
                         unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), (page_va(index) + within) as *mut u8, piece) };
                     } else if pages[n] == NO_PAGE {
                         buf.fill(0);
@@ -894,35 +728,10 @@ impl Server {
                 }
                 Ok(none)
             }
-            SHM_MAP => {
-                let (va, first, count) = (w[0], w[1] as usize, w[2] as usize);
-                let s = self.spaces.get_mut(j).and_then(|s| s.as_mut()).ok_or(EINVAL)?;
-                let page_bytes = sys::PAGE as Va;
-                if va % page_bytes != 0 || first.checked_add(count).map_or(true, |e| e > pages.len()) {
-                    return Err(EINVAL);
-                }
-                let end = va.checked_add(count as Va * page_bytes).ok_or(EINVAL)?;
-                // Only into the app's own regions, as mmap placed them.
-                if end > s.layout.user_top || (0..count).any(|n| s.find(va + n as Va * page_bytes).is_none()) {
-                    return Err(EFAULT);
-                }
-                for n in 0..count {
-                    let index = page(pool, pages, first + n, cap, fam)?;
-                    s.map_shared(&mut self.k, pool, va + n as Va * page_bytes, index)?;
-                }
-                Ok(none)
-            }
             SHM_FREE => {
                 self.files.remove(&id);
-                let family = self.shm_family.remove(&id);
                 for index in self.shm.remove(&id).unwrap_or_default() {
-                    if index == NO_PAGE {
-                        continue;
-                    }
-                    if let Some((f, _)) = &family {
-                        f.set(f.get().saturating_sub(1));
-                    }
-                    if procmgr::ledger().orphan(index) {
+                    if index != NO_PAGE && procmgr::ledger().orphan(index) {
                         self.pool.give_back(index);
                     }
                 }
@@ -932,8 +741,8 @@ impl Server {
         }
     }
 
-    /// Sealed file objects (proto.rs FILE_*): the page cache of `/lib` and
-    /// sealed bundle files that the Open Runtime fills as apps first touch
+    /// Sealed file objects (proto.rs FILE_*): the page cache of
+    /// immutable files that the Open Runtime fills as apps first touch
     /// their mappings (runtime/open/memory.rs FileObj). A page is written once,
     /// when it has no pool page yet, and never again: no request writes a
     /// filled page, and procmgr.rs maps one only read-only or read-execute
@@ -1022,7 +831,7 @@ impl Server {
         }
     }
 
-    /// mmap of /dev/violet/screen: one of slot `j`'s own surface pages, and
+    /// MAP of /dev/violet/screen: one of slot `j`'s own surface pages, and
     /// no other page, mapped into it.
     fn map(&mut self, j: usize, index: u32, va: Va) -> Result<(), i32> {
         if !self.surfaces[j].contains(&index) {
@@ -1033,7 +842,7 @@ impl Server {
         s.map(k, pool, va, index, false)
     }
 
-    /// mmap of /dev/violet/screen: batch-map surface pages `[first, first + count)`
+    /// MAP of /dev/violet/screen: batch-map surface pages `[first, first + count)`
     /// of slot `j`'s own surface starting at `va`.
     fn surface_map(&mut self, j: usize, va: Va, first: u64, count: u64) -> Result<(), i32> {
         let page_bytes = sys::PAGE as Va;

@@ -27,7 +27,7 @@ fn an_ordinary_app_is_not_touched() {
     assert_eq!(w.app(notes).write_file("/data/notes", b"shopping list"), Ok(()));
     assert_eq!(w.app(notes).read_file("/data/notes"), Ok(b"shopping list".to_vec()));
     assert_eq!(w.app(notes).write_file("/tmp/notes.tmp", b"x"), Ok(()));
-    assert_eq!(w.app(notes).syscall(248, [0; 6]), 0);
+    assert_eq!(w.app(notes).call(ops::EXIT, 0, [0; 3]), 0);
     assert_eq!((w.rt.shield.denied, w.rt.shield.quarantines), (0, 0));
     assert_eq!(w.logged("shield"), 0, "{}", w.log());
 }
@@ -35,8 +35,8 @@ fn an_ordinary_app_is_not_touched() {
 #[test]
 fn an_app_cannot_change_another_apps_program_by_any_door() {
     // themes: /apps/home is refused (shield 1) for a write, for a write and
-    // a truncate through a read-only descriptor, and for a read-only open
-    // with O_TRUNC.
+    // a new length through a read-only descriptor, and for a read-only open
+    // that empties it.
     let mut w = phone(Mode::Strict);
     let before = home_program(&w);
     let themes = w.open_app("themes");
@@ -48,9 +48,7 @@ fn an_app_cannot_change_another_apps_program_by_any_door() {
     assert_eq!(t.open("/apps/home", O_WRONLY | O_CREAT | O_TRUNC), Err(EACCES));
     let fd = t.open("/apps/home", O_RDONLY).expect("reading a program is allowed");
     assert_eq!(t.write(fd, b"defaced"), Err(EBADF), "a write through a read-only descriptor");
-    assert_eq!(t.ftruncate(fd, 0, false), Err(EBADF), "ftruncate through a read-only descriptor");
-    assert_eq!(t.ftruncate(fd, 0, true), Err(EBADF), "ftruncate64 through a read-only descriptor");
-    assert_eq!(t.truncate("/apps/home", 0), Err(EACCES), "truncate by path");
+    assert_eq!(t.truncate(fd, 0), Err(EBADF), "a new length through a read-only descriptor");
     assert_eq!(t.unlink("/apps/home"), Err(EACCES));
     assert_eq!(t.rename("/apps/themes", "/apps/home"), Err(EACCES));
     assert_eq!(t.rename("/apps/home", "/tmp/home"), Err(EACCES));

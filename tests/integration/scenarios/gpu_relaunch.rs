@@ -1,15 +1,15 @@
 //! A game is started again while a process of its last run is still there.
 //!
-//! `fork` gives the helper its parent's owner, as on the phone. What it runs
-//! after an execve is set by hand (`helper`): the host has no execve.
+//! `again` gives the helper its app's owner, as a bundle's helper has on the
+//! phone. What it runs is set by hand (`helper`).
 use super::*;
 
 impl Phone {
     /// A process the game started that outlives it: it runs another program,
     /// so a tap on the game's icon does not find it (fs.rs `started_from`).
     fn helper(&mut self) -> usize {
-        let i = self.w.fork(self.game.app);
-        self.w.rt.apps[i].as_mut().unwrap().path = "/bin/python3".into();
+        let i = self.w.again(self.game.app);
+        self.w.rt.apps[i].as_mut().unwrap().path = "/apps/game/helper".into();
         i
     }
     fn hang(&mut self) {
@@ -126,11 +126,8 @@ fn only_a_person_gives_a_clean_slate() {
     let again = p.w.start("/apps/game", Some(helper)).unwrap();
     assert_eq!(p.opens(again), Err(EBUSY), "by its helper");
     p.w.rt.end(again, 0);
-    // The phone's `launch` names the owner by the program's folder whoever
-    // asked. The host's is also its execve, which keeps the caller's.
     let again = p.w.start("/apps/game", Some(other)).unwrap();
-    p.w.rt.apps[again].as_mut().unwrap().owner = "game".into();
-    p.w.rt.gpu_started(again, Some(other));
+    assert_eq!(p.w.rt.apps[again].as_ref().unwrap().owner, "game", "whoever starts it");
     assert_eq!(p.opens(again), Err(EBUSY), "by the app in front");
     p.w.rt.end(again, 0);
     // Nor does the start of another app, by a person.
@@ -150,7 +147,7 @@ fn what_is_left_of_the_last_run_fails_on_its_own_account() {
     let helper = p.helper();
     p.w.app(p.game.app).close(p.game.fd);
     p.after(5 * MS);
-    let at = p.w.app(helper).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let at = p.w.app(helper).map(4096, 3).unwrap();
     let fds: Vec<i32> = (0..6).map(|_| p.w.app(helper).open("/dev/violet/gpu", 2).unwrap()).collect();
     assert!(p.pass_hangs(helper, fds[0], at));
     p.w.rt.end(p.game.app, 0);

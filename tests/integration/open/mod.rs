@@ -11,8 +11,8 @@
 //!     here. `Runtime` below is the stand-in for mod.rs's: it has the fields
 //!     the shipped `impl Runtime` blocks use (manifest.rs is one, built
 //!     unchanged against it).
-//!   - `front.rs` is the stand-in for syscall.rs's dispatch: the same system
-//!     call numbers, calling the same shipped decisions in the same
+//!   - `front.rs` is the stand-in for syscall.rs's dispatch: the same
+//!     operations, calling the same shipped decisions in the same
 //!     order. Its glue is copied from the shipped files, and it is the part
 //!     a host test cannot vouch for: targets/qemu/test_system.py runs the
 //!     real dispatch.
@@ -20,7 +20,6 @@
 //! When a file moves out of that list (its fixed addresses go behind a
 //! function), add it to `shipped!` and delete its stand-in.
 pub use crate::kernel::{pool, sys};
-use crate::kernel::clock;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -59,7 +58,6 @@ shipped! {
     mic_policy = "../../../runtime/open/mic_policy.rs";
     snapshot = "../../../runtime/open/snapshot.rs";
     lifecycle = "../../../runtime/open/lifecycle.rs";
-    signal = "../../../runtime/open/signal.rs";
     vma = "../../../runtime/open/vma.rs";
     elf = "../../../runtime/open/elf.rs";
     entropy = "../../../runtime/open/entropy.rs";
@@ -94,8 +92,7 @@ shipped! {
     bundle = "../../../runtime/open/bundle.rs";
     // The `update` commands (its steps into the slot are the file bridge's).
     update = "../../../runtime/open/update.rs";
-    cmsg = "../../../runtime/open/cmsg.rs";
-    // runtime/open/mod.rs includes it the same way: the call translation.
+    // runtime/open/mod.rs includes it the same way: the protocol and the clock page.
     arch = "../../../runtime/arch/mod.rs";
     // Structured 3D GPU ABI (/dev/violet/gpu) over the narrow `gpu::Link` edge.
     gpu = "../../../runtime/open/gpu.rs";
@@ -110,8 +107,7 @@ impl fs::Fs {
 }
 
 /// What server.rs and proto.rs name beside them.
-pub use arch::signal64;
-pub use arch::vdso64;
+pub use arch::{clock, native_ops};
 use vma::{Layout, Vma};
 
 /// The Storage calls used by the shipped Runtime modules. The Open host keeps
@@ -211,14 +207,12 @@ pub enum File {
 
 pub struct App {
     pub pid: u32,
-    pub ppid: u32,
     pub name: String,
     pub path: String,
     pub owner: String,
     pub digest: [u8; 32],
     /// Not part of the boot image (written or pushed since boot).
     pub new_hash: bool,
-    pub cwd: String,
     pub space: procmgr::Space,
     pub fds: Vec<Option<File>>,
     pub exit_code: Option<i32>,
@@ -228,16 +222,11 @@ pub struct App {
     /// Audio, the microphone or Bluetooth open (lifecycle.rs `Facts::reason`).
     pub reason: bool,
     pub life: lifecycle::Life,
-    pub sig: signal::Proc<()>,
-    pub thread: signal::Thread<()>,
-    /// Signals delivered to handlers, in order: (signal, handler address).
-    pub delivered: Vec<(u32, vma::Va)>,
     /// LIFECYCLE_LOW_MEMORY events the app was sent.
     pub low_memory: u32,
     /// Scratch memory in the app for the arguments of scripted calls.
     pub scratch: vma::Va,
-    /// AT_RANDOM, the entry point and the first stack pointer, as loaded.
-    pub random: [u8; 16],
+    /// The entry point and the first stack pointer, as loaded.
     pub entry: vma::Va,
     pub sp: vma::Va,
     /// Last color this app presented into its own Surface (World::present).
@@ -331,7 +320,7 @@ impl Runtime {
         self.apps.iter().position(|a| a.as_ref().is_some_and(|a| a.pid == pid))
     }
     pub fn now(&self) -> u64 {
-        clock::now_ns()
+        crate::kernel::clock::now_ns()
     }
     /// runtime/open/device.rs `app_shown`.
     pub fn app_shown(&self) -> bool {

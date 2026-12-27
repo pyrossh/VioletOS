@@ -7,9 +7,9 @@
 //! when something it waits on may have changed:
 //!
 //!   - *Keys.* A waiting thread is filed under the objects its wait depends
-//!     on (a pipe's buffer, a socket pair's queues, an eventfd: mod.rs
-//!     `wait_keys`). A system call that may change an object touches its
-//!     key (mod.rs `touch_args`); the next pass looks at the threads filed
+//!     on (the ends of a loopback connection, a device's descriptor: mod.rs
+//!     `wait_keys`). A call that may change an object touches its
+//!     key (mod.rs `fd_keys`); the next pass looks at the threads filed
 //!     under the keys touched since.
 //!   - *Always.* A wait whose readiness changes outside this loop's calls
 //!     (a network socket, the audio ring, the panel, a prompt) has no keys:

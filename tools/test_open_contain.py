@@ -149,8 +149,6 @@ check(len(re.findall(r"\bpool\.give_back\(", pm)) == 2 and "pool.give_back(" in 
       "procmgr.rs: pages go back to the pool only through give(), which keeps a held page out, and give_shared(), after a shared page's last mapping")
 check(len(re.findall(r"\bpool\.take\(", pm)) == 1 and "pool.take(" in body(procmgr, "fn fresh(pool"),
       "procmgr.rs: pages come from the pool only through fresh(), which passes over a held page before any write")
-fork = body(procmgr, "    pub fn fork_into(")
-check(before(fork, "fresh(pool)", "copy_nonoverlapping"), "procmgr.rs fork_into: the ledger is asked before the parent's page is copied")
 check("frames::Frames::new(0, 0)" in body(procmgr, "#[cfg(not(test))]\npub fn ledger()"), "procmgr.rs: the runtime's ledger starts closed")
 # The ledger is the process manager's (system/procmgr): its range is set once,
 # when the Open Runtime says boot is over (SEAL), and after that no IMAGE.

@@ -146,13 +146,12 @@ fn well_summed_nonsense_is_refused_not_obeyed() {
     bad(&mut e, wire::OP_PATH, 0, 2, &[b"home", b"", b"/tmp/x"]);
     bad(&mut e, wire::OP_PATH, 0, 0, &[b"home", b""]);
     bad(&mut e, wire::OP_PATH, 0, 0, &[b"home", b"", &[b'/'; wire::PATH_MAX + 1]]);
-    bad(&mut e, wire::OP_EXEC, 2, 0, &[b"notes", b"/apps/other/x"]);
     bad(&mut e, wire::OP_SYS, 0, 0, &[]);
     bad(&mut e, wire::OP_RECORD, 15, 1, &[b"notes"]);
     bad(&mut e, wire::OP_RECORD, 0, 2, &[b"notes"]);
     bad(&mut e, wire::OP_EXPORT, 0, 0, &[b"x"]);
     // Operations that do not exist, and the scorer's where there is none.
-    for op in [0u8, 13, 14, 200, 255, wire::OP_SCORE] {
+    for op in [0u8, 5, 13, 14, 200, 255, wire::OP_SCORE] {
         bad(&mut e, op, 0, 0, &[b"home", b"caps: net"]);
     }
     // The runtime cannot have a consent store made up, or read one, through
@@ -266,9 +265,6 @@ fn the_stub_answers_exactly_what_the_sentinel_decides() {
     ] {
         assert_eq!(policy::sys_cap(line).map(|c| c as u8), decide::sys_cap(line).map(|c| c as u8), "{:?}", line);
     }
-    for (caller, core, path) in [("notes", false, "/apps/maps/main"), ("notes", false, "/apps/notes/helper"), ("notes", false, "/bin/python3"), ("home", true, "/apps/maps/main"), ("", false, "/apps/x")] {
-        assert_eq!(policy::exec_crosses(caller, core, path), decide::exec_crosses(caller, core, path), "{} {} {}", caller, core, path);
-    }
 }
 
 /// The edge broken every way hostlink.rs knows: every question is refused,
@@ -293,9 +289,6 @@ fn a_broken_or_silent_sentinel_grants_nothing() {
         // the ask for `system` is refused too (above).
         assert_eq!(policy::sys_cap("status"), Some(Cap::System));
         assert_eq!(policy::sys_cap("wifi join x"), Some(Cap::System));
-        // An execve is taken to cross apps: minimal profile, caller's name.
-        assert!(policy::exec_crosses("notes", false, "/apps/notes/helper"));
-        assert!(policy::exec_crosses("home", true, "/apps/maps/main"));
         assert_eq!(policy::seal_state("shield-mode", b"monitor"), None);
         assert_eq!(policy::unseal_state("shield-mode", b"vss1.00"), None);
     };
@@ -308,7 +301,6 @@ fn a_broken_or_silent_sentinel_grants_nothing() {
         assert_eq!(policy::path_rule("settings", &image, "/data/networks", true), Ok(()));
         assert_eq!(policy::device_cap("/dev/violet/screen"), Ok(None));
         assert_eq!(policy::sys_cap("status"), None);
-        assert!(!policy::exec_crosses("home", true, "/apps/maps/main"));
         port::set_fault(fault);
         all_refused();
     }

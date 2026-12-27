@@ -160,14 +160,17 @@ fn image_apps_get_what_their_manifests_declare() {
 }
 
 #[test]
-fn another_apps_program_started_by_an_app_is_not_that_app() {
-    // policy.rs `exec_crosses`: Settings' program started by the probe runs
-    // as the probe, with the minimal profile.
+fn only_home_settings_and_the_agent_start_programs() {
+    // A program runs as its folder's app with that app's powers, whoever
+    // started it (shield.rs `owner_of`): so an app may not start any.
     let (mut w, probe) = phone();
-    let i = w.start("/apps/settings", Some(probe)).unwrap();
-    assert!(!w.app(i).holds(Cap::System) && !w.app(i).holds(Cap::WifiAdmin));
-    assert_eq!(w.app(i).read_file("/data/networks"), Err(ENOENT));
-    assert!(w.app(i).sys("wifi join 0 00").starts_with("error not allowed"));
+    for line in ["open /apps/settings", "launch /apps/settings"] {
+        assert!(w.app(probe).sys(line).starts_with("error not allowed"), "{line}");
+    }
+    let home = w.rt.home.unwrap();
+    let i = w.start("/apps/settings", Some(home)).unwrap();
+    assert_eq!(w.rt.apps[i].as_ref().unwrap().owner, "settings");
+    assert!(w.app(i).holds(Cap::System) && w.app(i).holds(Cap::WifiAdmin));
 }
 
 #[test]
@@ -201,15 +204,13 @@ fn an_installed_apps_declared_power_is_the_users_to_grant() {
     assert_eq!(w.app(again).socket(AF_INET, SOCK_STREAM), Err(EACCES));
 }
 
-/// A VBDL1 bundle is one app: its entrypoint runs as itself (/proc/self/exe,
-/// musl's $ORIGIN), and the helpers it starts from its own /apps/NAME/libexec
+/// A VBDL1 bundle is one app: its entrypoint runs as itself, and the
+/// programs started from its own /apps/NAME/libexec
 /// hold the powers the user granted the bundle. Nothing outside the sealed
-/// bundle does: another app starting the same helper, a copy of it, or a
-/// file written over a bundle path.
+/// bundle does: a copy of a helper, or a file written over a bundle path.
 #[test]
 fn a_bundles_helpers_run_under_its_manifest_and_nothing_else_does() {
     let mut w = World::boot(Image::new());
-    w.install("notes", "caps: net\n");
     let files = [("bin/browser", program("browser")), ("libexec/net", program("browser-net"))];
     w.install_bundle("browser", "caps: net\n", "bin/browser", &files);
     let browser = w.open_app("browser");
@@ -225,17 +226,12 @@ fn a_bundles_helpers_run_under_its_manifest_and_nothing_else_does() {
     assert_eq!(w.app(browser).socket(AF_INET, SOCK_STREAM), Err(EAGAIN));
     w.answer_prompt(true);
     assert!(w.app(browser).socket(AF_INET, SOCK_STREAM).is_ok());
-    // Its own helper (an execve from inside the bundle) holds the same grant.
+    // Its own helper holds the same grant.
     let helper = w.start("/apps/browser/libexec/net", Some(browser)).unwrap();
     assert_eq!(w.rt.apps[helper].as_ref().unwrap().owner, "browser");
     assert!(w.app(helper).holds(Cap::Net), "the bundle's helper lost its manifest");
     assert!(w.app(helper).socket(AF_INET, SOCK_STREAM).is_ok());
     assert!(!w.app(helper).holds(Cap::System));
-    // Another app starting the bundle's helper is still that app, minimal.
-    let notes = w.open_app("notes");
-    let borrowed = w.start("/apps/browser/libexec/net", Some(notes)).unwrap();
-    assert_eq!(w.rt.apps[borrowed].as_ref().unwrap().owner, "notes");
-    assert_eq!(w.app(borrowed).socket(AF_INET, SOCK_STREAM), Err(EACCES));
     // A copy outside the bundle (one it wrote to /tmp), started by the bundle, is minimal.
     let copy = program("browser-net");
     w.rt.fs.writable("/tmp/net", true, true, 0).unwrap().extend_from_slice(&copy);
@@ -493,7 +489,7 @@ fn revoking_mic_consent_immediately_stops_capture_and_drops_background_reason() 
     w.answer_prompt(true);
     let fd = w.app(app).open("/dev/violet/mic", O_RDONLY).expect("mic opened after consent");
     let buf = w.rt.apps[app].as_ref().unwrap().scratch;
-    assert_eq!(w.app(app).syscall(3, [fd as u64, buf, 64, 0, 0, 0]), 0, "read succeeds while authorized");
+    assert_eq!(w.app(app).call(ops::READ, fd as u32, [buf, 64, 0]), 0, "read succeeds while authorized");
 
     // Background execution stays Visible while mic is open and authorized.
     w.front(None);
@@ -503,7 +499,7 @@ fn revoking_mic_consent_immediately_stops_capture_and_drops_background_reason() 
     // Revoking mic consent via shipped manifest::record_consent immediately fails
     // reads on the already-open fd with EACCES and drops the background reason.
     w.rt.record_consent("voiceapp", Cap::Mic, false);
-    assert_eq!(w.app(app).syscall(3, [fd as u64, buf, 64, 0, 0, 0]), EACCES.into(), "open mic fd fails immediately on revocation");
+    assert_eq!(w.app(app).call(ops::READ, fd as u32, [buf, 64, 0]), EACCES.into(), "open mic fd fails immediately on revocation");
     assert_eq!(w.app(app).open("/dev/violet/mic", O_RDONLY), Err(EACCES));
     w.advance_secs(20);
     assert_eq!(w.state(app), State::Frozen, "revoked mic no longer holds background app alive");

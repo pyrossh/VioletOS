@@ -1530,7 +1530,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                 "#[no_mangle] pub extern \"C\" fn component_main(identity:u32){let _=identity;process::run()}\n"
             ).encode(),
         )
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(3) as pool:
             res = list(pool.map(
                 lambda spec: cas.compile_rustc(
                     rustc_bin,
@@ -1539,7 +1539,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                     extra_env={"VIOLET_GLYPHS_RS": str((open_dir / "glyphs.rs").resolve())},
                     cc_bin=cc_bin, mode=0o644,
                 ),
-                [([], ""), (["--cfg", "qemu_board"], "-qemu")],
+                [([], ""), (["--cfg", "qemu_board"], "-qemu"), (["--cfg", "fogona_board", "--cfg", "fogona_vulkan"], "-play")],
             ))
         errs = [err for ok, err, _ in res if not ok]
         return not errs, "\n".join(errs)
@@ -1574,7 +1574,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("memres", "runtime/open/tests/memres_host.rs", "build/tests/memprot/memres_host", [], [], None, 15),
         ("tcb_host", "runtime/open/tests/tcb_host.rs", "build/tests/tcbsplit/tcb_host", [], [], None, 12),
         ("broker_host", "runtime/open/tests/broker_host.rs", "build/tests/tcbsplit/broker_host", ["-A", "non_upper_case_globals"], [], None, 12),
-        ("abi_host", "runtime/open/tests/abi_host.rs", "build/tests/abi/host", [], [], None, 15),
+        ("elf_host", "runtime/open/tests/elf_host.rs", "build/tests/elf/host", [], [], None, 15),
         ("wifi_pmf", "targets/moto-g-pure/test_pmf.rs", "build/tests/wifi-pmf", [], [], None, 15),
         ("hci_host", "runtime/open/tests/hci_host.rs", "build/tests/bt-wifi/hci_host", [], [], None, 15),
         ("sae", "targets/moto-g-pure/test_sae.rs", "build/tests/bt-wifi/sae", [], [], None, 15),

@@ -17,12 +17,10 @@
 //! server.rs answers the rest.
 #[path = "../../runtime/open/vma.rs"]
 pub mod vma;
-#[path = "../../runtime/open/signal.rs"]
-pub mod signal;
-#[path = "../../runtime/arch/signal64.rs"]
-pub mod signal64;
-#[path = "../../runtime/arch/vdso64.rs"]
-pub mod vdso64;
+#[path = "../../runtime/arch/clock.rs"]
+pub mod clock;
+#[path = "../../runtime/arch/native_ops.rs"]
+pub mod native_ops;
 #[path = "../../runtime/open/lifecycle.rs"]
 pub mod lifecycle;
 #[path = "../../runtime/open/heap.rs"]

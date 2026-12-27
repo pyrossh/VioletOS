@@ -262,7 +262,7 @@ fn agent_protection_and_elf_validation() {
         &[(0x10000, 0x200, 0x10000, 0x200, 5)],
         Some(b"/lib/ld-musl-aarch64.so.1\0"),
     );
-    assert!(matches!(validate_pie_elf(&dyn_pie, Arch::Aarch64), Err(OverlayError::UnsupportedElf(_))));
+    assert!(matches!(validate_pie_elf(&dyn_pie, Arch::Aarch64), Err(OverlayError::InvalidElf(_))));
 }
 
 #[test]

@@ -21,7 +21,7 @@ Every model here is trained on synthetic data from one scenario generator; the p
 | `make test-shield` | End to end with `companion_sim.py`, which runs the same model in PyTorch, in a local test process. No Xcode needed. |
 | `make moto-shield` | The handset image with the demo apps. Flash it with `services/usb-diagnostics/host/moto-flash build/sel4/moto-aarch64/boot.img`. |
 
-You need the QEMU prerequisites in the main README, Rust 1.100.0 (the version the repo pins; `rustup toolchain install 1.100.0 -t aarch64-unknown-none -t aarch64-unknown-linux-musl`), the musl sysroot (`python3 tools/build_musl.py`), and `make shield-setup` for the host's Python environment. On macOS, keep `TMPDIR` short (for example `/tmp/vq`): QEMU's control socket path must fit in 104 bytes.
+You need the QEMU prerequisites in the main README, Rust 1.100.0 (the version the repo pins; `python3 targets/qemu64/toolchain.py` adds it with what the build needs), and `make shield-setup` for the host's Python environment. On macOS, keep `TMPDIR` short (for example `/tmp/vq`): QEMU's control socket path must fit in 104 bytes.
 
 ## What the phone enforces by itself
 
@@ -42,7 +42,7 @@ The saved mode in `/data/.shield-mode` is not authenticated (Storage's files car
 "Writing" is judged by what a call does, not by the access mode it names:
 
 - `open` is a write if it asks for write access, has `O_TRUNC`, or has `O_CREAT` on a file that is not there. An `O_RDWR` open of another app's file is checked as a read and as a write.
-- A descriptor does only what its open asked for: `write`, `writev`, `pwrite64` and `ftruncate` on a file opened read-only fail with `EBADF`, and `read`, `pread64` and `mmap` on one opened write-only fail (`EBADF`, `EACCES`). `fcntl(F_SETFL)` cannot change the access mode.
+- A descriptor does only what its open asked for: a write or `TRUNCATE` on a file opened read-only fails with `EBADF`, and a read or `MAP` of one opened write-only fails (`EBADF`, `EACCES`). Nothing changes the access mode afterwards.
 - Every `write` and `ftruncate` through a descriptor asks rules 1 to 3 again for the file's path, so a descriptor obtained while the phone was monitoring cannot change a protected file once it enforces (`deny N FD_WRITE`).
 - `mkdir`, `unlink`, `rmdir`, `rename` (both names) and `truncate` by path are checked as writes.
 
@@ -174,7 +174,7 @@ Still not tested on hardware: the Secure Enclave signing key (the iPhone signs w
 
 ```
  app ── svc #0 ──► Open Runtime (seL4 process)
-                    guard.rs: gate() at open, connect, W+X mmap/mprotect, exec
+                    guard.rs: gate() at open, connect, memory to write and run, start
                     shield.rs: ShieldPolicy (rules, TTL), 64-byte TelemetryEvent ring
                     services/sentinel: VSH1 verify (BearSSL P-256), measurement chain,
                                        offline ring, link to sentinel.violet

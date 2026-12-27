@@ -15,15 +15,16 @@ mod vma;
 mod entropy;
 #[path = "../../../system/procmgr/procmgr.rs"]
 mod procmgr;
-// The signal gate's words, which the process manager writes into the trampoline page (server.rs `gate64`).
-#[path = "../../arch/signal64.rs"]
-mod signal64;
-// Where AT_SYSINFO_EHDR points in an app (procmgr.rs `vdso_ehdr`).
-#[path = "../../arch/vdso64.rs"]
-mod vdso64;
+// The clock page, which the process manager writes (server.rs `clock`).
+#[path = "../../arch/clock.rs"]
+mod clock;
+// What a program starts with (procmgr.rs `load_finish`).
+#[path = "../../arch/native_ops.rs"]
+mod native_ops;
 // The programs these tests load.
 mod elf64;
-use elf64::{elf, with_loader, EHDR, PHDR};
+use elf64::{elf, EHDR, PHDR};
+use native_ops::{START_CLOCK, START_HEADERS, START_HEADER_COUNT};
 
 mod syscall {
     pub const ENOMEM: i32 = -12;
@@ -199,33 +200,32 @@ fn world() -> World {
 fn started(kind: u16, layout: Layout) -> (World, procmgr::Loaded) {
     let mut w = world();
     let args = [String::from("/apps/test")];
-    let loaded = load(&mut w.space, &mut w.k, &mut w.pool, &program(kind), None, &args, &[], [7; 16], layout).unwrap();
+    let loaded = load(&mut w.space, &mut w.k, &mut w.pool, &program(kind), &args, &[], layout).unwrap();
     (w, loaded)
 }
 /// A byte the test's "app" writes and maps from files; the loaded program has none.
 const SHELLCODE: u8 = 0xcc;
-const STUBS: u64 = vma::STUBS_BASE;
+/// The clock page of `Layout::fixed`.
+const CLOCK: u64 = vma::CLOCK_BASE;
+/// A counter's frequency and a wall-clock base, for the clock page.
+const TIME: (u64, u64) = (19_200_000, 1_700_000_000_000_000_000);
 
 impl World {
-    /// The runtime's words in the trampoline page, written as server.rs
-    /// `gate64` writes them. False (nothing written) without its region.
-    fn gate(&mut self) -> bool {
-        let stubs = self.space.layout.stubs;
-        let Some(at) = self.space.resolve(&mut self.k, &mut self.pool, stubs + signal64::GATE_OFFSET) else { return false };
-        for (n, word) in signal64::GATE.iter().enumerate() {
-            unsafe { ((at + 4 * n) as *mut u32).write_volatile(*word) };
-        }
-        self.space.sync_code(stubs, stubs + 0x10000);
+    /// The clock page, written as server.rs `clock` writes it. False (nothing
+    /// written) without its region.
+    fn set_clock(&mut self) -> bool {
+        let Some(at) = self.space.resolve(&mut self.k, &mut self.pool, self.space.layout.clock) else { return false };
+        unsafe { clock::publish(at as *mut u8, TIME.0, TIME.1) };
         true
     }
-    /// The gate's words as the app reads them.
-    fn gate_words(&mut self) -> Vec<u32> {
-        let at = self.space.layout.stubs + signal64::GATE_OFFSET;
-        let bytes = self.read(at, 4 * signal64::GATE.len()).expect("the gate is readable");
-        bytes.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect()
+    /// The clock page as the app reads it.
+    fn clock(&mut self) -> (u64, u64) {
+        let b = self.read(self.space.layout.clock, clock::BYTES).expect("the clock page is readable");
+        let word = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        (word(clock::HZ), word(clock::WALL))
     }
     /// No page the hardware would run holds a byte the app chose: every
-    /// executable page is the program's code as loaded, or the trampoline page.
+    /// executable page is the program's code as loaded.
     fn no_app_bytes_in_executable_pages(&self) {
         sys::HW.with(|h| {
             let h = h.borrow();
@@ -248,9 +248,10 @@ impl World {
     /// What the regions say every present page should be, against the hardware.
     fn check(&self) {
         assert!(!vma::mixed(&self.space.vmas), "a 64 KiB page holds code and something else");
-        let stubs = self.space.layout.stubs;
-        if let Some(v) = vma::find(&self.space.vmas, stubs) {
-            assert_eq!(*v, Vma { start: stubs, end: stubs + 0x10000, prot: RX }, "the trampoline page changed");
+        let clock = self.space.layout.clock;
+        if let Some(v) = vma::find(&self.space.vmas, clock) {
+            // (A read-only mapping right beside it makes one region with it.)
+            assert!(v.end >= clock + 0x10000 && v.prot == R, "the clock page changed: {v:x?}");
         }
         for pair in self.space.vmas.windows(2) {
             assert!(pair[0].start < pair[0].end && pair[0].end <= pair[1].start, "regions out of order");
@@ -344,16 +345,16 @@ fn wx_policy() {
     for prot in [RW, R, 0, PROT_WRITE] {
         assert!(vma::refuses(&v, 0x29000, 0x2a000, prot, true), "beside the code, prot {prot}");
         assert!(vma::refuses(&v, 0x2f000, 0x31000, prot, true), "reaching into the code's page");
-        assert!(vma::refuses(&v, 0x1f000, 0x21000, prot, true), "MAP_FIXED over the start of the code");
-        assert!(vma::refuses(&v, 0x22000, 0x23000, prot, true), "MAP_FIXED over the middle of the code");
-        assert!(vma::refuses(&v, 0x21000, 0x30000, prot, true), "MAP_FIXED that leaves 4 KiB of code");
+        assert!(vma::refuses(&v, 0x1f000, 0x21000, prot, true), "over the start of the code");
+        assert!(vma::refuses(&v, 0x22000, 0x23000, prot, true), "over the middle of the code");
+        assert!(vma::refuses(&v, 0x21000, 0x30000, prot, true), "over all but 4 KiB of the code");
         assert!(!vma::refuses(&v, 0x30000, 0x31000, prot, true), "the next page is free");
         assert!(!vma::refuses(&v, 0x20000, 0x30000, prot, true), "replacing all the code in the page");
         assert!(!vma::refuses(&v, 0x1f000, 0x29000, prot, true), "exactly the code and more");
     }
     assert!(vma::near_code(&v, 0x2f000, 0x2f004) && vma::near_code(&v, 0x1fffc, 0x20004));
     assert!(!vma::near_code(&v, 0x30000, 0x40000) && !vma::near_code(&v, 0x1f000, 0x20000));
-    // mprotect: data never becomes code, code never becomes writable code.
+    // PROTECT: data never becomes code, code never becomes writable code.
     assert!(vma::refuses(&v, 0x40000, 0x48000, RX, false), "W -> X");
     assert!(vma::refuses(&v, 0x50000, 0x51000, RX, false), "R -> X");
     assert!(vma::refuses(&v, 0x20000, 0x29000, RWX, false));
@@ -429,13 +430,13 @@ fn jit_regions_switch_pages_between_code_and_data_never_both() {
     assert_eq!(w.space.protect(0x700000, 0x710000, RX), Err(-13));
 }
 
-fn random_bytes(seed: &mut u64) -> [u8; 24] {
-    let mut b = [0u8; 24];
+fn random_bytes(seed: &mut u64) -> [u8; 20] {
+    let mut b = [0u8; 20];
     for chunk in b.chunks_mut(8) {
         *seed ^= *seed << 13;
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
-        chunk.copy_from_slice(&seed.to_le_bytes());
+        chunk.copy_from_slice(&seed.to_le_bytes()[..chunk.len()]);
     }
     b
 }
@@ -445,22 +446,22 @@ fn random_layouts_are_sparse_wide_and_apart() {
     use vma::*;
     let mut seed = 0x2545f4914f6cdd1du64;
     let set = std::collections::BTreeSet::new;
-    let (mut pies, mut mmaps, mut stacks, mut stubs) = (set(), set(), set(), set());
+    let (mut pies, mut mmaps, mut stacks, mut clocks) = (set(), set(), set(), set());
     let (mut min_mmap, mut max_pie, mut max_stack) = (u64::MAX, 0, 0);
     for _ in 0..100_000 {
         let l = Layout::random(&random_bytes(&mut seed));
-        for a in [l.pie_base, l.brk_gap, l.mmap_top, l.stack_top, l.stubs] {
+        for a in [l.pie_base, l.mmap_top, l.stack_top, l.clock] {
             assert_eq!(a & 0xffff, 0, "64 KiB windows");
         }
         assert!(l.stack_pad % 16 == 0 && l.stack_pad < 4096);
         // Nothing in the low 4 GiB: an address cut to 32 bits faults.
         assert!(l.pie_base >= 1 << 32);
-        // A 4 GiB program and its 256 MiB heap gap still end below mmap.
-        assert!(l.pie_base + (4 << 30) + l.brk_gap <= MMAP_BASE);
+        // A 4 GiB program still ends below what it maps.
+        assert!(l.pie_base + (4 << 30) <= MMAP_BASE);
         // Room for TiB-scale PROT_NONE reservations below every mmap top.
         assert!(l.mmap_top - MMAP_BASE >= 40 << 40);
         assert!(l.stack_top - STACK_SIZE >= MMAP_TOP && l.stack_top <= STACK_TOP);
-        assert!(l.stubs >= STACK_TOP + 0x10000 && l.stubs + 0x10000 <= USER_TOP);
+        assert!(l.clock >= STACK_TOP + 0x10000 && l.clock + 0x10000 <= USER_TOP);
         assert_eq!((l.mmap_base, l.user_top), (MMAP_BASE, USER_TOP));
         min_mmap = min_mmap.min(l.mmap_top);
         max_pie = max_pie.max(l.pie_base);
@@ -468,15 +469,15 @@ fn random_layouts_are_sparse_wide_and_apart() {
         pies.insert(l.pie_base);
         mmaps.insert(l.mmap_top);
         stacks.insert(l.stack_top);
-        stubs.insert(l.stubs);
+        clocks.insert(l.clock);
     }
-    // About every draw differs, and the trampoline page takes every place it has.
+    // About every draw differs, and the clock page takes every place it has.
     assert!(pies.len() > 99_000 && mmaps.len() > 99_000 && stacks.len() > 98_000, "{} {} {}", pies.len(), mmaps.len(), stacks.len());
-    assert_eq!(stubs.len() as u64, STUBS_PAGES);
+    assert_eq!(clocks.len() as u64, CLOCK_PLACES);
     assert!(max_pie > PIE_BASE + (1 << 39) && min_mmap < MMAP_TOP - (1 << 43) && max_stack < STACK_TOP);
-    assert_eq!(USER_TOP, 0x8000_0000_0000, "runtime/arch AARCH64.user_top");
+    assert_eq!(USER_TOP, 0x8000_0000_0000, "the kernel's 47 bits");
     // All zero or too few bytes fall back to the fixed layout, never out of bounds.
-    assert_eq!(Layout::random(&[0; 24]), Layout::fixed());
+    assert_eq!(Layout::random(&[0; 20]), Layout::fixed());
     assert_eq!(Layout::random(&[]), Layout::fixed());
 }
 
@@ -506,10 +507,13 @@ fn loader_maps_segments_with_their_own_rights() {
         let code = h.mapped.iter().find(|(_, m)| m.va == 0x20000).map(|(f, _)| *f).unwrap();
         assert!(h.unifies.contains(&code));
     });
-    // argc, argv[0], AT_RANDOM on the stack.
+    // How many arguments, then what else the program starts with.
     assert_eq!(w.read(loaded.sp, 8).unwrap(), 1u64.to_le_bytes());
-    let random = aux(&mut w, loaded.sp).iter().find(|(k, _)| *k == 25).map(|(_, v)| *v).expect("AT_RANDOM");
-    assert_eq!(w.read(random, 16).unwrap(), [7; 16]);
+    let told = start_words(&mut w, loaded.sp);
+    assert_eq!(told, [(START_HEADERS, 0), (START_HEADER_COUNT, 3), (START_CLOCK, CLOCK)], "no segment holds this file's headers");
+    // The clock page: the app reads it and never writes it.
+    assert!(w.set_clock());
+    assert_eq!((w.clock(), sys::at(CLOCK)), (TIME, Some((false, false))));
     w.check();
 }
 
@@ -522,7 +526,6 @@ fn layout_moves_a_pie_and_everything_else() {
     for kind in [2u16, 3] {
         let (mut wa, la) = started(kind, a);
         let image_a = wa.read(if kind == 3 { a.pie_base } else { 0 } + 0x20d90, 64).unwrap();
-        let brk_a = wa.space.brk_start;
         let mmap_a = wa.space.free_range(0x10000).unwrap();
         wa.check();
         sys::HW.with(|h| *h.borrow_mut() = Default::default());
@@ -536,7 +539,6 @@ fn layout_moves_a_pie_and_everything_else() {
         } else {
             assert_eq!((la.entry, lb.entry), (0x20d90, 0x20d90), "a fixed-address program does not move");
         }
-        assert_eq!(wb.space.brk_start.wrapping_sub(brk_a), (lb.entry - la.entry).wrapping_add(b.brk_gap).wrapping_sub(a.brk_gap));
         assert_eq!(mmap_a, a.mmap_top - 0x10000);
         assert_eq!(wb.space.free_range(0x10000).unwrap(), b.mmap_top - 0x10000);
         assert!(la.sp < a.stack_top && la.sp >= a.stack_top - 8192 && lb.sp < b.stack_top && lb.sp >= b.stack_top - 8192);
@@ -551,7 +553,7 @@ fn loader_refuses_programs_that_break_wx() {
     let try_load = |image: &[u8]| {
         sys::HW.with(|h| *h.borrow_mut() = Default::default());
         let mut w = world();
-        load(&mut w.space, &mut w.k, &mut w.pool, image, None, &[], &[], [0; 16], Layout::fixed()).map(|_| ()).err()
+        load(&mut w.space, &mut w.k, &mut w.pool, image, &[], &[], Layout::fixed()).map(|_| ()).err()
     };
     let rwx = elf(2, 0x10000, &[(0x10000, vec![0; 64], 64, 7)]);
     assert_eq!(try_load(&rwx), Some("a segment is writable and executable"));
@@ -581,7 +583,7 @@ fn loader_survives_hostile_headers() {
     let try_load = |image: &[u8]| {
         sys::HW.with(|h| *h.borrow_mut() = Default::default());
         let mut w = world();
-        load(&mut w.space, &mut w.k, &mut w.pool, image, None, &[], &[], [0; 16], Layout::fixed()).map(|_| ()).err()
+        load(&mut w.space, &mut w.k, &mut w.pool, image, &[], &[], Layout::fixed()).map(|_| ()).err()
     };
     let good = elf(2, 0x10000, &[(0x10000, vec![0; 64], 64, 5)]);
     assert_eq!(try_load(&good), None);
@@ -725,10 +727,10 @@ fn system_call_copies_respect_app_permissions() {
     w.check();
 }
 
-// ---- procmgr.rs: mprotect, mmap, brk ----
+// ---- procmgr.rs: PROTECT, MAP and UNMAP ----
 
 #[test]
-fn mprotect_changes_the_hardware_mapping() {
+fn protect_changes_the_hardware_mapping() {
     let (mut w, _) = started(2, Layout::fixed());
     w.space.add(0x6000_0000, 0x6002_0000, RW);
     assert!(w.write(0x6000_0000, b"jit?") && w.write(0x6001_0000, b"more"));
@@ -766,32 +768,23 @@ fn mprotect_changes_the_hardware_mapping() {
 }
 
 #[test]
-fn mmap_and_brk_keep_writable_memory_away_from_code() {
+fn mappings_keep_writable_memory_away_from_code() {
     let (mut w, _) = started(2, Layout::fixed());
     assert!(w.space.refuses(0x6000_0000, 0x6001_0000, RWX));
     assert!(w.space.refuses(0x6000_0000, 0x6001_0000, RX));
     assert!(!w.space.refuses(0x6000_0000, 0x6001_0000, RW));
-    // MAP_FIXED of writable memory into the tail of the code's 64 KiB page.
+    // Writable memory in the tail of the code's 64 KiB page.
     assert!(w.space.refuses(0x2a000, 0x2b000, RW));
     assert!(w.space.refuses(0x2a000, 0x2b000, R) && w.space.refuses(0x2a000, 0x2b000, 0));
-    // The heap grows from the end of bss; here it is far from code.
-    let start = w.space.brk_start;
-    assert_eq!(start, 0x4c000);
-    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, start + 0x30000), start + 0x30000);
-    assert!(w.write(start + 0x2fff0, b"heap"));
-    assert_eq!(sys::at(start + 0x2fff0), Some((true, false)));
-    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, start), start);
-    assert_eq!(sys::at(0x70000), None, "freed");
-    assert!(w.read(start + 0x2fff0, 4).is_none());
-    // A program whose code is the last thing in it: the heap may not start in that page.
-    sys::HW.with(|h| *h.borrow_mut() = Default::default());
-    let mut w = world();
-    let image = elf(2, 0x10000, &[(0x10000, vec![0; 0x100], 0x100, 5)]);
-    load(&mut w.space, &mut w.k, &mut w.pool, &image, None, &[], &[], [0; 16], Layout::fixed()).unwrap();
-    let start = w.space.brk_start;
-    assert_eq!(start, 0x11000);
-    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, start + 0x1000), start, "refused: brk does not move");
-    assert_eq!(sys::at(0x10000), Some((false, true)));
+    // What MAP gives out is far from it: the band for mapped memory.
+    let at = w.space.free_range(0x30000).unwrap();
+    assert!(at >= vma::MMAP_BASE && !w.space.refuses(at, at + 0x30000, RW));
+    w.space.add(at, at + 0x30000, RW);
+    assert!(w.write(at + 0x2fff0, b"heap"));
+    assert_eq!(sys::at(at + 0x2fff0), Some((true, false)));
+    w.space.remove(&mut w.k, &mut w.pool, at, at + 0x30000);
+    assert_eq!(sys::at(at + 0x2fff0), None, "freed");
+    assert!(w.read(at + 0x2fff0, 4).is_none());
     w.check();
 }
 
@@ -811,8 +804,8 @@ fn unmapping_part_of_a_page_drops_rights_with_it() {
     w.check();
 }
 
-/// Random mmap/mprotect/munmap/brk/fault/copy sequences, as an app could
-/// issue them (each goes through the policy as the system calls do). After
+/// Random MAP, PROTECT, UNMAP, fault and copy sequences, as an app could
+/// issue them (each goes through the policy as the calls do). After
 /// every step: no page is writable and executable (the stand-in page_map
 /// panics), every mapped page has exactly the rights its regions call for,
 /// and no 64 KiB page holds both writable and executable regions.
@@ -825,26 +818,25 @@ fn random_operations_keep_every_invariant() {
         seed ^= seed << 17;
         (seed >> 20) % n
     };
-    let (mut refused, mut executable_faults, mut file_maps, mut gates) = (0, 0, 0, 0);
+    let (mut refused, mut executable_faults, mut file_maps, mut clocks) = (0, 0, 0, 0);
     // Code that loses execute never gets it back, so start over now and then.
     for round in 0..200 {
     sys::HW.with(|h| *h.borrow_mut() = Default::default());
     let (mut w, _) = started(2, Layout::fixed());
-    w.space.add(STUBS, STUBS + 0x10000, RX);
     for step in 0..100 {
-        // Addresses over the program (0x10000..0x50000), a small mmap arena,
-        // and around the trampoline page.
+        // Addresses over the program (0x10000..0x50000), a small arena of mapped
+        // memory, and around the clock page.
         let base = match next(5) {
             0 | 1 => 0x10000,
             2 | 3 => 0x6000_0000,
-            _ => w.space.layout.stubs - 0x20000,
+            _ => w.space.layout.clock - 0x20000,
         };
         let start = base + next(64) * 0x1000;
         let end = start + (1 + next(24)) * 0x1000;
         let prot = next(8) as u32;
         match next(8) {
             0 => {
-                // mmap with MAP_FIXED, half the time of a file the app wrote.
+                // A mapping, half the time of a file the app wrote.
                 if w.space.refuses(start, end, prot) {
                     refused += 1;
                 } else {
@@ -857,9 +849,10 @@ fn random_operations_keep_every_invariant() {
                 }
             }
             7 => {
-                // The signal gate is written, in the runtime's page only.
-                assert!(w.gate(), "the trampoline page is the runtime's");
-                gates += 1;
+                // The clock is set, in its own page only.
+                assert!(w.set_clock(), "the clock page is there");
+                assert_eq!(w.clock(), TIME);
+                clocks += 1;
             }
             1 | 2 => {
                 if w.space.protect(start, end, prot) == Err(EACCES) {
@@ -867,7 +860,7 @@ fn random_operations_keep_every_invariant() {
                 }
             }
             3 => {
-                // munmap, as the system call does it.
+                // UNMAP, as the call does it.
                 if w.space.pinned(start, end) {
                     refused += 1;
                 } else {
@@ -891,8 +884,8 @@ fn random_operations_keep_every_invariant() {
                 assert_eq!(ok, vma::permits(&w.space.vmas, start, 3, PROT_WRITE));
             }
             _ => {
-                let want = w.space.brk_start + next(32) * 0x1000;
-                w.space.set_brk(&mut w.k, &mut w.pool, want);
+                let there = w.read(start, 3).is_some();
+                assert_eq!(there, vma::permits(&w.space.vmas, start, 3, 7));
             }
         }
         w.check();
@@ -904,33 +897,30 @@ fn random_operations_keep_every_invariant() {
     }
     assert!(refused > 500, "the policy was exercised ({refused} refusals)");
     assert!(executable_faults > 5, "code was run ({executable_faults} fetch faults served)");
-    assert!(file_maps > 200 && gates > 1000, "file mappings ({file_maps}) and the gate ({gates}) were exercised");
+    assert!(file_maps > 200 && clocks > 1000, "file mappings ({file_maps}) and the clock ({clocks}) were exercised");
 }
 
 /// The bypass the first version of the policy allowed: a read-only file
-/// mapping placed with MAP_FIXED in a 64 KiB page that holds code is filled
+/// mapping placed in a 64 KiB page that holds code is filled
 /// by the runtime and the hardware runs it, with no fault to check anything.
 #[test]
 fn nothing_an_app_maps_lands_in_an_executable_page() {
     let (mut w, _) = started(2, Layout::fixed());
-    w.space.add(STUBS, STUBS + 0x10000, RX);
-    assert!(w.gate());
     // The code is 0x20000..0x2a000; its page runs to 0x30000. Every way in:
-    // beside the code, over part of it, over the trampoline page, any protection.
+    // beside the code, over part of it, over the clock page, any protection.
     let attempts = [
         (0x2a000, 0x2b000), (0x2f000, 0x30000), (0x2f000, 0x31000), (0x1f000, 0x21000), (0x22000, 0x23000),
-        (0x21000, 0x30000), (STUBS + 0x1000, STUBS + 0x2000), (STUBS, STUBS + 0x10000), (STUBS - 0x1000, STUBS + 0x1000),
-        (STUBS + 0xf000, STUBS + 0x11000), (vma::STUBS_BASE, vma::USER_TOP),
+        (0x21000, 0x30000), (CLOCK + 0x1000, CLOCK + 0x2000), (CLOCK, CLOCK + 0x10000), (CLOCK - 0x1000, CLOCK + 0x1000),
+        (CLOCK + 0xf000, CLOCK + 0x11000), (CLOCK, vma::USER_TOP),
     ];
     for (start, end) in attempts {
         for prot in 0..8 {
-            assert!(w.space.refuses(start, end, prot), "mmap({start:#x}..{end:#x}, prot {prot}) must be refused");
+            assert!(w.space.refuses(start, end, prot), "{start:#x}..{end:#x} with rights {prot} must be refused");
         }
-        // Even if a caller forgot the policy, file contents do not go there.
-        assert!(!w.space.poke(&mut w.k, &mut w.pool, start, &[SHELLCODE; 16]), "poke at {start:#x}");
+        // Even if a caller forgot the policy, file contents do not go into code.
+        assert!(start >= CLOCK - 0x1000 || !w.space.poke(&mut w.k, &mut w.pool, start, &[SHELLCODE; 16]), "poke at {start:#x}");
     }
     assert!(!w.space.poke(&mut w.k, &mut w.pool, 0x20d90, &[SHELLCODE; 4]), "over the code itself");
-    assert!(!w.space.poke(&mut w.k, &mut w.pool, STUBS + 64, &[SHELLCODE; 8]));
     assert_eq!(w.read(0x20d90, 4).unwrap(), [0x22; 4]);
     w.no_app_bytes_in_executable_pages();
     // Replacing every bit of code in a page is allowed, and the new page is
@@ -946,48 +936,43 @@ fn nothing_an_app_maps_lands_in_an_executable_page() {
     w.no_app_bytes_in_executable_pages();
 }
 
-/// The trampoline page stays the runtime's: an app that could unmap or
-/// replace it would choose what its signal gate, fork helper and vDSO run,
-/// and the runtime's writes would go to a page the app no longer holds.
+/// The clock page stays where it is: an app that could unmap or replace it
+/// would have the runtime write the time into memory of the app's choosing.
 #[test]
-fn the_trampoline_page_cannot_be_freed_or_replaced() {
+fn the_clock_page_cannot_be_freed_or_replaced() {
     let mut seed = 7;
     let layout = Layout::random(&random_bytes(&mut seed));
-    let stubs = layout.stubs;
+    let clock = layout.clock;
+    let mut none = world();
+    assert!(!none.set_clock(), "no program yet: nothing is written");
     let (mut w, _) = started(2, layout);
-    assert!(!w.gate(), "no region yet: nothing is written");
-    w.space.add(stubs, stubs + 0x10000, RX);
-    assert!(w.gate());
-    assert_eq!(sys::at(stubs), Some((false, true)));
-    assert_eq!(w.gate_words(), signal64::GATE);
+    assert!(w.set_clock());
+    assert_eq!(sys::at(clock), Some((false, false)));
     let (free, used) = (w.pool.available(), w.space.usage().0);
     assert!(used > 4);
-    // munmap of every candidate page (the system call refuses; `remove`
-    // itself also leaves the page), MAP_FIXED over it, mprotect.
-    assert!(w.space.pinned(vma::STUBS_BASE, vma::USER_TOP) && w.space.pinned(stubs + 0xf000, stubs + 0x10000));
-    assert!(!w.space.pinned(stubs - 0x1000, stubs) && !w.space.pinned(stubs + 0x10000, stubs + 0x11000));
-    w.space.remove(&mut w.k, &mut w.pool, vma::STUBS_BASE, vma::USER_TOP);
-    w.space.remove(&mut w.k, &mut w.pool, stubs + 0x1000, stubs + 0x2000);
+    // Every place it could have unmapped (the call refuses; `remove` itself
+    // also leaves the page), another mapping over it, other rights for it.
+    assert!(w.space.pinned(vma::CLOCK_BASE, vma::USER_TOP) && w.space.pinned(clock + 0xf000, clock + 0x10000));
+    assert!(!w.space.pinned(clock - 0x1000, clock) && !w.space.pinned(clock + 0x10000, clock + 0x11000));
+    w.space.remove(&mut w.k, &mut w.pool, vma::CLOCK_BASE, vma::USER_TOP);
+    w.space.remove(&mut w.k, &mut w.pool, clock + 0x1000, clock + 0x2000);
     w.space.remove(&mut w.k, &mut w.pool, 0, u64::MAX);
-    assert_eq!(w.pool.available() - free, used - 1, "the program's pages were freed, the trampoline page was not");
+    assert_eq!(w.pool.available() - free, used - 1, "the program's pages were freed, the clock page was not");
     assert_eq!(w.space.usage().0, 1);
-    assert_eq!(sys::at(stubs), Some((false, true)));
-    assert_eq!(w.space.vmas, [Vma { start: stubs, end: stubs + 0x10000, prot: RX }]);
+    assert_eq!(sys::at(clock), Some((false, false)));
+    assert_eq!(w.space.vmas, [Vma { start: clock, end: clock + 0x10000, prot: R }]);
     for prot in 0..8 {
-        assert!(w.space.refuses(stubs, stubs + 0x10000, prot));
-        assert_eq!(w.space.protect(stubs, stubs + 0x10000, prot), Err(EACCES));
-        assert_eq!(w.space.protect(stubs + 0x1000, stubs + 0x2000, prot), Err(EACCES));
+        assert!(w.space.refuses(clock, clock + 0x10000, prot));
+        assert_eq!(w.space.protect(clock, clock + 0x10000, prot), Err(EACCES));
+        assert_eq!(w.space.protect(clock + 0x1000, clock + 0x2000, prot), Err(EACCES));
     }
-    // System calls cannot write it either, and the runtime's words are as it wrote them.
-    let gate = stubs + signal64::GATE_OFFSET;
-    assert!(!w.write(stubs, b"x") && !w.space.writable(stubs, 1));
-    assert!(!w.write(gate, &[SHELLCODE; 4]) && !w.space.poke(&mut w.k, &mut w.pool, gate, &[SHELLCODE; 4]));
-    assert_eq!(w.gate_words(), signal64::GATE);
-    w.no_app_bytes_in_executable_pages();
+    // A call cannot write it for the app either: it says what it did.
+    assert!(!w.write(clock, b"x") && !w.space.writable(clock, 1) && !w.fault(clock, Access::Write));
+    assert_eq!(w.clock(), TIME);
     w.check();
 }
 
-/// getrandom checks its whole buffer before writing any of it.
+/// RANDOM checks its whole buffer before writing any of it.
 #[test]
 fn writable_checks_the_whole_range() {
     let mut w = world();
@@ -1224,14 +1209,8 @@ fn seed_needs_enough_credited_jitter() {
     assert!(drbg.seeded() && !drbg.hardware);
 }
 
-// ---- the Linux ABI cluster: PT_INTERP, fork, the signal gate (procmgr.rs) ----
-
-fn musl_like_loader(code_with_data: bool) -> Vec<u8> {
-    let code_at = if code_with_data { 0x1000 } else { 0x10000 };
-    elf(3, code_at + 0x100, &[(0, vec![0x41; 0x200], 0x200, 4), (code_at, vec![0x42; 0x400], 0x400, 5), (0x20000, vec![0x43; 0x40], 0x2000, 6)])
-}
-/// The auxiliary vector of the initial stack at `sp`: past argc, argv and envp.
-fn aux(w: &mut World, sp: u64) -> Vec<(u64, u64)> {
+/// What a program starts with after its arguments and settings: keys and values.
+fn start_words(w: &mut World, sp: u64) -> Vec<(u64, u64)> {
     let word = |w: &mut World, at: u64| u64::from_le_bytes(w.read(at, 8).unwrap().try_into().unwrap());
     let mut at = sp + 8 + 8 * (word(w, sp) + 1);
     while word(w, at) != 0 {
@@ -1241,101 +1220,12 @@ fn aux(w: &mut World, sp: u64) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     loop {
         let (k, v) = (word(w, at), word(w, at + 8));
-        if k == 0 {
+        if k == native_ops::START_END {
             return out;
         }
         out.push((k, v));
         at += 16;
     }
-}
-
-#[test]
-fn a_dynamic_program_starts_in_musls_loader() {
-    let main = with_loader(3, 0x10010, &[(0, vec![0x11; 0x100], 0x100, 4), (0x10000, vec![0x22; 0x100], 0x100, 5), (0x20000, vec![0x33; 0x10], 0x1000, 6)], Some("/lib/ld-musl-aarch64.so.1"));
-    let ld = musl_like_loader(false);
-    let layout = Layout::random(&[0x5a; 24]);
-    let mut w = world();
-    let args = [String::from("/apps/dyn")];
-    let loaded = load(&mut w.space, &mut w.k, &mut w.pool, &main, Some(&ld), &args, &[], [1; 16], layout).unwrap();
-    let a = aux(&mut w, loaded.sp);
-    let get = |key| a.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap();
-    let ld_base = get(7);
-    assert!(ld_base >= vma::MMAP_BASE && ld_base < layout.mmap_top && ld_base & 0xffff == 0, "AT_BASE {ld_base:#x} in the mmap area");
-    assert_eq!(loaded.entry, ld_base + 0x10100, "the thread starts in the loader");
-    assert_eq!(get(9), layout.pie_base + 0x10010, "AT_ENTRY is the program's");
-    assert_eq!((get(3), get(4), get(5)), (layout.pie_base + EHDR as u64, PHDR as u64, 5), "AT_PHDR is the program's");
-    // Both images' code is read-execute, their data read-write, nothing both.
-    assert_eq!(sys::at(ld_base + 0x10000), Some((false, true)));
-    assert_eq!(sys::at(ld_base + 0x20000), Some((true, false)));
-    assert_eq!(sys::at(layout.pie_base + 0x10000), Some((false, true)));
-    assert_eq!(w.read(ld_base + 0x10000, 4).unwrap(), vec![0x42; 4]);
-    assert!(!vma::mixed(&w.space.vmas));
-    // The heap follows the program, not the loader.
-    assert!(w.space.brk_start >= layout.pie_base + 0x21000 && w.space.brk_start < vma::MMAP_BASE);
-}
-
-#[test]
-fn a_static_program_keeps_at_base_zero() {
-    let (mut s, l) = started(3, Layout::random(&[0x5a; 24]));
-    assert_eq!(aux(&mut s, l.sp).iter().find(|(k, _)| *k == 7).map(|(_, v)| *v), Some(0));
-}
-
-#[test]
-fn a_dynamic_program_needs_a_proper_loader() {
-    let main = with_loader(3, 0x10010, &[(0, vec![0x11; 0x100], 0x100, 4), (0x10000, vec![0x22; 0x100], 0x100, 5)], Some("/lib/ld-musl-aarch64.so.1"));
-    let try_load = |ld: Option<&[u8]>| {
-        let mut w = world();
-        load(&mut w.space, &mut w.k, &mut w.pool, &main, ld, &[], &[], [0; 16], Layout::fixed()).map(|_| ()).err()
-    };
-    assert!(try_load(None).unwrap().contains("dynamic loader"));
-    assert_eq!(try_load(Some(&musl_like_loader(true))), Some("code shares a 64 KiB page with data"), "the loader obeys W^X too");
-    assert_eq!(try_load(Some(&program(2))), Some("/lib/ld-musl-aarch64.so.1 is not a dynamic loader"), "not position-independent");
-    assert_eq!(try_load(Some(&main)), Some("/lib/ld-musl-aarch64.so.1 is not a dynamic loader"), "a loader with an interpreter");
-    for other in ["/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-armhf.so.1"] {
-        let main = with_loader(3, 0x10010, &[(0x10000, vec![0x22; 0x100], 0x100, 5)], Some(other));
-        let mut w = world();
-        assert!(load(&mut w.space, &mut w.k, &mut w.pool, &main, Some(&musl_like_loader(false)), &[], &[], [0; 16], Layout::fixed()).is_err(), "{other}");
-    }
-}
-
-#[test]
-fn fork_copies_owned_memory_and_drops_device_pages() {
-    let (mut w, _) = started(2, Layout::fixed());
-    assert!(w.write(0x39cf0, b"parent"));
-    // A device page (the screen surface): mapped, not the app's to copy.
-    w.space.add(0x5000_0000, 0x5001_0000, RW);
-    let device = w.pool.take().unwrap();
-    w.space.map(&mut w.k, &w.pool, 0x5000_0000, device, false).unwrap();
-    let mut child = Space::new(&mut w.k, 2).unwrap();
-    let before = w.pool.available();
-    w.space.fork_into(&mut child, &mut w.k, &mut w.pool).unwrap();
-    let (owned, _) = w.space.usage();
-    assert_eq!(before - w.pool.available(), owned, "one new page per page the parent owns");
-    assert_eq!(child.brk, w.space.brk);
-    assert_eq!(child.layout, w.space.layout);
-    assert!(child.find(0x5000_0000).is_none(), "the device region is not the child's");
-    assert_eq!(child.vmas.len() + 1, w.space.vmas.len());
-    let mut got = [0u8; 6];
-    assert!(child.read(&mut w.k, &mut w.pool, 0x39cf0, &mut got));
-    assert_eq!(&got, b"parent");
-    assert!(child.write(&mut w.k, &mut w.pool, 0x39cf0, b"child!"));
-    assert_eq!(w.read(0x39cf0, 6).unwrap(), b"parent".to_vec(), "the parent keeps its own copy");
-    // The child's code is executable and was made visible to instruction fetch.
-    let text = sys::HW.with(|h| h.borrow().unifies.len());
-    assert!(text > 0);
-}
-
-#[test]
-fn fork_without_pool_room_fails_cleanly() {
-    // Out of pool pages: an error, and the caller destroys the half-made child.
-    let mut w2 = world();
-    load(&mut w2.space, &mut w2.k, &mut w2.pool, &program(2), None, &[], &[], [0; 16], Layout::fixed()).unwrap();
-    while w2.pool.available() > 1 {
-        w2.pool.take();
-    }
-    let mut c2 = Space::new(&mut w2.k, 3).unwrap();
-    assert!(w2.space.fork_into(&mut c2, &mut w2.k, &mut w2.pool).is_err());
-    c2.destroy(&mut w2.k, &mut w2.pool);
 }
 
 // ---- the frame ledger (system/procmgr/frames.rs): one address space per pool page ----
@@ -1455,46 +1345,22 @@ fn a_held_page_off_the_free_list_comes_back_once_its_holder_lets_go() {
 }
 
 #[test]
-fn fork_never_copies_into_a_page_another_space_holds() {
+fn the_ledger_follows_a_program_to_its_end() {
     let (mut w, _) = started(2, Layout::fixed());
-    // Another app X holds page P, and P is wrongly on the free list as well
-    // (the stale give-back the ledger is there for), at the front.
-    let mut x = Space::new(&mut w.k, 3).unwrap();
-    x.add(SHARED, SHARED + sys::PAGE as u64, RW);
-    let p = w.pool.take().unwrap();
-    x.map(&mut w.k, &w.pool, SHARED, p, true).unwrap();
-    w.pool.give_back(p);
-    let mut child = Space::new(&mut w.k, 2).unwrap();
-    w.space.fork_into(&mut child, &mut w.k, &mut w.pool).expect("fork passes over the held page and succeeds");
-    assert_eq!(procmgr::ledger().owner(p), x.pd, "X keeps its page");
-    assert_eq!(mappings_of(p), 1);
-    // None of the parent's bytes reached X's page.
-    let page = unsafe { core::slice::from_raw_parts(pool::page_va(p) as *const u8, sys::PAGE) };
-    assert!(page.iter().all(|&b| b == 0), "the forking app's data was copied into another app's page");
-    // And X letting go later puts it back exactly once.
-    let before = w.pool.available();
-    x.destroy(&mut w.k, &mut w.pool);
-    assert_eq!(w.pool.available(), before + 1);
-}
-
-#[test]
-fn the_ledger_follows_fork_and_exit() {
-    let (mut w, _) = started(2, Layout::fixed());
-    let mut child = Space::new(&mut w.k, 2).unwrap();
-    w.space.fork_into(&mut child, &mut w.k, &mut w.pool).unwrap();
-    let (parent_pages, child_pages) = (w.space.usage().0, child.usage().0);
-    assert_eq!(parent_pages, child_pages);
-    assert_eq!(procmgr::ledger().held_by(w.space.pd), parent_pages);
-    assert_eq!(procmgr::ledger().held_by(child.pd), child_pages, "the child holds its own copies, none of the parent's");
-    child.destroy(&mut w.k, &mut w.pool);
-    assert_eq!(procmgr::ledger().held_by(child.pd), 0, "an app that ended holds nothing");
-    assert_eq!(procmgr::ledger().held_by(w.space.pd), parent_pages);
+    let mut other = Space::new(&mut w.k, 2).unwrap();
+    load(&mut other, &mut w.k, &mut w.pool, &program(2), &[], &[], Layout::fixed()).unwrap();
+    let (pages, others) = (w.space.usage().0, other.usage().0);
+    assert_eq!(procmgr::ledger().held_by(w.space.pd), pages);
+    assert_eq!(procmgr::ledger().held_by(other.pd), others, "the same program again holds pages of its own");
+    other.destroy(&mut w.k, &mut w.pool);
+    assert_eq!(procmgr::ledger().held_by(other.pd), 0, "an app that ended holds nothing");
+    assert_eq!(procmgr::ledger().held_by(w.space.pd), pages);
     w.space.destroy(&mut w.k, &mut w.pool);
     assert_eq!(procmgr::ledger().held_by(w.space.pd), 0);
     assert_eq!(procmgr::ledger().refused, 0);
 }
 
-// ---- static PIE (the memres cluster): every shipped program is one ----
+// ---- static PIE: every shipped program is one ----
 
 /// A static position-independent executable as lld lays one out: the ELF
 /// headers and constants at 0 (in the first segment's file range, so the
@@ -1518,15 +1384,12 @@ fn a_static_pie_can_relocate_itself_wherever_it_lands() {
         bases.insert(base);
         let mut w = world();
         let args = [String::from("/apps/pie")];
-        let loaded = load(&mut w.space, &mut w.k, &mut w.pool, &image, None, &args, &[], [3; 16], layout).unwrap();
-        // What musl's rcrt1 reads to find itself: no loader (AT_BASE 0), its
-        // own program headers at their moved address, and they are the file's.
-        let a = aux(&mut w, loaded.sp);
-        let get = |key| a.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap();
-        assert_eq!(get(7), 0, "AT_BASE");
+        let loaded = load(&mut w.space, &mut w.k, &mut w.pool, &image, &args, &[], layout).unwrap();
+        // What the start code reads to find itself (apps/lib/native/src/start.rs):
+        // its own program headers at their moved address, and they are the file's.
+        let told = start_words(&mut w, loaded.sp);
         let table = EHDR..EHDR + 3 * PHDR;
-        assert_eq!((get(3), get(4), get(5)), (base + EHDR as u64, PHDR as u64, 3), "AT_PHDR, AT_PHENT, AT_PHNUM");
-        assert_eq!(get(9), base + 0x10010, "AT_ENTRY");
+        assert_eq!(told, [(START_HEADERS, base + EHDR as u64), (START_HEADER_COUNT, 3), (START_CLOCK, layout.clock)]);
         assert_eq!(loaded.entry, base + 0x10010);
         assert_eq!(w.read(base + EHDR as u64, table.len()).unwrap(), image[table].to_vec());
         // It then patches its data (relative relocations: the image's own
@@ -1544,7 +1407,6 @@ fn a_static_pie_can_relocate_itself_wherever_it_lands() {
         assert!(w.fault(loaded.entry, Access::Exec));
         assert!(!w.fault(base + 0x20010, Access::Exec) && !w.fault(base + 0x40, Access::Exec));
         assert!(!w.fault(0x10010, Access::Exec), "nothing is at the link address");
-        assert!(w.space.brk_start >= base + 0x23000 && w.space.brk_start < vma::MMAP_BASE);
         w.check();
         // The next start is a new address space on the same (stand-in) hardware.
         w.space.destroy(&mut w.k, &mut w.pool);
@@ -1560,7 +1422,7 @@ fn a_static_pie_can_relocate_itself_wherever_it_lands() {
 #[test]
 fn addresses_are_never_cut_to_32_bits() {
     let mut w = world();
-    let layout = Layout::random(&[0x5a; 24]);
+    let layout = Layout::random(&[0x5a; 20]);
     w.space.layout = layout;
     let high: u64 = 0x1234_4000_0000; // its low word is 0x4000_0000
     let alias = high & 0xffff_ffff;
@@ -1595,13 +1457,7 @@ fn addresses_are_never_cut_to_32_bits() {
     w.check();
     // Mapping: below the layout's top only.
     assert_eq!(w.space.map(&mut w.k, &w.pool, vma::USER_TOP, 9, false), Err(EACCES));
-    // mmap's search stays in the 64-bit mmap band, with room for 64 GiB.
+    // The search for a free range stays in its band, with room for 64 GiB.
     let at = w.space.free_range(64 << 30).unwrap();
     assert!(at >= vma::MMAP_BASE && at + (64 << 30) <= layout.mmap_top);
-    // The heap stops at the program band's top.
-    w.space.brk_start = code + 0x20000;
-    w.space.brk = w.space.brk_start;
-    let want = w.space.brk_start + 0x30000;
-    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, want), want);
-    assert_eq!(w.space.set_brk(&mut w.k, &mut w.pool, vma::MMAP_BASE + 1), want, "past the program band");
 }

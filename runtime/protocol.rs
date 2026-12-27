@@ -533,7 +533,7 @@ pub const CAMERA_PLATFORM: u32 = 0x4043;
 /// `Survey::report`, b"VIB2"). Any other value, or another board: INVALID.
 pub const CAMERA_DVDD: u32 = 0x4071;
 
-// Open Runtime. It hosts Linux-ABI apps (see runtime/open) and is Runtime's
+// Open Runtime. It hosts the apps (see runtime/open) and is Runtime's
 // client 9, an identity no catalog app uses. The launcher brings it to the
 // front with EXECUTE OPEN OPEN_APPS; while in front its frames reach the
 // screen through Display (below).

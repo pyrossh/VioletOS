@@ -320,17 +320,7 @@ pub fn validate_pie_elf(bytes: &[u8], arch: Arch) -> Result<(), OverlayError> {
             if !plan.pie {
                 return Err(OverlayError::UnsupportedElf("non-PIE executable"));
             }
-            if plan.interp {
-                return Err(OverlayError::UnsupportedElf("dynamic PT_INTERP not allowed (static PIE required)"));
-            }
-            let mut vmas = Vec::new();
-            for s in &plan.segs {
-                elf::region(&mut vmas, s, vma::PIE_BASE, vma::MMAP_BASE)
-                    .map_err(OverlayError::InvalidElf)?;
-            }
-            if vma::mixed(&vmas) {
-                return Err(OverlayError::InvalidElf("code shares a 64 KiB page with data"));
-            }
+            elf::regions(&plan, vma::PIE_BASE, vma::MMAP_BASE).map_err(OverlayError::InvalidElf)?;
             Ok(())
         }
     }

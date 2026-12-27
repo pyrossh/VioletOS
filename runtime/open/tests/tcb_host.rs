@@ -255,7 +255,7 @@ fn the_record_is_the_last_app_served() {
 
 #[test]
 fn an_app_caught_half_torn_down_is_reclaimed_not_closed() {
-    // execve takes the app out of the table while it replaces its image.
+    // Closing an app takes it out of the table before its memory is given back.
     let mut m = Model::booted(&[0, 4]);
     m.state.serve(4);
     m.apps[4] = false;

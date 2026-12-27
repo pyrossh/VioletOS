@@ -21,10 +21,13 @@ extern "C" {
     fn open_cores() -> u32;
     fn open_tcb_configure(tcb: u32, fault_ep: u32, cspace: u32, cspace_bits: u32, vspace: u32) -> i32;
     fn open_tcb_priority(tcb: u32, authority: u32, priority: u32) -> i32;
-    fn open_tcb_set_tls(tcb: u32, base: usize) -> i32;
+    fn open_tcb_write64(tcb: u32, resume: i32, words: *const u64) -> i32;
     fn open_tcb_suspend(tcb: u32) -> i32;
     fn open_tcb_resume(tcb: u32) -> i32;
     fn open_yield();
+    fn open_reply64(words: *const u64, length: u32);
+    fn open_send64(cap: u32, words: *const u64, length: u32);
+    fn open_receive64(ep: u32, block: i32, badge: *mut u64, words: *mut u64) -> u32;
     fn open_copy(dst: *mut u8, src: *const u8, n: u32);
     fn open_timer_arm(ticks: u32);
     fn open_timer_stop();
@@ -303,10 +306,7 @@ pub fn revoke(slot: u32) {
     unsafe { open_cnode_revoke(SLOT_CNODE, slot, CNODE_BITS) };
 }
 pub fn save_caller(slot: u32) -> Result<(), i32> {
-    check(unsafe { open_save_caller(SLOT_CNODE, slot, CNODE_BITS) })?;
-    // The caller's whole registers go with its reply (`send`).
-    calls::keep(slot);
-    Ok(())
+    check(unsafe { open_save_caller(SLOT_CNODE, slot, CNODE_BITS) })
 }
 pub fn tcb_configure(tcb: u32, fault_ep: u32, cspace: u32, cspace_bits: u32, vspace: u32) -> Result<(), i32> {
     check(unsafe { open_tcb_configure(tcb, fault_ep, cspace, cspace_bits, vspace) })?;
@@ -391,6 +391,9 @@ pub fn cores() -> u32 {
     n
 }
 
+/// Where the next receive's Reply object lives (MCS; see sel4.c).
+pub const SLOT_REPLY: u32 = 31;
+
 /// Put `tcb` on scheduling context `sc` in `tier`; with `fault_ep` (a
 /// capability in this CSpace) the first time, 0 to change tier later. A
 /// tier's core that does not exist folds onto the ones that do.
@@ -404,12 +407,6 @@ pub fn tcb_schedule(tcb: u32, sc: u32, fault_ep: u32, tier: Tier) -> Result<(), 
 pub fn move_cap(dest: u32, src: u32) -> Result<(), i32> {
     check(unsafe { open_cnode_move(SLOT_CNODE, dest, CNODE_BITS, src, CNODE_BITS) })
 }
-/// Where the next receive's Reply object lives (MCS; see sel4.c).
-pub const SLOT_REPLY: u32 = 31;
-
-pub fn tcb_set_tls(tcb: u32, base: u64) -> Result<(), i32> {
-    check(unsafe { open_tcb_set_tls(tcb, word(base)?) })
-}
 pub fn tcb_suspend(tcb: u32) {
     unsafe { open_tcb_suspend(tcb) };
 }
@@ -417,201 +414,89 @@ pub fn tcb_resume(tcb: u32) {
     unsafe { open_tcb_resume(tcb) };
 }
 
+pub const FAULT_CAPABILITY: u32 = 1;
 pub const FAULT_UNKNOWN_SYSCALL: u32 = 2;
 pub const FAULT_USER_EXCEPTION: u32 = 3;
 pub const FAULT_VM: u32 = 5;
 /// MCS: a thread ran out of budget with a timeout handler (none are set).
 pub const FAULT_TIMEOUT: u32 = 0x105;
-/// MR layout of an unknown-syscall fault: x0..x7, FaultIP, SP_EL0, ELR_EL1, SPSR_EL1, number.
+/// Where the message of an unknown-syscall fault (a `svc #0`) has its address.
 pub const MR_FAULT_IP: usize = 8;
-pub const MR_SP: usize = 9;
-pub const MR_CPSR: usize = 11;
-pub const MR_SYSCALL: usize = 12;
 
+/// A fault or message: its words whole, as the thread's registers have them.
 pub struct Received {
     pub label: u32,
     pub length: u32,
     pub badge: u32,
-    pub mrs: [u32; 16],
+    pub mrs: [u64; 16],
+}
+
+/// What a thread that called or faulted gets back (../arch/native_ops.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The call's result.
+    Result(u64),
+    /// Nothing was done: the thread makes the call again.
+    Again,
+    /// To a fault: the access again.
+    Resume,
+}
+impl Answer {
+    pub fn result(r: i32) -> Answer {
+        Answer::Result(i64::from(r) as u64)
+    }
+    pub fn words(self) -> ([u64; 2], usize) {
+        match self {
+            Answer::Result(v) => ([v, 0], 2),
+            Answer::Again => ([0, 1], 2),
+            Answer::Resume => ([0, 0], 0),
+        }
+    }
+}
+/// Answer the thread whose call or fault was received last.
+pub fn reply(answer: Answer) {
+    let (w, n) = answer.words();
+    unsafe { open_reply64(w.as_ptr(), n as u32) }
+}
+/// Answer the thread waiting on the saved reply `cap`.
+pub fn send(cap: u32, answer: Answer) {
+    let (w, n) = answer.words();
+    unsafe { open_send64(cap, w.as_ptr(), n as u32) }
 }
 pub fn receive(block: bool) -> Received {
-    calls::receive(block)
-}
-pub use calls::{native, reply, send, set_result, show, waiting, wide, widened};
-
-/// The runtime answers calls in 32-bit words, but a thread's
-/// registers are 64-bit, and Linux returns from a call with every register
-/// but x0 as it was. So each fault is received whole and kept: what the
-/// dispatcher was shown (`show`, the call translated by ../arch/enter64.rs)
-/// and the 64-bit words it came from. An answer word the runtime left as
-/// shown goes back as the thread had it; one it changed goes back as that
-/// 32-bit value. x0 of an answered system call is always its result
-/// (enter64::widen): the whole address for a call that answers one
-/// (`set_result`: mmap, brk). A saved reply keeps its call's words until it
-/// is sent.
-mod calls {
-    use super::{receive64, reply64, send64, Received, SLOT_FAULT_EP};
-    use alloc::collections::BTreeMap;
-
-    const WORDS: usize = 16;
-    #[derive(Clone, Copy)]
-    struct Call {
-        syscall: bool,
-        wide: [u64; WORDS],
-        shown: [u32; WORDS],
-        /// An address answer: its 32-bit form, and the whole value.
-        result: Option<(u32, u64)>,
-        /// A native app's call (../arch/native.rs): answered in two words.
-        native: bool,
-    }
-    const NONE: Call = Call { syscall: true, wide: [0; WORDS], shown: [0; WORDS], result: None, native: false };
-    // One thread serves every fault, and no caller keeps a reference.
-    static mut CURRENT: Call = NONE;
-    static mut SAVED: BTreeMap<u32, Call> = BTreeMap::new();
-    fn current() -> &'static mut Call {
-        unsafe { &mut *core::ptr::addr_of_mut!(CURRENT) }
-    }
-    fn saved() -> &'static mut BTreeMap<u32, Call> {
-        unsafe { &mut *core::ptr::addr_of_mut!(SAVED) }
-    }
-
-    pub fn receive(block: bool) -> Received {
-        let w = receive64(block);
-        let mut r = Received { label: w.label, length: w.length, badge: w.badge as u32, mrs: [0; 16] };
-        for (n, v) in r.mrs.iter_mut().enumerate() {
-            *v = w.mrs[n] as u32;
-        }
-        *current() = Call { syscall: w.label == super::FAULT_UNKNOWN_SYSCALL, wide: w.mrs, shown: r.mrs, result: None, native: false };
-        let _ = SLOT_FAULT_EP;
-        r
-    }
-    /// The fault being served, in full.
-    pub fn wide() -> [u64; WORDS] {
-        current().wide
-    }
-    /// The message being served is a native app's call, which `wide` has as a
-    /// fault's words (arch/native.rs `message`).
-    pub fn native(wide: [u64; WORDS]) {
-        *current() = Call { syscall: true, wide, shown: wide.map(|v| v as u32), result: None, native: true };
-    }
-    /// The 32-bit words the dispatcher is given for it.
-    pub fn show(mrs: &[u32; 16]) {
-        current().shown = *mrs;
-    }
-    /// The call being served answers the whole address `whole`, which the
-    /// dispatcher's 32-bit words carry as `low`.
-    pub fn set_result(low: u32, whole: u64) {
-        current().result = Some((low, whole));
-    }
-    pub fn keep(slot: u32) {
-        saved().insert(slot, *current());
-    }
-    fn widen(call: &Call, mrs: &[u32], out: &mut [u64; WORDS]) -> usize {
-        super::super::arch::enter64::widen(call.syscall, &call.wide, &call.shown, mrs, call.result, out)
-    }
-    /// The words that go to the thread, in `out`, and how many.
-    fn answer(call: &Call, mrs: &[u32], out: &mut [u64; WORDS]) -> usize {
-        if !call.native {
-            return widen(call, mrs, out);
-        }
-        let two = super::super::arch::native::answer(&call.wide, &call.shown, mrs, call.result);
-        out[..2].copy_from_slice(&two);
-        2
-    }
-    pub fn reply(mrs: &[u32]) {
-        let mut out = [0u64; WORDS];
-        let n = answer(current(), mrs, &mut out);
-        reply64(&out[..n]);
-    }
-    /// The 64-bit words an answer of `mrs` would give the thread waiting on
-    /// saved reply `cap` (None: the call being served), without sending it.
-    pub fn widened(cap: Option<u32>, mrs: &[u32]) -> [u64; WORDS] {
-        let call = match cap {
-            Some(c) => saved().get(&c).copied().unwrap_or(NONE),
-            None => *current(),
+    let (mut badge, mut mrs) = (0u64, [0u64; 16]);
+    let info = unsafe { open_receive64(SLOT_FAULT_EP, block as i32, &mut badge, mrs.as_mut_ptr()) };
+    let mut label = info >> 16;
+    // MCS adds a timeout fault before the VM fault, which moves its label.
+    if badge != 0 && mcs() {
+        label = match label {
+            6 => FAULT_VM,
+            5 => FAULT_TIMEOUT,
+            l => l,
         };
-        let mut out = [0u64; WORDS];
-        widen(&call, mrs, &mut out);
-        out
     }
-    /// The words of the call waiting on saved reply `cap`, as it made it.
-    pub fn waiting(cap: u32) -> [u64; WORDS] {
-        saved().get(&cap).map_or([0; WORDS], |c| c.wide)
-    }
-    pub fn send(cap: u32, mrs: &[u32]) {
-        let call = saved().remove(&cap).unwrap_or(NONE);
-        let mut out = [0u64; WORDS];
-        let n = answer(&call, mrs, &mut out);
-        send64(cap, &out[..n]);
-    }
+    Received { label, length: info & 0xffff, badge: badge as u32, mrs }
 }
-/// The kernel's whole thread context (runtime/arch `Context`, 36 words) and
-/// fault messages, in full 64-bit words (sel4.c).
-mod wide {
-    extern "C" {
-        fn open_tcb_write64(tcb: u32, resume: i32, regs: *const u64) -> i32;
-        fn open_tcb_read64(tcb: u32, regs: *mut u64) -> i32;
-        fn open_receive64(ep: u32, block: i32, badge: *mut u64, mrs: *mut u64) -> u32;
-        fn open_reply64(mrs: *const u64, length: u32);
-        fn open_send64(cap: u32, mrs: *const u64, length: u32);
-    }
-    use super::super::arch::{Context, CONTEXT_WORDS};
-    use super::{check, mcs, FAULT_TIMEOUT, FAULT_VM, SLOT_FAULT_EP};
-    pub fn tcb_read_context(tcb: u32) -> Result<Context, i32> {
-        let mut c = Context { words: [0; CONTEXT_WORDS] };
-        check(unsafe { open_tcb_read64(tcb, c.words.as_mut_ptr()) })?;
-        Ok(c)
-    }
-    pub fn tcb_write_context(tcb: u32, resume: bool, c: &Context) -> Result<(), i32> {
-        check(unsafe { open_tcb_write64(tcb, resume as i32, c.words.as_ptr()) })
-    }
-    /// A fault or message with its words whole: label, length, badge, MRs.
-    pub struct Received64 {
-        pub label: u32,
-        pub length: u32,
-        pub badge: u64,
-        pub mrs: [u64; 16],
-    }
-    pub fn receive64(block: bool) -> Received64 {
-        let mut r = Received64 { label: 0, length: 0, badge: 0, mrs: [0; 16] };
-        let info = unsafe { open_receive64(SLOT_FAULT_EP, block as i32, &mut r.badge, r.mrs.as_mut_ptr()) };
-        r.label = info >> 16;
-        // MCS adds a timeout fault before the VM fault, which moves its label.
-        if r.badge != 0 && mcs() {
-            r.label = match r.label {
-                6 => FAULT_VM,
-                5 => FAULT_TIMEOUT,
-                l => l,
-            };
-        }
-        r.length = info & 0xffff;
-        r
-    }
-    pub fn reply64(mrs: &[u64]) {
-        unsafe { open_reply64(mrs.as_ptr(), mrs.len() as u32) }
-    }
-    pub fn send64(cap: u32, mrs: &[u64]) {
-        unsafe { open_send64(cap, mrs.as_ptr(), mrs.len() as u32) }
-    }
+/// A thread's registers, whole (runtime/arch `Context`; sel4.c).
+pub fn tcb_write_context(tcb: u32, resume: bool, c: &super::arch::Context) -> Result<(), i32> {
+    check(unsafe { open_tcb_write64(tcb, resume as i32, c.words.as_ptr()) })
 }
-#[allow(unused_imports)]
-pub use wide::*;
 pub fn yield_now() {
     unsafe { open_yield() }
 }
 
 /// The generic timer, which user mode may read directly.
 pub fn counter() -> u64 {
-    super::arch::counter()
+    super::arch::clock::counter()
 }
 pub fn counter_hz() -> u64 {
-    super::arch::counter_frequency().max(1)
+    super::arch::clock::frequency().max(1)
 }
 /// Seed the runtime's generator from timer jitter: the counter read after
 /// each yield to the other processes (how long a round of them takes varies
 /// with their work, interrupts, caches and the other cores). False, with a
 /// log line, if the jitter found is not enough; then no app starts and
-/// getrandom fails. Starting an app tries again.
+/// RANDOM fails. Starting an app tries again.
 pub fn entropy_collect(drbg: &mut super::entropy::Drbg) -> bool {
     let (samples, bits) = super::entropy::gather(drbg, &mut || {
         yield_now();
@@ -631,8 +516,8 @@ pub fn entropy_boot() -> super::entropy::Drbg {
     drbg
 }
 
-/// CLOCK_MONOTONIC. AArch64 apps' vDSO computes the same from the same
-/// counter and frequency (arch/vdso64.rs `ns`), without a system call.
+/// Nanoseconds since the counter started. Apps compute the same from the same
+/// counter and frequency (arch/clock.rs `ns`), without a call.
 pub fn now_ns() -> u64 {
-    super::arch::vdso64::ns(counter(), counter_hz())
+    super::arch::clock::ns(counter(), counter_hz())
 }

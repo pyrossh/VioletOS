@@ -64,10 +64,10 @@ Seven files of the Open Runtime are **not** built here: `mod.rs`, `syscall.rs`, 
 Stand-ins take their place: the same decisions called in the same order, each function naming the one it follows. Some of them are copies of shipped glue, not just calls (guard.rs `subject`, `gate_open`, `fd_write_error`; syscall.rs `fault_signal`'s classification; trusted_ui.rs `caller`, `ui_tick` with its SYNC, prompt and events, `bt_prompt` and its EV_ANSWER branch (the gate itself is bluetooth.rs `prompt_gate`, shipped), `ui_sys`, and data.rs's boot `unlock`; mod.rs's touch poll in `display_touch`), so a change to the shipped copy is not seen here. docs/test-map.md lists each property that rests on one.
 
 - [open/mod.rs](open/mod.rs): `Runtime`, with the fields the shipped `impl Runtime` blocks use. `manifest.rs` is built unchanged against it.
-- [open/front.rs](open/front.rs): the system call dispatch. A scripted app issues real Linux ARM call numbers with pointers into its own memory (a real `procmgr::Space`).
+- [open/front.rs](open/front.rs): the calls' dispatch. A scripted app makes the calls of native_ops.rs with addresses in its own memory (a real `procmgr::Space`).
 - [open/trusted_ui.rs](open/trusted_ui.rs) and [open/life.rs](open/life.rs): the Open Runtime's side of the trusted UI, calling the shipped Display (each phone has a Storage on a 1 MiB disk that a reboot keeps; `/data`'s files are kept beside it, `Persisted`, and held back until the passcode opens the volume); `lifecycle.rs` applied to running apps. The band, the lock screen, the pad, the prompts and the touch routing are the shipped Display's, not a stand-in.
 
-So a host test proves the decisions and how they combine. It cannot prove that `syscall.rs` calls them. That is what the one QEMU test is for: [targets/qemu/test_system.py](../../targets/qemu/test_system.py) (`make test-system`) runs the real dispatch, real page tables, real signal delivery and one real slot switch across a reboot.
+So a host test proves the decisions and how they combine. It cannot prove that `syscall.rs` calls them. That is what the one QEMU test is for: [targets/qemu/test_system.py](../../targets/qemu/test_system.py) (`make test-system`) runs the real dispatch, real page tables and one real slot switch across a reboot.
 
 When a file leaves that list (its fixed addresses go behind a function), add it to `shipped!` in `open/mod.rs` and delete its stand-in.
 
@@ -102,11 +102,11 @@ fn an_app_cannot_read_settings_networks() {
 | --- | --- |
 | `Image::new().app(name, manifest).file(path, bytes)` | The boot image. `Image::bare()` has no Home. |
 | `World::boot(image)`, `w.reboot()`, `w.shutdown()` + `World::boot_with(image, kept, seed)` | Power on; restart on the same `/data`; a boot with a chosen seed for the random generator. |
-| `w.open_app(name)`, `w.start(path, caller)`, `w.fork(parent)`, `w.front(Some(i))`, `w.install(name, manifest)`, `w.uninstall(name)` | Run apps: from Home, by another app, a child process, an Agent-installed app. |
-| `w.app(i).open / read_file / write_file / stat / unlink / rename / mkdir / listdir / socket / mmap / mprotect / munmap / brk / sigaction / kill` | Linux system calls by app `i`. `Ok(value)` or `Err(errno)`. |
-| `w.app(i).syscall(number, [r0..r5])` | A raw call. `w.app(i).string(offset, "text")` puts an argument in the app's memory. |
+| `w.open_app(name)`, `w.start(path, caller)`, `w.again(i)`, `w.front(Some(i))`, `w.install(name, manifest)`, `w.uninstall(name)` | Run apps: from Home, by another app, closed and opened again, an Agent-installed app. |
+| `w.app(i).open / read / write / read_file / write_file / truncate / stat / unlink / rename / mkdir / listdir / socket / map / map_file / protect / unmap / random / exit` | Calls by app `i`. `Ok(value)` or `Err(errno)`. |
+| `w.app(i).call(ops::MAP, n, [a, b, c])` | A raw call ([native_ops.rs](../../runtime/arch/native_ops.rs)). `w.app(i).string(offset, "text")` puts an argument in the app's memory. |
 | `w.app(i).sys("consent mic")` | A `/dev/violet/sys` command and its answer. |
-| `w.app(i).touch(address, Access::Write)` | The app reads, writes or runs memory: `Ok`, a signal to its handler, or the status it was ended with. |
+| `w.app(i).touch(address, Access::Write)` | The app reads, writes or runs memory: `Ok`, or the status it was ended with. |
 | `w.advance_secs(n)`, `w.advance_ms(n)` | Time passes; the runtime's loop runs throughout. |
 | `w.tap(x, y)`, `w.finger(x, y, down)`, `w.enter("1357")`, `w.answer_prompt(true)` | The touch controller, read by Display first. `tap` returns the app that got the touch. |
 | `w.present(i, colour)`, `w.screen.pixel(x, y)`, `crate::display::with(\|d, board\| ...)` | What the app draws (into the Open Runtime's surface, then `SCREEN_SHOW`; Display's answer code), what the panel shows, and Display itself (`d.tick(board)` is a pass of Display's own timer, with no call from the Open Runtime). |

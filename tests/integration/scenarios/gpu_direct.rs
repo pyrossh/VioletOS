@@ -772,7 +772,7 @@ fn a_game_that_goes_gives_its_surface_back() {
             let shows = g.shows();
             match how {
                 "exit" => g.p.w.rt.end(me.app, 0),
-                "close" => assert_eq!(g.p.w.rt.call(me.app, 6, [me.fd as u64, 0, 0, 0, 0, 0]), 0),
+                "close" => assert_eq!(g.p.w.rt.call(me.app, ops::CLOSE, me.fd as u32, [0; 3]), 0),
                 "focus" => g.p.w.front(Some(g.p.other)),
                 _ => {
                     g.p.put(me, me.at + 512, &[me.target, 0]);

@@ -3,16 +3,16 @@
 //! The runtime has no page cache: a mapping is the app's own pages, read
 //! from the file when it is mapped. Two rules keep it the file all the same:
 //!
-//! 1. Whatever is written to the file (write, pwrite, a truncation, another
+//! 1. Whatever is written to the file (a write, a truncation, another
 //!    mapping's write-back) is copied into every mapping of it at once
 //!    (`written`, `cut`). So a mapping differs from its file only where its
 //!    own process wrote into it and has not written back.
-//! 2. Write-back (`sync`: msync, munmap, the process's end) sends exactly
+//! 2. Write-back (`sync`: SYNC, UNMAP, the app's end) sends exactly
 //!    those bytes, and by rule 1 they reach the other mappings too.
 //!
-//! So a write-back never puts an old byte over a newer one. What remains
-//! unlike Linux: what a process writes into a mapping is seen by read() and
-//! by other mappings only after its write-back.
+//! So a write-back never puts an old byte over a newer one. What
+//! remains: what a program writes into a mapping is seen by READ and by
+//! other mappings only after its write-back.
 //!
 //! Everything here is plain: the app's memory and the file are the caller's
 //! (`Mem`, `Store`), so the host tests run it over the shipped file bridge
@@ -75,7 +75,7 @@ pub fn cut(maps: &[(usize, Map)], ino: u64, size: u64, mem: &mut impl Mem) {
 
 /// Write-back of [from, to) of process `who`: where a writable mapping of
 /// its differs from the file, those bytes go to the file and to the file's
-/// other mappings; never past the file's end (as on Linux). At most `piece`
+/// other mappings; never past the file's end. At most `piece`
 /// bytes a request. False if the file refused some (the owner's quota, a
 /// full volume, a fault).
 pub fn sync(maps: &[(usize, Map)], who: usize, from: Va, to: Va, piece: usize, mem: &mut impl Mem, store: &mut impl Store) -> bool {

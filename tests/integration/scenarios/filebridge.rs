@@ -668,11 +668,11 @@ fn an_open_file_outlives_its_name_and_a_rename_over_it() {
     assert_eq!(rt.fs.list_as(&Who::RUNTIME, "/data").len(), 1);
 }
 
-/// The memory of the test's processes, as mapsync.rs sees an app's.
+/// The memory of the test's apps, as mapsync.rs sees an app's.
 #[derive(Default)]
 struct Memory(std::collections::BTreeMap<(usize, u64), u8>);
 impl Memory {
-    /// mmap: the file's bytes are read in, as syscall.rs `mmap` does.
+    /// The file's bytes are read in, as syscall.rs `map_file` does.
     fn map(&mut self, who: usize, start: u64, len: u64, h: u64, offset: u64) -> (usize, fb::mapsync::Map) {
         let bytes = fb::data::hread(h, offset, len as usize).unwrap();
         for k in 0..len {
@@ -814,9 +814,7 @@ fn a_shared_mapping_written_back_keeps_what_was_written_to_the_file_since() {
     fb::data::hclose(h);
 }
 
-/// What the emulator's abi64 app does to one file (targets/qemu64/test-apps/
-/// abi64/main.rs `file_progress`), at the bridge: a write that crosses the
-/// old 16 MiB bound is taken whole.
+/// A write that crosses the old 16 MiB bound is taken whole.
 #[test]
 fn a_write_across_the_old_16_mib_bound_is_taken_whole() {
     let (rt, _b) = fb::phone_with(16 * 2048, vec![notes()]);

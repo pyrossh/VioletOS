@@ -7,13 +7,12 @@
 //! - a page is held by at most one address space at a time, so no page is
 //!   ever mapped in two apps (a page index that is stale, or simply wrong,
 //!   is refused instead of quietly joining two apps' memory). The one
-//!   exception is a page of a shared memory object (memfd_create, which
-//!   procmgr.rs keeps for the Open Runtime): its owner is SHARED, never an
-//!   address space, so `claim` refuses it, and only `map_shared` maps it,
-//!   counting its mappings in every space. Such a page goes back to the pool
+//!   exception is a page of an object (server.rs `object`): its owner is
+//!   SHARED, never an address space, so `claim` refuses it, and only
+//!   `map_shared` maps it, counting its mappings in every space. Such a page goes back to the pool
 //!   once its object is gone (ORPHAN) and its last mapping is removed. A
-//!   page of a sealed file object (the read-only page cache of `/lib` and
-//!   sealed bundle files) is the same, owned by SEALED (SEALED_ORPHAN once
+//!   page of a sealed file object (the read-only page cache of immutable
+//!   files) is the same, owned by SEALED (SEALED_ORPHAN once
 //!   its object is gone), and counted apart (`sealed`);
 //! - only the apps' pages can be mapped: never the runtime's heap below them
 //!   or the unpacked system image above them;
@@ -30,7 +29,7 @@ const COUNT_BITS: u32 = 12;
 const COUNT: u32 = (1 << COUNT_BITS) - 1;
 /// Owners are capability slots of page directories, nonzero and below this.
 pub const OWNERS: u32 = 1 << (32 - COUNT_BITS);
-/// The owner of a live shared memory object's pages (not an address space:
+/// The owner of a live object's pages (not an address space:
 /// `claim` refuses it); the count is the page's mappings in all spaces.
 pub const SHARED: u32 = OWNERS - 1;
 /// A shared page whose object is gone: free with its last mapping.

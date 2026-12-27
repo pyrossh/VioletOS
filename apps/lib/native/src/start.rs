@@ -1,7 +1,8 @@
 //! From a native app's first instruction to its `main`.
 //!
 //! The process manager (system/procmgr/procmgr.rs `load_finish`) starts a
-//! program with its arguments, environment and auxiliary vector on the stack.
+//! program with its arguments, environment and a few facts on the stack
+//! (runtime/arch/native_ops.rs START_).
 //! It is a static position-independent executable at a random address, so it
 //! first adds that address to its own pointers; until then no code here may
 //! read one (no static, no call through a table).
@@ -37,9 +38,6 @@ const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
 const R_AARCH64_NONE: u64 = 0;
 const R_AARCH64_RELATIVE: u64 = 1027;
-const AT_PHDR: u64 = 3;
-const AT_PHNUM: u64 = 5;
-const AT_SYSINFO_EHDR: u64 = 33;
 
 /// An ELF64 program header.
 #[repr(C)]
@@ -117,11 +115,11 @@ unsafe fn run(sp: *const u64, base: u64) -> ! {
         }
         let mut aux = at.add(1) as *const [u64; 2];
         let (mut headers, mut count) = (ptr::null::<Header>(), 0);
-        while (*aux)[0] != 0 {
+        while (*aux)[0] != ops::START_END {
             match (*aux)[0] {
-                AT_PHDR => headers = (*aux)[1] as *const Header,
-                AT_PHNUM => count = (*aux)[1] as usize,
-                AT_SYSINFO_EHDR => crate::abi::set_clock_page((*aux)[1]),
+                ops::START_HEADERS => headers = (*aux)[1] as *const Header,
+                ops::START_HEADER_COUNT => count = (*aux)[1] as usize,
+                ops::START_CLOCK => crate::abi::set_clock_page((*aux)[1]),
                 _ => {}
             }
             aux = aux.add(1);

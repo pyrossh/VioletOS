@@ -18,11 +18,8 @@
 //!               low: its threads are suspended, its memory kept. It runs
 //!               again the moment it comes back to the front.
 //! Home is never frozen, nor closed to make room for another app (only when
-//! its own page fault finds nothing else to close). A child process (fork,
-//! posix_spawn) takes its state from the app that started it (`inherit`): a
-//! child of the app in front or of Home runs and is never closed for another.
-//! A frozen app runs no code at all: an answer to a call it is blocked in
-//! (a child's exit, a timer's signal, a futex) is held until it thaws, and a
+//! its own page fault finds nothing else to close). A frozen app runs no code at all: an answer to a call it is blocked in
+//! (a futex, a sleep) is held until it thaws, and a
 //! call that slipped in before the freeze runs again then (mod.rs `wake`).
 //! A Violet Shield freeze owns an app's threads while it lasts: such an app
 //! counts as Cached, is never parked or resumed here and is never closed for
@@ -36,9 +33,7 @@
 //! closes apps on demand (`pick_victim`): a launch or a fault by the app in
 //! front, Home or the agent from any class; a fault by an app behind only
 //! frozen or cached ones (`fault_victim`), so an app cannot rank itself
-//! Visible and evict the user's. Runtime heap short (pipe buffers and the
-//! like): the app holding the most of it, whatever its state, else a cached
-//! one (`heap_victim`); pipes are capped per pipe and per app (`pipe_room`).
+//! Visible and evict the user's. Runtime heap short: a frozen or cached one.
 //! Closing is exit status 137, logged with the reason, remembered for
 //! `memory`; the app starts again from scratch when opened.
 
@@ -125,33 +120,6 @@ pub struct Facts {
     pub left_ns: u64,
 }
 
-/// A child process's facts: its own (an audio stream, a Shield freeze, when
-/// it started) and those of `root`, the oldest ancestor still running, so a
-/// child of the app in front or of Home keeps running (a reason) and one of
-/// a cached app is cached with it.
-pub fn inherit(own: Facts, root: &Facts) -> Facts {
-    Facts {
-        front: false,
-        home: false,
-        reason: own.reason || root.front || root.home || root.reason,
-        shield: own.shield,
-        left_ns: own.left_ns.max(root.left_ns),
-    }
-}
-
-/// The oldest ancestor of `i` still in the table: `parent[n]` is n's
-/// parent's index, if it runs. Bounded, so a cycle cannot hang the loop.
-pub fn root_of(parent: &[Option<usize>], i: usize) -> usize {
-    let mut at = i;
-    for _ in 0..parent.len() {
-        match parent.get(at).copied().flatten() {
-            Some(p) if p != i && p < parent.len() => at = p,
-            _ => break,
-        }
-    }
-    at
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub enum Pressure {
     #[default]
@@ -198,8 +166,6 @@ pub struct Candidate {
     pub core: bool,
     pub audio: bool,
     pub used_ns: u64,
-    /// Runtime heap it holds (bytes in its pipes), for `heap_victim`.
-    pub heap: usize,
 }
 
 /// The order apps are closed in: 0 Frozen, 1 Cached, 2 a core app in the
@@ -228,47 +194,11 @@ pub fn pick_victim(apps: &[Option<Candidate>], max_class: u8) -> Option<usize> {
 
 /// A page fault the pool cannot serve: the app to close for it (the
 /// faulting app itself is `protected`). `privileged`: it is the app in front,
-/// Home, the agent or a child of one, and may close any app behind (up to
+/// Home or the agent, and may close any app behind (up to
 /// class 3). Any other app may close only frozen and cached ones; None: it
 /// gets no page and is closed itself.
 pub fn fault_victim(apps: &[Option<Candidate>], privileged: bool) -> Option<usize> {
     pick_victim(apps, if privileged { 3 } else { 1 })
-}
-
-/// Heap an app must hold to be closed for it before cached apps are.
-pub const HEAP_HOG: usize = 256 << 10;
-
-/// The runtime heap is short: the unprotected app holding the most of it
-/// (at least HEAP_HOG, in any class), else the usual frozen or cached one.
-pub fn heap_victim(apps: &[Option<Candidate>]) -> Option<usize> {
-    apps.iter()
-        .enumerate()
-        .filter_map(|(i, c)| c.as_ref().filter(|c| c.heap >= HEAP_HOG && class(c).is_some()).map(|c| (i, c.heap)))
-        .max_by_key(|&(_, h)| h)
-        .map(|(i, _)| i)
-        .or_else(|| pick_victim(apps, 1))
-}
-
-/// Bytes one pipe holds at most (Linux's default capacity).
-pub const PIPE_CAP: usize = 64 << 10;
-/// Past this much in all its pipes, an app's pipes hold one page each.
-pub const APP_PIPE_SOFT: usize = 512 << 10;
-/// An app's pipes hold no more than this in all (the runtime heap holds them).
-pub const APP_PIPE_HARD: usize = 1 << 20;
-/// Writes up to this size go into a pipe whole or not at all (POSIX PIPE_BUF).
-pub const PIPE_BUF: usize = 4096;
-
-/// How much of a `want`-byte write fits in a pipe holding `in_pipe` bytes,
-/// when the writer's pipes hold `app_total` in all. 0: the write waits (or
-/// EAGAIN, non-blocking).
-pub fn pipe_room(in_pipe: usize, app_total: usize, want: usize) -> usize {
-    let cap = if app_total >= APP_PIPE_SOFT { PIPE_BUF } else { PIPE_CAP };
-    let room = cap.saturating_sub(in_pipe).min(APP_PIPE_HARD.saturating_sub(app_total));
-    if want <= PIPE_BUF && room < want {
-        0
-    } else {
-        room.min(want)
-    }
 }
 
 /// An app's name as `memory` prints it: letters, digits, '.', '-' and '_'
@@ -500,40 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn children_follow_the_app_that_started_them() {
-        // A job started by the app in front runs however long it takes.
-        let front = Facts { front: true, left_ns: 0, ..Facts::default() };
-        let child = inherit(away(10 * S), &front);
-        assert_eq!(next_state(&child, 999 * S, Pressure::Critical), State::Visible);
-        assert!(!child.front && !child.home);
-        // So does one of Home.
-        assert_eq!(next_state(&inherit(away(0), &Facts { home: true, ..away(0) }), 999 * S, Pressure::Low), State::Visible);
-        // One of a cached app freezes with it, counted from the later of the two.
-        let cached = away(100 * S);
-        assert_eq!(next_state(&inherit(away(10 * S), &cached), 104 * S, Pressure::Normal), State::Visible);
-        assert_eq!(next_state(&inherit(away(10 * S), &cached), 115 * S, Pressure::Normal), State::Frozen);
-        // Its own audio stream is still its own reason.
-        assert_eq!(next_state(&inherit(Facts { reason: true, ..away(0) }, &cached), 999 * S, Pressure::Normal), State::Visible);
-        // A child's Shield freeze is its own.
-        assert!(inherit(Facts { shield: true, ..away(0) }, &front).shield);
-        assert!(!inherit(away(0), &Facts { shield: true, ..away(0) }).shield);
-    }
-
-    #[test]
-    fn root_is_the_oldest_running_ancestor() {
-        // 0 started 1, 1 started 2; 3 has no parent; 4 and 5 point at each other.
-        let parent = [None, Some(0), Some(1), None, Some(5), Some(4)];
-        assert_eq!(root_of(&parent, 2), 0);
-        assert_eq!(root_of(&parent, 1), 0);
-        assert_eq!(root_of(&parent, 0), 0);
-        assert_eq!(root_of(&parent, 3), 3);
-        let r = root_of(&parent, 4);
-        assert!(r == 4 || r == 5);
-        assert_eq!(root_of(&[Some(0)], 0), 0);
-        assert_eq!(root_of(&[Some(7)], 0), 0, "a parent outside the table is no parent");
-    }
-
-    #[test]
     fn a_background_fault_cannot_evict_visible_apps() {
         // The faulting app (protected) is a background app keeping itself
         // Visible with a TCP send and an audio fd; the others are the user's.
@@ -550,47 +446,6 @@ mod tests {
         assert_eq!(fault_victim(&[me, music, settings, c(State::Visible, 3)], true), Some(2));
         assert_eq!(fault_victim(&[me, music, c(State::Visible, 3)], true), Some(2));
         assert_eq!(fault_victim(&[me, music], true), Some(1));
-    }
-
-    #[test]
-    fn the_heap_hog_goes_first() {
-        let hog = |state, heap| Some(Candidate { heap, ..c(state, 50).unwrap() });
-        // A Visible app holding megabytes of pipe data, before an innocent cached one.
-        let apps = [c(State::Cached, 1), hog(State::Visible, 3 << 20), hog(State::Visible, 1 << 20), c(State::Frozen, 2)];
-        assert_eq!(heap_victim(&apps), Some(1));
-        // Below HEAP_HOG nobody is a hog: the usual frozen-then-cached order.
-        assert_eq!(heap_victim(&[c(State::Cached, 1), hog(State::Visible, HEAP_HOG - 1), c(State::Frozen, 2)]), Some(2));
-        assert_eq!(heap_victim(&[hog(State::Visible, HEAP_HOG - 1)]), None);
-        // Never the app in front, Home or a protected app, however much it holds.
-        let fg = hog(State::Foreground, 8 << 20);
-        let home = Some(Candidate { protected: true, ..hog(State::Visible, 8 << 20).unwrap() });
-        assert_eq!(heap_victim(&[fg, home]), None);
-        assert_eq!(heap_victim(&[fg, home, c(State::Cached, 1)]), Some(2));
-    }
-
-    #[test]
-    fn pipes_are_bounded() {
-        assert_eq!(pipe_room(0, 0, 10 << 20), PIPE_CAP, "a huge write takes what fits");
-        assert_eq!(pipe_room(PIPE_CAP - 10, 0, 100), 0, "a small write goes whole or waits");
-        assert_eq!(pipe_room(PIPE_CAP - 10, 0, 8192), 10);
-        assert_eq!(pipe_room(PIPE_CAP, 0, 1), 0);
-        assert_eq!(pipe_room(0, 0, 0), 0);
-        // Past the soft limit a pipe holds one page; at the hard limit nothing.
-        assert_eq!(pipe_room(0, APP_PIPE_SOFT, 1 << 20), PIPE_BUF);
-        assert_eq!(pipe_room(100, APP_PIPE_SOFT, 1 << 20), PIPE_BUF - 100);
-        assert_eq!(pipe_room(0, APP_PIPE_HARD - 100, 8192), 100);
-        assert_eq!(pipe_room(0, APP_PIPE_HARD - 100, 200), 0);
-        assert_eq!(pipe_room(0, APP_PIPE_HARD, 1), 0);
-        assert_eq!(pipe_room(0, APP_PIPE_HARD + 5, 1), 0);
-        // So one app holds at most APP_PIPE_HARD however many pipes it fills.
-        let (mut total, mut pipes) = (0, 0);
-        while pipes < 2000 {
-            let n = pipe_room(0, total, 1 << 20);
-            if n == 0 { break; }
-            total += n;
-            pipes += 1;
-        }
-        assert!(total <= APP_PIPE_HARD, "{}", total);
     }
 
     #[test]

@@ -45,7 +45,7 @@ pub const fn may_resume_mic(readers: u32, mode: u32, has_background_listener: bo
 }
 
 /// Whether a `Kind::Mic` descriptor has lost authorization and must fail reads
-/// with `EACCES` (and wake `poll`/`epoll` with error/hangup).
+/// with `EACCES` (and wake POLL with error/hangup).
 pub const fn mic_fd_revoked(revoked: bool, still_holds_mic_cap: bool) -> bool {
     revoked || !still_holds_mic_cap
 }

@@ -12,19 +12,19 @@
 //!   hold for any page size that regions are multiples of: `hardware` and
 //!   `union` take the page's range from the caller (procmgr.rs). With 4 KiB
 //!   pages a page holds one region, so it has exactly that region's rights.
-//! - Executable memory comes only from the program loader (and the runtime's
-//!   trampoline page). mmap and mprotect cannot create it and cannot make a
+//! - Executable memory comes only from the program loader. MAP and PROTECT
+//!   cannot create it (but for a JIT region, PROT_JIT) and cannot make a
 //!   region writable and executable.
 //! - A 64 KiB window (WINDOW, the largest hardware page the runtime has
 //!   used) that holds code holds nothing else. The loader refuses a program
-//!   that breaks this, and mmap, brk and mprotect cannot put any other region
+//!   that breaks this, and MAP and PROTECT cannot put any other region
 //!   (whatever its protection) in such a window, so nothing but the loader
 //!   ever fills one, whatever the page size.
 //! - The runtime copies to or from app memory only after `permits` (or
 //!   `buffer`, which also makes the copy's buffer) has checked the whole
-//!   range against the regions. A file write or ftruncate grows the file's
+//!   range against the regions. A file write or TRUNCATE grows the file's
 //!   contents only through `resize_file` (bounded, fallible).
-//! - mprotect may drop write from a program's PT_GNU_RELRO (it is never near
+//! - PROTECT may drop write from a program's PT_GNU_RELRO (it is never near
 //!   code): every static PIE does so before main (apps/lib/native/src/start.rs).
 use alloc::vec::Vec;
 
@@ -42,30 +42,28 @@ pub const PROT_EXEC: u32 = 4;
 /// between read+execute and read+write as often as the app likes, a page
 /// at a time, but are never writable and executable at once; the process
 /// manager unifies the caches whenever a page becomes executable
-/// (procmgr.rs `set`). Only the Open Runtime sets it (syscall.rs `mmap`).
+/// (procmgr.rs `set`). Only the Open Runtime sets it (syscall.rs `map`).
 pub const PROT_JIT: u32 = 0x10;
 
 /// App address-space layout: the fixed bounds the random layout stays
-/// within (the kernel gives user space 47 bits, runtime/arch
-/// USER_TOP). Sparse and wide: the PIE, its heap, mmap, the stack
-/// and the trampoline page each move within their own band, every band lies
+/// within (the kernel gives user space 47 bits). Sparse and wide: the
+/// program, the memory it maps, the stack and the clock page each move within their own band, every band lies
 /// above 4 GiB (so an address cut to 32 bits anywhere in the runtime faults
-/// instead of reaching other memory), and the mmap band leaves tens of TiB
-/// for the PROT_NONE reservations a JavaScript engine makes (LibJS reserves
+/// instead of reaching other memory), and the band for mapped memory leaves tens of TiB
+/// for the inaccessible reservations a JavaScript engine makes (LibJS reserves
 /// 64 GiB and more).
 pub const PIE_BASE: Va = 0x1000_0000_0000;
 pub const MMAP_BASE: Va = 0x2000_0000_0000;
 pub const MMAP_TOP: Va = 0x7000_0000_0000;
 pub const STACK_TOP: Va = 0x7ff0_0000_0000;
 pub const STACK_SIZE: Va = 8 << 20;
-/// The trampoline page (thread i starts at stubs + 8 * i) is one of these pages.
-pub const STUBS_BASE: Va = 0x7ff8_0000_0000;
-pub const STUBS_PAGES: Va = 4096;
+/// The clock page (../arch/clock.rs) is at the start of one of these windows.
+pub const CLOCK_BASE: Va = 0x7ff8_0000_0000;
+pub const CLOCK_PLACES: Va = 4096;
 /// Highest address an app may use.
 pub const USER_TOP: Va = 0x8000_0000_0000;
 /// Random bits of each band, in WINDOW steps.
 pub const PIE_BITS: u32 = 24;
-pub const BRK_BITS: u32 = 12;
 pub const MMAP_BITS: u32 = 28;
 pub const STACK_BITS: u32 = 22;
 /// The W^X policy's unit, and the layout's: 64 KiB.
@@ -206,13 +204,13 @@ pub fn buffer(vmas: &[Vma], va: Va, len: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// The largest in-memory file (/tmp, /data) a write or ftruncate may make.
+/// The largest in-memory file (/tmp, /data) a write or TRUNCATE may make.
 pub const FILE_MAX: u64 = 16 << 20;
 pub const EFBIG: i32 = -27;
 pub const ENOSPC: i32 = -28;
 
 /// Sizes a file's contents to `end` bytes, zero-filled: for a write ending
-/// there (`shrink` false: a file only grows) or an ftruncate (`shrink`
+/// there (`shrink` false: a file only grows) or a TRUNCATE (`shrink`
 /// true). `end` comes from the app's offset and length, so it is never
 /// trusted with the runtime's heap: EFBIG past FILE_MAX (no wrap, no cut to
 /// 32 bits), ENOSPC when the heap cannot hold it (the call fails; the runtime
@@ -246,7 +244,7 @@ pub fn page_up(v: Va) -> Va {
 
 /// The W^X policy for an app changing its own memory: whether giving
 /// [start, end) the protection `prot` is refused. `fresh` is a new mapping
-/// (mmap, brk); otherwise a change to regions that exist (mprotect).
+/// (MAP); otherwise a change to regions that exist (PROTECT).
 pub fn refuses(vmas: &[Vma], start: Va, end: Va, prot: u32, fresh: bool) -> bool {
     // A JIT region (fresh, or one whose 64 KiB windows hold nothing else):
     // any protection but writable and executable at once.
@@ -333,14 +331,13 @@ pub fn insert(vmas: &mut Vec<Vma>, start: Va, end: Va, prot: u32) {
     vmas.insert(at, Vma { start, end, prot });
 }
 
-/// The most regions one app may have (as Linux's vm.max_map_count, which
-/// is 65530 there): the process manager keeps every app's regions in its
+/// The most regions one app may have: the process manager keeps every app's regions in its
 /// own 8 MiB heap (system/procmgr/README.md), and twelve apps at this
 /// bound take about 2.4 MiB of it. A call that would go past it is ENOMEM.
 pub const MAX_REGIONS: usize = 8192;
 
-/// Whether [start, end) may change with `adds` new regions (mmap: 1;
-/// munmap, mprotect: 0) and the regions it splits at its ends, and stay
+/// Whether [start, end) may change with `adds` new regions (MAP: 1;
+/// UNMAP, PROTECT: 0) and the regions it splits at its ends, and stay
 /// within MAX_REGIONS.
 pub fn room(vmas: &[Vma], start: Va, end: Va, adds: usize) -> bool {
     let splits = vmas.iter().filter(|v| (v.start < start && v.end > start) || (v.start < end && v.end > end)).count();
@@ -348,7 +345,7 @@ pub fn room(vmas: &[Vma], start: Va, end: Va, adds: usize) -> bool {
 }
 
 /// Join neighbouring regions with the same protection (procmgr.rs, after
-/// mprotect and brk; the Open Runtime's copy of an app's regions does the
+/// PROTECT; the Open Runtime's copy of an app's regions does the
 /// same, runtime/open/memory.rs).
 pub fn merge(vmas: &mut Vec<Vma>) {
     let mut out: Vec<Vma> = Vec::with_capacity(vmas.len());
@@ -389,16 +386,14 @@ pub fn carve(vmas: &mut Vec<Vma>, start: Va, end: Va) {
 pub struct Layout {
     /// Load address of a position-independent executable (ET_DYN).
     pub pie_base: Va,
-    /// Distance from the end of the program to the start of the heap (brk).
-    pub brk_gap: Va,
-    /// mmap hands out addresses downward from here.
+    /// MAP hands out addresses downward from here.
     pub mmap_top: Va,
     pub stack_top: Va,
     /// Bytes left unused at the top of the stack.
     pub stack_pad: Va,
-    /// The trampoline page.
-    pub stubs: Va,
-    /// The program and its heap stay below here; mmap's area starts here.
+    /// The window with the clock page.
+    pub clock: Va,
+    /// The program stays below here; MAP's area starts here.
     pub mmap_base: Va,
     /// Highest address the app may use.
     pub user_top: Va,
@@ -407,26 +402,25 @@ pub struct Layout {
 impl Layout {
     /// The layout before randomization, for tests that need known addresses.
     pub const fn fixed() -> Layout {
-        Layout { pie_base: PIE_BASE, brk_gap: 0, mmap_top: MMAP_TOP, stack_top: STACK_TOP, stack_pad: 0, stubs: STUBS_BASE,
+        Layout { pie_base: PIE_BASE, mmap_top: MMAP_TOP, stack_top: STACK_TOP, stack_pad: 0, clock: CLOCK_BASE,
                  mmap_base: MMAP_BASE, user_top: USER_TOP }
     }
-    /// A layout from 24 random bytes, in WINDOW steps: 24 bits for the PIE
-    /// base, 12 for the heap gap, 28 for mmap, 22 for the stack (plus 8 bits
-    /// of 16-byte padding), and one of 4096 trampoline pages.
+    /// A layout from 20 random bytes, in WINDOW steps: 24 bits for the
+    /// program, 28 for what it maps, 22 for the stack (plus 8 bits of 16-byte
+    /// padding), and one of 4096 places for the clock page.
     pub fn random(bytes: &[u8]) -> Layout {
-        // Six little-endian words; a short slice leaves the rest zero.
-        let mut r = [0 as Va; 6];
+        // Five little-endian words; a short slice leaves the rest zero.
+        let mut r = [0 as Va; 5];
         for (word, b) in r.iter_mut().zip(bytes.chunks_exact(4)) {
             *word = Va::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
         }
         let steps = |v: Va, bits: u32| (v & ((1 << bits) - 1)) * WINDOW;
         Layout {
             pie_base: PIE_BASE + steps(r[0], PIE_BITS),
-            brk_gap: steps(r[1], BRK_BITS),
-            mmap_top: MMAP_TOP - steps(r[2], MMAP_BITS),
-            stack_top: STACK_TOP - steps(r[3], STACK_BITS),
-            stack_pad: (r[4] & 0xff) * 16,
-            stubs: STUBS_BASE + (r[5] % STUBS_PAGES) * WINDOW,
+            mmap_top: MMAP_TOP - steps(r[1], MMAP_BITS),
+            stack_top: STACK_TOP - steps(r[2], STACK_BITS),
+            stack_pad: (r[3] & 0xff) * 16,
+            clock: CLOCK_BASE + (r[4] % CLOCK_PLACES) * WINDOW,
             mmap_base: MMAP_BASE,
             user_top: USER_TOP,
         }

@@ -1164,8 +1164,7 @@ impl Runtime {
     /// What `may` needs to know about the caller of a /dev/violet/sys command.
     fn caller(&self, i: usize) -> sysui::Caller {
         let path = self.apps[i].as_ref().map_or("", |a| a.path.as_str());
-        // new_hash: written since boot, or another app's program started by
-        // an app (manifest.rs `exec_identity`), which is not that app.
+        // new_hash: written since boot.
         let image = self
             .apps[i]
             .as_ref()

@@ -221,7 +221,7 @@ pub fn close(slot: usize) {
     // A socket with bytes the server has not sent yet lingers, and is closed
     // once they are gone (a stream also once the peer has closed: it is shut
     // for sending, so the server sends them, then FIN), or after LINGER_NS
-    // (linger_tick). As on Linux, `send` then `close` (or exit) delivers
+    // (linger_tick). `send` then `close` (or exit) delivers
     // what was sent, a datagram included.
     let stream = matches!(get(slot, 1), CMD_CONNECT | CMD_ACCEPT);
     let state = get(slot, 3);

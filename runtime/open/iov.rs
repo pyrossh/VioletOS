@@ -1,7 +1,7 @@
-//! readv and writev (syscall.rs, system calls 145 and 146): the walk over
+//! READV and WRITEV (syscall.rs): the walk over
 //! the app's buffers, apart from the runtime so the host tests it
 //! (tests/iov_host.rs). One call takes at most IOV_MAX buffers (EINVAL past
-//! it, as Linux) and moves at most `slice` bytes in all (device.rs
+//! it) and moves at most `slice` bytes in all (device.rs
 //! RW_SLICE): the count comes back short and the rest is the next call's,
 //! served in turn with other apps' calls.
 use super::syscall::{EAGAIN, EFAULT, EINVAL};
@@ -10,7 +10,7 @@ pub const IOV_MAX: u32 = 1024;
 
 /// What the walk needs of the runtime.
 pub trait Vectored {
-    /// Buffer `k` of the app's iovec array: (base, len), the base a whole
+    /// Buffer `k` of the app's list: (base, len), the base a whole
     /// app address (runtime/open/vma.rs Va); None if the app
     /// cannot be read there.
     fn entry(&mut self, k: u32) -> Option<(u64, u32)>;

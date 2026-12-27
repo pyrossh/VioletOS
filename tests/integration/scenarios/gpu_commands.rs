@@ -63,9 +63,9 @@ fn one_app_turns_the_gpu_off(pass: bool) -> (u32, u32) {
     p.w.app(game).close(p.game.fd);
     p.after(5 * MS);
     let mut children = 0;
-    // One app in front, started once by a person. It forks by itself.
+    // One app in front, started once by a person: its other processes, one after the other.
     while p.ready_now() && children < 20 {
-        let child = p.w.fork(game);
+        let child = p.w.again(game);
         children += 1;
         let probe = p.w.app(child).open("/dev/violet/gpu", 2);
         match probe {
@@ -79,7 +79,7 @@ fn one_app_turns_the_gpu_off(pass: bool) -> (u32, u32) {
         if pass {
             // An app without any signed program: the structured calls alone.
             let fd = p.w.app(child).open("/dev/violet/gpu", 2).unwrap();
-            let at = p.w.app(child).mmap(0, 4096, 3, 0x22, -1).unwrap();
+            let at = p.w.app(child).map(4096, 3).unwrap();
             let mut g = Player { app: child, fd, at, client: 0, target: 0 };
             p.put(g, at, &[SIDE, SIDE, 0, 0]);
             assert_eq!(p.ioctl(g, CREATE_TARGET, at), 0);
@@ -90,6 +90,7 @@ fn one_app_turns_the_gpu_off(pass: bool) -> (u32, u32) {
             let r = p.ioctl(g, ioc(3, 0x86, 32), at);
             assert_ne!(r, 0);
         } else {
+            p.w.front(Some(child)); // only the app in front may load its program
             p.game = p.player(child, &signed_mesh(), 0);
             let thread = p.draw();
             hw(|h| h.trouble.hang = true);
@@ -129,7 +130,7 @@ fn descriptors_opened_early_do_not_get_round_the_ban() {
         match p.w.app(game).open("/dev/violet/gpu", 2) { Ok(fd) => fds.push(fd), Err(e) => { eprintln!("open {} refused {e}", fds.len()); break } }
     }
     let opened = fds.len();
-    let at = p.w.app(game).mmap(0, 4096, 3, 0x22, -1).unwrap();
+    let at = p.w.app(game).map(4096, 3).unwrap();
     let mut hangs = 0;
     for fd in fds {
         if !p.ready_now() { break }

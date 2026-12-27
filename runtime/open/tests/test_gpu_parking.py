@@ -1,10 +1,9 @@
 """Host test of how the Open Runtime parks a thread for the GPU and answers it.
 
 mod.rs, syscall.rs and device.rs do not build for a host. This takes the text
-of the functions a parked GPU ioctl passes through (`finish`, `interrupt`,
-`interruptible`, `next_handled`, `wake`, `gpu_tick`, `gpu_turns`, `Wait`
-itself) out of the shipped files and runs it as it is, with the shipped
-signal.rs, lifecycle.rs and gpu_lane.rs.
+of the functions a parked GPU ioctl passes through (`finish`, `wake`,
+`gpu_tick`, `gpu_turns`, `Wait` itself) out of the shipped files and runs it
+as it is, with the shipped lifecycle.rs and gpu_lane.rs.
 Only the kernel calls, the GPU's answers and app memory are fakes. The rest of
 the path is in tests/integration/scenarios/gpu_joined.rs."""
 from pathlib import Path
@@ -32,14 +31,12 @@ SOURCE = r'''
 extern crate alloc;
 use alloc::{rc::Rc, string::String, vec::Vec};
 use core::cell::RefCell;
-#[path = "ROOT/runtime/open/signal.rs"]
-mod signal;
 #[path = "ROOT/runtime/open/lifecycle.rs"]
 mod lifecycle;
 mod vma { pub type Va = u64; }
 use vma::Va;
 mod policy { #[derive(Clone)] pub struct Cap; }
-mod trusted_ui { pub const RESTART: i32 = i32::MIN; }
+mod trusted_ui { pub const RESTART: i32 = i32::MIN + 1; }
 mod memory { pub fn new_call() {} }
 mod contain { pub struct S; pub static STATE: S = S; impl S { pub fn serve(&self, i: usize) { super::did(format!("serve {i}")) } pub fn done(&self) {} } }
 mod syscall { pub const EFAULT: i32 = -14; }
@@ -76,24 +73,22 @@ fn did(s: impl Into<String>) { DID.with(|d| d.borrow_mut().push(s.into())) }
 fn done() -> Vec<String> { DID.with(|d| core::mem::take(&mut *d.borrow_mut())) }
 mod sys {
     use super::did;
-    pub const MR_SYSCALL: usize = 12;
+    #[derive(Clone, Copy, Debug)]
+    @ANSWER@
+    @ANSWERIMPL@
+    fn says(a: Answer) -> String { match a { Answer::Result(v) => (v as i64).to_string(), other => format!("{other:?}") } }
     pub fn mcs() -> bool { false }
     pub fn now_ns() -> u64 { 0 }
     pub fn save_caller(r: u32) -> Result<(), ()> { did(format!("saved {r}")); Ok(()) }
-    pub fn reply(m: &[u32; 9]) { did(format!("reply {}", m[0] as i32)) }
-    pub fn send(r: u32, m: &[u32]) { did(match m { [] => format!("restart {r}"), m => format!("answer {r}: {}", m[0] as i32) }) }
-    pub fn delete(_: u32) { panic!() }
-    pub fn waiting(_: u32) -> [u64; 16] { [0; 16] }
+    pub fn reply(a: Answer) { did(format!("reply {}", says(a))) }
+    pub fn send(r: u32, a: Answer) { did(format!("answer {r}: {}", says(a))) }
 }
 const EAGAIN: i32 = -11;
-const EINTR: i32 = -4;
 const PAGE_RESUME: i32 = i32::MIN;
-use signal::Info;
 use Outcome::*;
-mod abi64 { pub fn siginfo(_: &super::Info) -> [u8; 128] { [0; 128] } }
 
-struct Thread { alive: bool, tcb: u32, saved: [u32; 9], reply: Option<u32>, wait: Option<Wait>, deadline: Option<u64>, sig: signal::Thread<()> }
-struct App { threads: Vec<Thread>, sig: signal::Proc<()>, frozen: Option<()>, life: lifecycle::Life }
+struct Thread { alive: bool, tcb: u32, reply: Option<u32>, wait: Option<Wait>, deadline: Option<u64> }
+struct App { threads: Vec<Thread>, frozen: Option<()>, life: lifecycle::Life }
 struct Kernel(u32);
 impl Kernel {
     fn slot(&mut self) -> u32 { self.0 += 1; self.0 }
@@ -106,9 +101,6 @@ impl Runtime {
     fn wr(&mut self, i: usize, at: Va, b: &[u8]) -> bool { did(format!("write app {i} at {at:#x}: {b:?}")); self.writable }
     fn file_wait(&mut self, _: usize, _: usize) {}
     fn clear_motion_retry(&mut self) { did("motion") }
-    fn terminate(&mut self, _: usize, _: usize, _: u32, _: bool) { panic!() }
-    fn put_timespec(&mut self, _: usize, _: Va, _: u64, _: bool) {}
-    fn resume(&mut self, _: usize, _: usize, ctx: [u32; 9], _: Option<u32>) { did(format!("handler, then {}", ctx[0] as i32)) }
     /// syscall.rs `ioctl`, from the client's answer on.
     fn ioctl(client: Rc<RefCell<gpu::GpuClient>>, cmd: u32, answer: gpu::Answer, ptr: Va) -> Outcome {
         @MATCH@
@@ -117,17 +109,13 @@ impl Runtime {
 }
 #[derive(Clone)]
 @WAIT@
-@WAITIMPL@
 @OUTCOME@
 
-const USR1: u32 = 10;
 const PTR: Va = 0x7_0000_1000;
-fn phone(flags: u32) -> Runtime {
+fn phone() -> Runtime {
     let app = |_| {
-        let mut sig = signal::Proc::new(1);
-        sig.set_action(USR1, signal::Action { handler: 0x1000, flags, ..Default::default() });
-        let threads = (0..3).map(|n| Thread { alive: true, tcb: n, saved: [0; 9], reply: None, wait: None, deadline: None, sig: signal::Thread::new(0) }).collect();
-        Some(App { threads, sig, frozen: None, life: Default::default() })
+        let threads = (0..3).map(|n| Thread { alive: true, tcb: n, reply: None, wait: None, deadline: None }).collect();
+        Some(App { threads, frozen: None, life: Default::default() })
     };
     done();
     gpu::lane(|l| *l = gpu::gpu_lane::Lane::new());
@@ -135,16 +123,15 @@ fn phone(flags: u32) -> Runtime {
 }
 impl Runtime {
     fn t(&mut self, i: usize, slot: usize) -> &mut Thread { &mut self.apps[i].as_mut().unwrap().threads[slot] }
-    fn signal(&mut self, i: usize, slot: usize) { self.t(i, slot).sig.pending.push(Info { signo: USR1, code: 0, a: 0, b: 0, c: 0 }) }
     fn call(&mut self, i: usize, slot: usize, answer: gpu::Answer) {
         let client = Rc::new(RefCell::new(gpu::GpuClient(i as u32 * 10 + slot as u32)));
-        self.finish(i, slot, [0, 0, 0, 0, 0, 0, 0, 54, 0x2000], Runtime::ioctl(client, 1, answer, PTR));
+        self.finish(i, slot, Runtime::ioctl(client, 1, answer, PTR));
     }
     /// An ioctl as syscall.rs makes it.
     fn make(&mut self, i: usize, slot: usize, cmd: u32) {
         let client = Rc::new(RefCell::new(gpu::GpuClient(i as u32 * 10 + slot as u32)));
         let answer = client.borrow_mut().ioctl(self, i, cmd, PTR);
-        self.finish(i, slot, [0, 0, 0, 0, 0, 0, 0, 54, 0], Runtime::ioctl(client, cmd, answer, PTR));
+        self.finish(i, slot, Runtime::ioctl(client, cmd, answer, PTR));
     }
     /// The draw on the GPU ends; its thread is told.
     fn retired(&mut self) {
@@ -163,47 +150,8 @@ impl Runtime {
     }
 }
 
-/// With SA_RESTART or without, before the call waits or while it does.
-#[test] fn a_signal_never_ends_a_gpu_wait() {
-    for flags in [0, signal::SA_RESTART] {
-        for early in [true, false] {
-            for draw in [true, false] {
-                let mut rt = phone(flags);
-                if early { rt.signal(0, 1) }
-                rt.call(0, 1, if draw { gpu::Answer::Draw(7) } else { gpu::Answer::Turn(9) });
-                if !early { rt.signal(0, 1) }
-                rt.interrupt(0, 1);
-                assert_eq!(done(), ["saved 101"], "flags {flags:#x} early {early} draw {draw}");
-                assert!(rt.t(0, 1).wait.as_ref().is_some_and(|w| w.on_gpu()));
-                assert_eq!(rt.t(0, 1).sig.pending.len(), 1, "it is delivered after the call");
-            }
-        }
-    }
-    // The same signal does end a wait it may end.
-    let mut rt = phone(0);
-    rt.signal(0, 1);
-    rt.finish(0, 1, [0; 9], Block(Wait::Sleep, None));
-    assert_eq!(done(), ["handler, then -4"]);
-}
-
-/// A vfork child may wait for its draw, which is already made.
-#[test] fn a_vfork_child_waits_for_its_draw() {
-    let mut rt = phone(0);
-    rt.t(0, 1).sig.vfork = Some(Box::new(()));
-    rt.call(0, 1, gpu::Answer::Draw(7));
-    assert_eq!(done(), ["saved 101"]);
-    assert!(rt.ends(7, Ok([1; 8])));
-    assert!(done().contains(&"answer 101: 0".into()));
-    rt.call(0, 1, gpu::Answer::Turn(9));
-    assert_eq!(done(), ["saved 102"]);
-    let mut rt = phone(0);
-    rt.t(0, 1).sig.vfork = Some(Box::new(()));
-    rt.finish(0, 1, [0; 9], Block(Wait::Read { fd: 0, buf: 0, len: 0 }, None));
-    assert_eq!(done(), ["reply -11"]);
-}
-
 #[test] fn the_draws_own_thread_is_answered_and_then_the_others_go_on() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.call(1, 0, gpu::Answer::Turn(9));
     rt.call(1, 2, gpu::Answer::Draw(7));
     done();
@@ -220,7 +168,7 @@ impl Runtime {
 /// The thread whose draw ended has its next one queued already. The runtime
 /// makes the parked calls itself, before it hears of that.
 #[test] fn parked_calls_are_made_before_the_next_draw() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.make(0, 0, gpu::DRAW);
     rt.make(0, 1, gpu::DRAW);
     rt.make(1, 0, 3);
@@ -243,7 +191,7 @@ impl Runtime {
 
 /// A pass makes a few, and the loop does not sleep on the rest.
 #[test] fn a_pass_makes_eight_calls() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.make(0, 0, gpu::DRAW);
     for i in 0..3 { for slot in 1..3 { rt.make(i, slot, 3) } }
     for i in 1..3 { rt.make(i, 0, 3) }
@@ -265,7 +213,7 @@ impl Runtime {
 /// the thaw (`check_waiters` holds the lane for it). A thread that is gone
 /// has nothing made for it.
 #[test] fn frozen_and_ended_apps() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.make(0, 0, gpu::DRAW);
     rt.make(1, 0, 3);
     rt.make(2, 0, 4);
@@ -289,7 +237,7 @@ impl Runtime {
 
 /// The first thread of the first app has no special place in the search.
 #[test] fn a_frozen_app_in_the_first_slot() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.make(1, 0, gpu::DRAW);
     rt.make(0, 0, 3);
     rt.apps[0].as_mut().unwrap().life.state = lifecycle::State::Frozen;
@@ -304,7 +252,7 @@ impl Runtime {
 /// The runtime faulted inside a parked call and closed its app: `turns` had
 /// ended the hold, and `recover` takes it again for the others.
 #[test] fn a_fault_in_a_parked_call_leaves_nobody_waiting() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.make(0, 0, gpu::DRAW);
     rt.make(1, 0, 3);
     rt.make(2, 0, 4);
@@ -317,7 +265,7 @@ impl Runtime {
 }
 
 #[test] fn a_failed_draw_a_lost_page_and_a_frozen_app() {
-    let mut rt = phone(0);
+    let mut rt = phone();
     rt.call(0, 0, gpu::Answer::Draw(1));
     done();
     assert!(rt.ends(1, Err(-19)));
@@ -342,17 +290,18 @@ class ParkingTests(unittest.TestCase):
         self.assertIn('gpu::hold();', block('mod.rs', '    fn recover(&mut self'))
 
     def test_parked_gpu_calls(self):
-        methods = [('syscall.rs', '    fn ' + n + '(&') for n in ('finish', 'deliverable', 'next_handled', 'interrupted', 'interruptible', 'interrupt')]
+        methods = [('syscall.rs', '    fn ' + n + '(&') for n in ('finish',)]
         methods += [('mod.rs', '    pub fn wake(&mut self, index'), ('mod.rs', '    fn gpu_tick('), ('mod.rs', '    fn gpu_turns(')]
-        source = SOURCE.replace('@METHODS@', '\n'.join(block(*m) for m in methods).replace('super::abi64', 'abi64'))
+        source = SOURCE.replace('@METHODS@', '\n'.join(block(*m) for m in methods))
         source = source.replace('@MATCH@', block('syscall.rs', 'return match answer {').replace('super::gpu', 'gpu') + ';')
-        source = source.replace('@WAITIMPL@', block('mod.rs', 'impl Wait {')).replace('@WAIT@', block('mod.rs', 'pub enum Wait {'))
+        source = source.replace('@WAIT@', block('mod.rs', 'pub enum Wait {'))
         source = source.replace('@OUTCOME@', block('syscall.rs', 'pub enum Outcome {'))
+        source = source.replace('@ANSWER@', block('sys.rs', 'pub enum Answer {')).replace('@ANSWERIMPL@', block('sys.rs', 'impl Answer {'))
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 't.rs').write_text(source.replace('ROOT/', str(ROOT) + '/'))
             subprocess.run([resolve_rustc(), '--edition=2021', '--test', '--cfg', 'fogona_vulkan', p / 't.rs', '-o', p / 't'], check=True)
-            subprocess.run([p / 't', '--skip', 'signal::', '--skip', 'lifecycle::', '--skip', 'gpu::'], check=True, timeout=60)
+            subprocess.run([p / 't', '--skip', 'lifecycle::', '--skip', 'gpu::'], check=True, timeout=60)
 
     def test_the_loop_asks_before_it_sleeps_and_motion_asks_first(self):
         """What is only a matter of where a line stands in a function that cannot be run here."""
@@ -394,8 +343,6 @@ class ParkingTests(unittest.TestCase):
         launch = flat('mod.rs', '    pub(super) fn launch_with_preset(')
         self.assertEqual(launch.count('self.gpu_started('), 1)
         self.assertRegex(launch, r'self\.gpu_started\(index, caller\); Ok\(index\) }$')
-        execve = flat('syscall.rs', '    fn execve(')
-        self.assertLess(execve.index('gpu::close_owner(i)'), execve.index('self.retire(i)'))
 
 
 VSYNC = r'''

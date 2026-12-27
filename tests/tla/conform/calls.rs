@@ -6,7 +6,7 @@
 //! every call to it. The state is what kernel, process manager and Open Runtime have, read from there.
 pub use crate::memory::procmgr::elf;
 use crate::memory::sys::{Is, Object, HW};
-use crate::memory::{life as lifecycle, manager, server, signal, vma, SLICES};
+use crate::memory::{life as lifecycle, manager, native_ops, server, vma, SLICES};
 use crate::protocol::Message;
 use crate::value::{s, t, Value};
 use crate::Row;
@@ -21,9 +21,6 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 mod contain;
 #[path = "../../../runtime/open/memory.rs"]
 mod memory;
-#[allow(dead_code)]
-#[path = "../../../runtime/arch/native_ops.rs"]
-pub mod native_ops;
 #[path = "../../../runtime/open/sender.rs"]
 mod sender;
 use memory::Space;
@@ -38,7 +35,6 @@ thread_local! {
     static MANAGER: RefCell<(server::Server, Vec<u8>, Vec<u32>)> =
         RefCell::new((manager(PAGES), vec![0; memory::proto::WINDOW], vec![0; memory::proto::ST_WORDS]));
     /// The message being served: the words of its fault.
-    static WIDE: Cell<[u64; 2]> = const { Cell::new([0; 2]) };
     /// Storage has the next page.
     static READY: Cell<bool> = const { Cell::new(false) };
 }
@@ -73,15 +69,17 @@ mod sys {
     use super::*;
     pub use crate::memory::sys::{mcs, PAGE_BITS, SLOT_KERNEL, SLOT_REPLY};
     pub const PAGE_KIB: usize = 4;
+    pub const FAULT_CAPABILITY: u32 = 1;
     pub const FAULT_UNKNOWN_SYSCALL: u32 = 2;
-    pub const FAULT_USER_EXCEPTION: u32 = 3;
     pub const FAULT_VM: u32 = 5;
     pub const EVENT_PRIORITY: u32 = 150;
     pub struct Received {
         pub label: u32,
         pub badge: u32,
-        pub mrs: [u32; 16],
+        pub mrs: [u64; 16],
     }
+    pub const MR_FAULT_IP: usize = 8;
+    pub use super::Answer;
     #[derive(Clone, Copy)]
     pub struct Tier;
 
@@ -95,9 +93,6 @@ mod sys {
     pub fn now_ns() -> u64 {
         point();
         0
-    }
-    pub fn wide() -> [u64; 2] {
-        WIDE.get()
     }
     pub fn cores() -> u32 {
         2
@@ -131,7 +126,7 @@ mod sys {
             }
         })
     }
-    pub fn reply(_: &[u32]) {
+    pub fn reply(_: Answer) {
         call(|h| {
             let t = h.caller.take();
             h.answer(t)
@@ -144,7 +139,7 @@ mod sys {
             Ok(())
         })
     }
-    pub fn send(slot: u32, _: &[u32]) {
+    pub fn send(slot: u32, _: Answer) {
         call(|h| {
             let t = h.saved.remove(&slot);
             h.answer(t)
@@ -158,14 +153,7 @@ mod sys {
 /// What the Open Runtime has besides, as far as the functions cut out of it use it.
 mod arch {
     pub struct Context;
-    pub mod enter64 {
-        pub fn fault_address(word: u64) -> u64 {
-            word
-        }
-    }
-    pub mod native {
-        pub use super::super::native_ops as ops;
-    }
+    pub use crate::memory::native_ops;
 }
 mod bundle {
     /// The one bundle here has no table of its parts.
@@ -231,7 +219,7 @@ mod pool {
 }
 mod syscall {
     pub const EIO: i32 = -5;
-    pub struct Vfork;
+    pub use super::Call;
     pub fn tracing_faults(_: &str) -> bool {
         false
     }
@@ -275,12 +263,6 @@ impl Runtime {
     fn tier_of(&self, _: usize) -> sys::Tier {
         sys::Tier
     }
-    fn enter64(&mut self, _: usize, r: &sys::Received) -> Option<[u32; 16]> {
-        Some(r.mrs)
-    }
-    fn enter_native(&mut self, _: usize) -> Option<[u32; 16]> {
-        unreachable!("the programs here make their calls as faults")
-    }
     fn sync_twin_dirty(&mut self) {}
     fn file_wait(&mut self, _: usize, _: usize) {}
     fn update_pressure(&mut self, _: u64) {}
@@ -293,24 +275,8 @@ impl Runtime {
     fn hold_thread(&mut self, _: usize, _: usize) {
         unreachable!("nothing is frozen")
     }
-    fn fault_signal(&mut self, _: usize, _: usize, _: u32, _: vma::Va, _: Option<vma::Access>, _: u32) -> bool {
-        false
-    }
     fn start_home(&mut self, _: bool) {}
     fn show_home(&mut self) {}
-    // (no signals here)
-    fn deliverable(&self, _: usize, _: usize) -> bool {
-        false
-    }
-    fn interruptible(&self, _: usize, _: usize, _: &Wait) -> bool {
-        unreachable!()
-    }
-    fn interrupted(&mut self, _: usize, _: usize, _: [u32; 9]) -> Option<[u32; 9]> {
-        unreachable!()
-    }
-    fn resume(&mut self, _: usize, _: usize, _: [u32; 9], _: Option<u32>) {
-        unreachable!()
-    }
     fn wr32(&mut self, _: usize, _: vma::Va, _: u32) -> bool {
         unreachable!("no thread asked for that")
     }
@@ -319,31 +285,31 @@ impl Runtime {
     }
 
     /// A call that asks for one of the things of the model.
-    fn syscall(&mut self, i: usize, slot: usize, _: &[u32; 16]) {
+    fn syscall(&mut self, i: usize, slot: usize, _: syscall::Call) {
         let outcome = match std::mem::take(&mut self.asks).as_str() {
             "answer" => Done(0),
             "wait" => Block(Wait::Sleep, None),
             "exit" => self.exit_thread(i, slot),
             "end" => {
-                // exit_group
+                // (EXIT)
                 self.apps[i].as_mut().unwrap().exit_code = Some(0);
                 self.reap(i);
                 Gone
             }
             "thread" => {
                 let tid = self.pid();
-                Done(self.spawn64(i, tid, arch::Context).map_or_else(|e| e, |_| tid as i32))
+                Done(self.spawn(i, tid, arch::Context).map_or_else(|e| e, |_| tid as i32))
             }
             "start" => Done(self.start(1 - i).map_or_else(|e| e, |pid| pid as i32)),
             other => panic!("what is {other}?"),
         };
-        self.finish(i, slot, [0; 9], outcome);
+        self.finish(i, slot, outcome);
     }
     fn pid(&mut self) -> u32 {
         self.next_pid += 1;
         self.next_pid
     }
-    /// A program in slot `j`, in the order mod.rs `launch_with_preset` and fork go about it. It has a
+    /// A program in slot `j`, in the order mod.rs `launch_with_preset` goes about it. It has a
     /// file of a sealed bundle mapped, whose pages come from storage.
     fn start(&mut self, j: usize) -> Result<u32, i32> {
         if self.apps[j].is_some() {
@@ -358,7 +324,7 @@ impl Runtime {
         let pid = self.pid();
         self.apps[j] =
             Some(App { pid, name: "one".into(), path: "/apps/one".into(), space, threads: vec![], exit_code: None, frozen: None, life: Default::default() });
-        self.spawn64(j, pid, arch::Context)?;
+        self.spawn(j, pid, arch::Context)?;
         Ok(pid)
     }
 }
@@ -482,11 +448,11 @@ impl Phone {
             }
             asks => {
                 let (j, n) = place();
-                let mut r = sys::Received { label: sys::FAULT_UNKNOWN_SYSCALL, badge: 0, mrs: [0; 16] };
+                let mut r = sys::Received { label: native_ops::LABEL, badge: 0, mrs: [0; 16] };
                 if asks == "page" {
                     r.label = sys::FAULT_VM;
                     assert!(self.pages < FILE_PAGES);
-                    WIDE.set([0, FILE + self.pages * PAGE]);
+                    r.mrs[1] = FILE + self.pages * PAGE;
                     self.pages += 1;
                 }
                 self.rt.asks = asks.into();

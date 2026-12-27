@@ -5,9 +5,9 @@ use crate::call::{self, call, control};
 use crate::ops;
 use crate::thread;
 use core::ffi::{c_char, c_int, c_void};
-use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicU64, Ordering::*};
 
-#[path = "../../../../runtime/arch/vdso64.rs"]
+#[path = "../../../../runtime/arch/clock.rs"]
 #[allow(dead_code)]
 mod clock;
 
@@ -20,42 +20,32 @@ const CLOCK_MONOTONIC: i32 = 4;
 
 // ---- time ----
 
-/// Where the runtime keeps the counter's frequency and the wall clock for
-/// every app to read (vdso64.rs), or 0.
+/// Where the clock page is (clock.rs), or 0.
 static CLOCK: AtomicU64 = AtomicU64::new(0);
 
-/// `at`: what the program is started with as AT_SYSINFO_EHDR.
+/// `at`: what the program is started with as START_CLOCK.
 pub fn set_clock_page(at: u64) {
-    CLOCK.store(at - clock::VVAR_BYTES as u64, Relaxed);
+    CLOCK.store(at, Relaxed);
 }
 
 /// Nanoseconds since the counter started, and what to add for the time of day.
 fn now() -> (u64, u64) {
-    let (ticks, mut hz): (u64, u64);
-    unsafe {
-        core::arch::asm!("isb", "mrs {}, cntvct_el0", "mrs {}, cntfrq_el0", out(reg) ticks, out(reg) hz,
-                         options(nomem, nostack, preserves_flags));
-    }
+    let ticks = clock::counter();
+    let (mut hz, mut wall) = (0, 0);
     let page = CLOCK.load(Relaxed);
-    let mut wall = 0;
     if page != 0 {
-        let word = |at: usize| unsafe { ((page + at as u64) as *const u64).read_volatile() };
-        let sequence = unsafe { &*((page + clock::VVAR_SEQ as u64) as *const AtomicU32) };
-        loop {
-            let before = sequence.load(Acquire);
-            let (h, w) = (word(clock::VVAR_HZ), word(clock::VVAR_WALL));
-            fence(Acquire);
-            if before % 2 == 0 && sequence.load(Relaxed) == before {
-                if h != 0 {
-                    (hz, wall) = (h, w);
-                }
-                break;
+        (hz, wall) = loop {
+            match unsafe { clock::read(page as *const u8) } {
+                Some(data) => break data,
+                // The runtime is writing it.
+                None => unsafe { sys_yield() },
             }
-            // The runtime is writing it.
-            unsafe { sys_yield() };
-        }
+        };
     }
-    (clock::ns(ticks, (hz & 0xffff_ffff).max(1)), wall)
+    if hz == 0 {
+        hz = clock::frequency().max(1);
+    }
+    (clock::ns(ticks, hz), wall)
 }
 
 #[repr(C)]

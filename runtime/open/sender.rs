@@ -1,15 +1,14 @@
 //! Who a message on the Open Runtime's fault endpoint is from, and whether
 //! the kernel could have sent it.
 //!
-//! The kernel delivers an app thread's faults (its Linux calls among them)
-//! under the badge the process manager minted for that thread
+//! The kernel delivers an app thread's faults and its calls
+//! (../arch/native_ops.rs) under the badge the process manager minted for that thread
 //! (proto.rs `fault_badge`). The app holds those capabilities in its CNode,
 //! one per thread, with the send and grant-reply rights the kernel needs to
-//! deliver a fault and nothing more (proto.rs `FAULT_EP_RIGHTS`: it cannot
+//! deliver a fault, and the thread to call, and nothing more (proto.rs `FAULT_EP_RIGHTS`: it cannot
 //! receive there, so it never sees another app's calls). So a thread can
-//! still send a message of its own there (a native `svc` with the seL4
-//! call number in x7/r7), under its own badge or a sibling thread's, with
-//! any label and registers it likes.
+//! send any message there, under its own badge or a sibling thread's, with
+//! any label and words it likes, a fault's too.
 //!
 //! Such a message gets no more than a call of the app's own would: the
 //! badge names this app's threads only, every address in it is checked

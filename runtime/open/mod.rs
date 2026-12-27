@@ -1,21 +1,18 @@
-//! Open Runtime ("Runtime v2"): runs unmodified Linux ARM EABI programs on
-//! seL4. Each app is an seL4 address space whose threads have this process as
-//! their fault handler. A Linux `svc #0` is an unknown syscall to seL4, so it
-//! arrives here as a fault message; the reply carries the result. Page faults
-//! map memory on demand. Built-in apps keep using Runtime, which knows this
+//! Open Runtime ("Runtime v2"): runs apps on seL4. Each app is an seL4 address
+//! space whose threads call this process on their own endpoint
+//! (../arch/native_ops.rs) and have it as their fault handler: page faults map
+//! memory on demand. Built-in apps keep using Runtime, which knows this
 //! process as client 9 (OPEN_APPS).
 pub mod abi;
 mod app_api;
 #[cfg(target_os = "none")]
 mod credential_runtime;
-pub mod abi64;
-/// The AArch64 user ABI (runtime/arch), pure code.
+/// What is AArch64's, and what the apps share with this process.
 #[path = "../arch/mod.rs"]
 pub mod arch;
 pub mod contain;
 pub mod appstore;
 pub mod bundle;
-pub mod cmsg;
 // /data and its write-back to Storage are the file bridge's (component 29,
 // services/files), which datalink.rs asks.
 #[path = "datalink.rs"]
@@ -90,7 +87,6 @@ pub mod meter;
 pub mod waitset;
 pub mod vma;
 mod mapsync;
-pub mod signal;
 pub mod entropy;
 pub mod resume;
 /// App memory is the process manager's (component 27, system/procmgr):
@@ -140,8 +136,8 @@ pub const MAX_APPS: usize = memory::proto::SLOTS;
 // `frozen_seen` packs one bit per app slot into a u32.
 const _: () = assert!(MAX_APPS <= 32);
 /// `wake`'s result for a thread in Wait::Page: an empty answer to its
-/// fault (no system call result is this).
-pub const PAGE_RESUME: i32 = i32::MIN;
+/// fault (no call's result is this).
+pub const PAGE_RESUME: i32 = i32::MIN + 1;
 /// Pages one more app behind the front is budgeted in the pool: its two
 /// screen buffers and 2 MiB, for `app_limit`.
 const PER_APP_PAGES: usize = 2 * device::BUFFER_BYTES / sys::PAGE + 2 * sys::MIB_PAGES;
@@ -199,17 +195,12 @@ macro_rules! log {
 pub enum Wait {
     Futex { app: usize, addr: vma::Va },
     Sleep,
-    Poll { fds: Vec<(i32, i16)>, ptr: vma::Va, time64: bool },
-    Epoll { epfd: i32, events: vma::Va, max: u32 },
+    Poll { fds: Vec<(i32, i16)>, ptr: vma::Va },
     Read { fd: i32, buf: vma::Va, len: u32 },
-    /// recvfrom/recvmsg: a read whose source address goes to `name`
-    /// (`name_len`: the address of its length).
-    RecvFrom { fd: i32, buf: vma::Va, len: u32, name: vma::Va, name_len: vma::Va },
-    /// recvmsg: run again whole when bytes come, so the descriptors queued
-    /// with them and msg_controllen are answered too (sockets.rs `message_call`).
-    RecvMsg { fd: i32, msg: vma::Va, flags: u32 },
-    /// A blocking accept/accept4 on a listening socket (sockets.rs).
-    Accept { fd: i32, addr: vma::Va, len: vma::Va, flags: u32 },
+    /// RECEIVE: a read whose source address goes to `name` (0: nowhere).
+    RecvFrom { fd: i32, buf: vma::Va, len: u32, name: vma::Va },
+    /// A blocking ACCEPT on a listening socket (sockets.rs).
+    Accept { fd: i32, addr: vma::Va },
     /// A blocking write to /dev/violet/audio waiting for room in the ring.
     Audio { fd: i32, buf: vma::Va, len: u32 },
     /// A blocking connect, or a send waiting for room in the socket's ring.
@@ -217,18 +208,20 @@ pub enum Wait {
     Send { fd: i32, buf: vma::Va, len: u32 },
     /// Held by a Violet Shield freeze; answered with EACCES when the app thaws.
     Frozen,
+    /// Held while Violet Shield froze another program of the app's owner:
+    /// made again once none is (syscall.rs `family_frozen`).
+    Family,
     /// A call that finished while its app was frozen (lifecycle or Shield):
     /// answered with `result` once the app runs again (`wake`).
     Held { result: i32 },
-    /// fsync, fdatasync or sync: until the write-back has its scope on the
+    /// SYNC: until the write-back has its scope on the
     /// volume and committed (data.rs `fsync`), which the loop carries on
     /// between other calls.
     Sync { id: u32 },
     /// A read or write of an open /data file that Storage works on while
     /// the loop serves other calls (datalink.rs `submit`, job
-    /// `job`). `buf`: where a read's bytes go; `moves`: the descriptor's
-    /// offset follows (not pread or pwrite).
-    File { job: u32, fd: i32, buf: vma::Va, moves: bool },
+    /// `job`). `buf`: where a read's bytes go.
+    File { job: u32, fd: i32, buf: vma::Va },
     /// A present waiting for the panel to scan past its rows (scanout.rs);
     /// answers the write with `result`.
     Present { result: i32 },
@@ -240,39 +233,25 @@ pub enum Wait {
     /// up for it (trusted_ui.rs `pending`): run again once it is answered
     /// or withdrawn, when policy has the answer.
     Consent { cap: policy::Cap },
-    /// sched_yield: answered 0 at the end of this pass of the serve loop,
+    /// YIELD: answered 0 at the end of this pass of the serve loop,
     /// after every call already waiting for it (at once when there are
-    /// none), never interrupted. A thread spinning on it waits its turn
+    /// none). A thread spinning on it waits its turn
     /// instead of taking one round trip of the loop after another.
     Yield,
     /// A page fault waiting for its page's fill, which Storage reads while
     /// the loop serves on (memory.rs pagein.rs): answered (`PAGE_RESUME`)
     /// when it lands or fails, and the thread faults again. Never
-    /// interrupted, never timed out.
+    /// timed out.
     Page,
     /// The 0x8a ioctl whose draw is on the GPU: `gpu_tick` answers it, and
-    /// writes the fence and pixel into the structure at `ptr`. Never interrupted.
+    /// writes the fence and pixel into the structure at `ptr`.
     #[cfg(fogona_vulkan)]
     GpuDraw { token: u64, ptr: vma::Va },
     /// Another GPU ioctl made meanwhile: nothing of it was done. `gpu_turns`
     /// makes it once the GPU is free, the lowest `order` first. (The client,
-    /// not its descriptor: a vfork child has those only while it calls.)
+    /// not its descriptor, which another thread may close.)
     #[cfg(fogona_vulkan)]
     GpuTurn { order: u64, client: Rc<RefCell<gpu::GpuClient>>, cmd: u32, ptr: vma::Va },
-    /// For a signal or a child (Thread.sig.waiting says which: pause,
-    /// sigsuspend, sigtimedwait, wait4, a vfork parent); only syscall.rs
-    /// wakes it. A timeout (sigtimedwait) answers EAGAIN.
-    Signal,
-}
-
-impl Wait {
-    /// A wait for the GPU, which no signal ends.
-    fn on_gpu(&self) -> bool {
-        #[cfg(fogona_vulkan)]
-        return matches!(self, Wait::GpuDraw { .. } | Wait::GpuTurn { .. });
-        #[cfg(not(fogona_vulkan))]
-        false
-    }
 }
 
 /// The outcome of the Shield check at the choke point.
@@ -310,22 +289,18 @@ pub struct Thread {
     pub reply: Option<u32>,
     pub wait: Option<Wait>,
     pub deadline: Option<u64>,
-    /// The fault message to answer with when it wakes: r0..r7 and FaultIP.
-    pub saved: [u32; 9],
-    /// set_tid_address / CLONE_CHILD_CLEARTID: an app address, or 0.
-    pub clear_tid: vma::Va,
+    /// The word of its app's to clear and wake as it ends (SPAWN), or 0.
+    pub clear: vma::Va,
     pub alive: bool,
     pub slot: u32,
     /// Its scheduling context (MCS), or 0.
     pub sc: u32,
-    /// Its signal mask, pending signals and alternate stack (signal.rs).
-    pub sig: signal::Thread<syscall::Vfork>,
 }
 
 pub type FileRef = Rc<RefCell<device::OpenFile>>;
-/// A MAP_SHARED mapping of a /data file Storage holds open (AArch64;
-/// mapsync.rs has the rules). The description stays open with it, as a
-/// mapping outlives close().
+/// A MAP_SHARED mapping of a /data file Storage holds open (mapsync.rs has
+/// the rules). The description stays open with it, as a mapping outlives
+/// CLOSE.
 #[derive(Clone)]
 pub struct SharedFile {
     pub map: mapsync::Map,
@@ -340,18 +315,16 @@ pub struct App {
     pub name: String,
     pub path: String,
     pub space: Space,
-    pub cnode: u32,
     pub threads: Vec<Thread>,
     pub fds: Vec<Option<FileRef>>,
     /// Its shared mappings of /data files (`SharedFile`).
     pub shared_files: Vec<SharedFile>,
-    pub cwd: String,
     pub events: alloc::collections::VecDeque<abi::InputEvent>,
     pub surface: Option<device::Surface>,
     /// True once the app has presented a 3D frame via `/dev/violet/gpu`.
     pub gpu_has_frame: bool,
     pub exit_code: Option<i32>,
-    /// SHA-256 of the program file (the script, for interpreted programs).
+    /// SHA-256 of the program file.
     pub digest: [u8; 32],
     /// Not part of the boot image (written or pushed since boot).
     pub new_hash: bool,
@@ -362,8 +335,6 @@ pub struct App {
     pub used_ns: u64,
     /// Foreground, visible, cached or frozen (lifecycle.rs).
     pub life: lifecycle::Life,
-    /// Signal actions, the parent and children, timers (signal.rs).
-    pub sig: signal::Proc<syscall::CloseOnExec>,
     /// Opted into multi-touch slot events (`MT_DOWN`/`MOVE`/`UP`) via /dev/violet/sys.
     pub multitouch: bool,
 }
@@ -391,7 +362,7 @@ pub struct Runtime {
     home_tried: bool,
     pub shell: device::Shell,
     next_pid: u32,
-    /// The random generator behind getrandom, AT_RANDOM and app layouts.
+    /// The random generator behind RANDOM and app layouts.
     pub entropy: entropy::Drbg,
     contact: Option<u32>,
     last_poll: u64,
@@ -866,12 +837,7 @@ impl Runtime {
                 }
             }
         }
-        let via = self.bundle_via_loader(&program);
-        if via.is_some() {
-            if self.fs.contents(procmgr::elf::LOADER).is_none() {
-                return Err(alloc::format!("{} not found", procmgr::elf::LOADER));
-            }
-        } else if let Some(image) = self.fs.contents(&program) {
+        if let Some(image) = self.fs.contents(&program) {
             if !appstore::is_native(image) {
                 return Err(String::from(appstore::NOT_NATIVE));
             }
@@ -950,7 +916,7 @@ impl Runtime {
     }
 
     /// Start a program from the file system. Apps are compiled programs
-    /// (ELF): a script is refused, whatever interpreter it names.
+    /// (ELF): a script is refused.
     pub fn launch(&mut self, path: &str, args: &[String], caller: Option<usize>) -> Result<usize, String> {
         self.launch_with_preset(path, args, caller, None, None)
     }
@@ -978,9 +944,7 @@ impl Runtime {
             }
         })?;
         let mut program = String::from(path);
-        let mut argv: Vec<String> = Vec::new();
-        // What the app runs as (App::path: /proc/self/exe, so musl's $ORIGIN):
-        // an installed bundle's entrypoint, /apps/NAME/bin/..., not its folder.
+        // What the app runs as (App::path): an installed bundle's entrypoint, /apps/NAME/bin/..., not its folder.
         let mut app_path = String::from(path);
         if st.mode & fs::S_IFMT == fs::S_IFDIR {
             if let Some(ep) = self.fs.local().resolve_app_entry(path) {
@@ -993,12 +957,10 @@ impl Runtime {
                 }
             }
         }
-        // A bundle's dynamic program: the loader maps it (syscall.rs bundle_via_loader).
-        let via = self.bundle_via_loader(&program);
         let t_read = sys::now_ns();
         let mut bundle_len: Option<u32> = None;
         let mut static_backed: Option<(Vec<u8>, fs::BundleBacking, Rc<memory::FileObj>)> = None;
-        let owned_first: Option<Vec<u8>> = if via.is_some() || self.fs.contents(&program).is_some() {
+        let owned: Option<Vec<u8>> = if self.fs.contents(&program).is_some() {
             None
         } else if let Some(b) = self.fs.local().bundle_file(&program).copied() {
             bundle_len = Some(b.len);
@@ -1006,14 +968,10 @@ impl Runtime {
             // header and demand-page PT_LOAD segments through `FileObj` + `pagein.rs`
             // (which enforces `sealed::check` per 64 KiB chunk). Cleanly fall back to
             // the eager read+load path if segments are not page-congruent/disjoint
-            // (e.g. 4 KiB ELF on 64 KiB pages) or if it's a script (`#!` / `.py`).
+            // (e.g. 4 KiB ELF on 64 KiB pages).
             let head = appstore::read_bundle_slice(&mut data::AppWindow, &b, 0, (b.len as usize).min(4096));
             let eligible = head.as_ref().is_some_and(|h| {
-                !h.starts_with(b"#!")
-                    && !program.ends_with(".py")
-                    && procmgr::elf::plan_head(h, u64::from(b.len))
-                        .ok()
-                        .is_some_and(|p| procmgr::static_backed_ok(&p, u64::from(b.len)))
+                procmgr::elf::plan_head(h, u64::from(b.len)).is_ok_and(|p| procmgr::static_backed_ok(&p, u64::from(b.len)))
             });
             if eligible {
                 if let (Some(h), Some(obj)) = (head, self.file_object(&program)) {
@@ -1031,22 +989,20 @@ impl Runtime {
             None
         };
         let read_ms = sys::now_ns().saturating_sub(t_read) / 1_000_000;
-        let image = match owned_first.as_deref() {
-            Some(bytes) => bytes,
-            None if static_backed.is_some() => static_backed.as_ref().unwrap().0.as_slice(),
-            None if via.is_some() => &[][..],
-            None => self.fs.contents(&program).ok_or("not a file")?,
+        let image = match (owned.as_deref(), &static_backed) {
+            (Some(bytes), _) => bytes,
+            (None, Some((head, ..))) => head,
+            (None, None) => self.fs.contents(&program).ok_or("not a file")?,
         };
-        if via.is_none() && !appstore::is_native(image) {
+        if !appstore::is_native(image) {
             return Err(String::from(appstore::NOT_NATIVE));
         }
         let t_digest = sys::now_ns();
-        let digest = via.or(preset_digest).unwrap_or_else(|| {
+        let digest = preset_digest.unwrap_or_else(|| {
             if let Some(blen) = bundle_len {
                 // Sealed static bundle (read through `read_bundle_slice` / `pagein.rs`,
                 // which enforce `sealed::check` on chunked bundles; unchunked bundles
-                // were verified at mount): reuse the header+path+len digest matching
-                // `bundle_via_loader`.
+                // were verified at mount): its header, path and length.
                 let mut id = image[..image.len().min(4096)].to_vec();
                 id.extend_from_slice(program.as_bytes());
                 id.extend_from_slice(&u64::from(blen).to_le_bytes());
@@ -1057,41 +1013,11 @@ impl Runtime {
         });
         let digest_ms = sys::now_ns().saturating_sub(t_digest) / 1_000_000;
         let authentic = self.is_authentic_layer(&program, &digest);
-        let new_hash = !authentic && (self.fs.from_layer(&program) || owned_first.is_some() || static_backed.is_some() || via.is_some());
+        let new_hash = !authentic && (self.fs.from_layer(&program) || owned.is_some() || static_backed.is_some());
         let owner = self.shield_owner(path, &digest, caller); // Violet Shield
-        let measured = program.clone();
-        if via.is_some() {
-            let loader = String::from(procmgr::elf::LOADER);
-            argv.push(loader.clone());
-            argv.push(String::from("--argv0"));
-            argv.push(program.clone());
-            argv.push(program.clone());
-            program = loader;
-        } else {
-            argv.push(program.clone());
-        }
-        argv.extend(args.iter().cloned());
-        let owned_exec: Option<Vec<u8>> = if static_backed.is_some() {
-            None
-        } else if program == measured && owned_first.is_some() {
-            owned_first
-        } else if self.fs.contents(&program).is_some() {
-            None
-        } else if let Some(b) = self.fs.local().bundle_file(&program) {
-            appstore::read_bundle_slice(&mut data::AppWindow, b, 0, b.len as usize)
-        } else {
-            None
-        };
-        let image_slice: &[u8] = if static_backed.is_some() {
-            &[]
-        } else {
-            match owned_exec.as_deref() {
-                Some(bytes) => bytes,
-                None => self.fs.contents(&program).ok_or_else(|| alloc::format!("{} not found", program))?,
-            }
-        };
-        // The image is either part of the file system or `owned_exec`, both of which outlive the load below.
-        let image: &'static [u8] = unsafe { core::slice::from_raw_parts(image_slice.as_ptr(), image_slice.len()) };
+        let argv: Vec<String> = core::iter::once(program.clone()).chain(args.iter().cloned()).collect();
+        // The image is part of the file system or `owned`, both of which outlive the load below.
+        let image: &'static [u8] = unsafe { core::slice::from_raw_parts(image.as_ptr(), image.len()) };
 
         // A new foreground app needs both an app slot and room for its startup.
         // Separate RAM pressure from app-slot pressure so full slots with ample
@@ -1100,40 +1026,20 @@ impl Runtime {
         while self.pool.available() < RESERVE_PAGES && self.reclaim(caller) {}
         while self.apps[..limit].iter().all(Option::is_some) && self.reclaim_for_slot(caller) {}
         let index = self.apps[..limit].iter().position(|a| a.is_none()).ok_or("too many apps running")?;
-        // AT_RANDOM and a random address-space layout; without a seeded
-        // generator nothing starts, rather than start predictably.
-        let mut drawn = [0u8; 40];
+        // A random address-space layout; without a seeded generator nothing
+        // starts, rather than start predictably.
+        let mut drawn = [0u8; 20];
         if !self.entropy.fill(&mut drawn) && !(sys::entropy_collect(&mut self.entropy) && self.entropy.fill(&mut drawn)) {
             return Err(String::from("no entropy to start an app"));
         }
-        let mut random = [0u8; 16];
-        random.copy_from_slice(&drawn[..16]);
-        let layout = procmgr::Layout::random(&drawn[16..]);
+        let layout = procmgr::Layout::random(&drawn);
         let untyped = self.untypeds[index];
         let k = &mut self.k;
         // A new address space with its CNode, one app's share of the pool at
         // most (the process manager's `Space::cap`).
         let mut space = Space::new(k, untyped).map_err(|e| alloc::format!("address space: {}", e))?;
-        let cnode = 0;
         let name = String::from(path.rsplit('/').next().unwrap_or(path));
-        let cwd = String::from(match path.rfind('/') {
-            Some(0) | None => "/",
-            Some(i) => &path[..i],
-        });
-        let env: Vec<String> = [
-            "HOME=/data",
-            "PATH=/bin",
-            "TMPDIR=/tmp",
-            "LANG=C.UTF-8",
-            "TERM=dumb",
-            "GODEBUG=asyncpreemptoff=1",
-            "VIOLET=1",
-        ]
-        .iter()
-        .map(|s| String::from(*s))
-        .collect();
-        // A dynamically linked program: musl's loader, as the system image has it.
-        // (Never a copy an app wrote there: syscall.rs `loader`.)
+        let env = ["HOME=/data", "TMPDIR=/tmp", "VIOLET=1"].map(String::from);
         let t_load = sys::now_ns();
         let loaded = if let Some((head_bytes, backing, file_obj)) = static_backed {
             match procmgr::load_static_backed(
@@ -1145,7 +1051,6 @@ impl Runtime {
                 file_obj,
                 &argv,
                 &env,
-                random,
                 layout,
                 |off, len| appstore::read_bundle_slice(&mut data::AppWindow, &backing, off, len),
             ) {
@@ -1156,8 +1061,7 @@ impl Runtime {
                 }
             }
         } else {
-            let interp = procmgr::interp(image).filter(|l| !self.fs.from_layer(l)).and_then(|l| self.fs.contents(l));
-            match procmgr::load(&mut space, k, &mut self.pool, image, interp, &argv, &env, random, layout) {
+            match procmgr::load(&mut space, k, &mut self.pool, image, &argv, &env, layout) {
                 Ok(l) => l,
                 Err(e) => {
                     self.release_objects(index, core::mem::take(&mut space.object_slots));
@@ -1166,15 +1070,11 @@ impl Runtime {
             }
         };
         let load_ms = sys::now_ns().saturating_sub(t_load) / 1_000_000;
-        // The trampoline page: the app has it read-execute; the process manager
-        // writes the gate and the vDSO into it through its own mapping.
-        space.add(layout.stubs, layout.stubs + procmgr::WINDOW, procmgr::PROT_READ | procmgr::PROT_EXEC);
-        // The signal gate, at the end of the same page (abi64.rs).
-        let gate = abi64::install_gate(&mut space, k, &mut self.pool);
-        let Some(_) = space.resolve(k, &mut self.pool, layout.stubs).filter(|_| gate) else {
+        let (hz, wall) = clock_data();
+        if space.set_clock(hz, wall).is_err() {
             self.release_objects(index, core::mem::take(&mut space.object_slots));
             return Err(String::from("out of memory"));
-        };
+        }
         let pid = preset_pid.unwrap_or_else(|| {
             let p = self.next_pid;
             self.next_pid += 1;
@@ -1185,11 +1085,9 @@ impl Runtime {
             name,
             path: app_path,
             space,
-            cnode,
             threads: Vec::new(),
             fds: Vec::new(),
             shared_files: Vec::new(),
-            cwd,
             events: Default::default(),
             surface: None,
             gpu_has_frame: false,
@@ -1200,7 +1098,6 @@ impl Runtime {
             frozen: None,
             used_ns: sys::now_ns(),
             life: Default::default(),
-            sig: signal::Proc::new(0),
             warm: false,
             multitouch: false,
         };
@@ -1209,7 +1106,7 @@ impl Runtime {
         }
         self.apps[index] = Some(app);
         let t_spawn = sys::now_ns();
-        let started = self.spawn64(index, pid, arch::start_context(loaded.entry, loaded.sp, 0, 0));
+        let started = self.spawn(index, pid, arch::start_context(loaded.entry, loaded.sp, [0, 0]));
         let spawn_ms = sys::now_ns().saturating_sub(t_spawn) / 1_000_000;
         if let Err(e) = started {
             self.reap(index);
@@ -1227,7 +1124,6 @@ impl Runtime {
         }
         let app_name = self.apps[index].as_ref().unwrap().name.clone();
         self.sentinel.note_exec(pid, &app_name, &digest);
-        let _ = measured;
         let line = argv.join(" ");
         match self.gate(index, &Action::SpawnApp { path: &line }) {
             Gate::Deny | Gate::Killed => {
@@ -1248,14 +1144,12 @@ impl Runtime {
         app.threads.iter().position(|t| !t.alive && t.reply.is_none()).unwrap_or(app.threads.len())
     }
 
-    /// Create a thread in app `index` that starts with context `c` (its pc,
-    /// sp, x0 and tpidr_el0 set).
-    pub fn spawn64(&mut self, index: usize, tid: u32, c: arch::Context) -> Result<usize, i32> {
+    /// Create a thread in app `index` that starts with context `c`.
+    pub fn spawn(&mut self, index: usize, tid: u32, c: arch::Context) -> Result<usize, i32> {
         let tier = self.tier_of(index);
         let app = self.apps[index].as_mut().unwrap();
-        // A thread that ended (exit, a vfork child after execve) leaves its
-        // slot, TCB and fault endpoint for the next: posix_spawn makes and
-        // ends one each time, and slots and kernel memory are never freed.
+        // A thread that ended leaves its slot, TCB and fault endpoint for the
+        // next: slots and kernel memory are never freed.
         let slot = Self::next_thread(app);
         let reuse = (slot < app.threads.len()).then_some(slot);
         let tier = sys::tier_thread(tier, slot);
@@ -1270,8 +1164,7 @@ impl Runtime {
                 sys::tcb_schedule(tcb, 0, 0, tier)?;
             }
             let t = &mut app.threads[s];
-            (t.tid, t.wait, t.deadline, t.saved, t.clear_tid) = (tid, None, None, [0; 9], 0);
-            t.sig = signal::Thread::new(0);
+            (t.tid, t.wait, t.deadline, t.clear) = (tid, None, None, 0);
             tcb
         } else {
             // The process manager makes the thread in the app's kernel memory,
@@ -1287,12 +1180,10 @@ impl Runtime {
                 reply: None,
                 wait: None,
                 deadline: None,
-                saved: [0; 9],
-                clear_tid: 0,
+                clear: 0,
                 alive: false,
                 slot: slot as u32,
                 sc: 0,
-                sig: signal::Thread::new(0),
             });
             tcb
         };
@@ -1332,39 +1223,13 @@ impl Runtime {
         true
     }
 
-    /// An app slot for a new process of app `caller`, the app in front:
-    /// close one app behind it (never one of its own, Home or the agent:
-    /// `candidates`), frozen or cached ones first.
-    pub(crate) fn reclaim_slot(&mut self, caller: usize) -> bool {
-        if self.pool.available() < RESERVE_PAGES {
-            self.update_pressure(sys::now_ns());
-        }
-        let Some(v) = self.victim(Some(caller), 3) else { return false };
-        self.close_for_memory(v, "the app in front needed its slot");
-        true
-    }
-
     /// Tear an app down: its threads stop and its memory returns to the pool.
     pub fn reap(&mut self, index: usize) {
-        // What it wrote into its shared file mappings is the files' (as an
-        // exit unmaps them on Linux), while its memory is still there.
+        // What it wrote into its shared file mappings is the files' while its memory is still there.
         if self.apps[index].as_ref().is_some_and(|a| !a.shared_files.is_empty()) {
             self.sync_shared(index, 0, vma::Va::MAX, true);
         }
         self.gpu_ended(index);
-        // The programs an installed bundle's program started from its own
-        // bundle (a browser's network, GPU and render processes) end with
-        // it, as an app's processes do: an orphan the lifecycle freezes in
-        // the background could never see its connection close and exit.
-        let helpers: Vec<usize> = match self.apps[index].as_ref() {
-            Some(a) if a.new_hash && a.path.starts_with(&alloc::format!("/apps/{}/", a.owner)) => {
-                let (pid, bundle) = (a.pid, alloc::format!("/apps/{}/", a.owner));
-                (0..MAX_APPS)
-                    .filter(|&j| j != index && self.apps[j].as_ref().is_some_and(|c| c.sig.ppid == pid && c.owner == a.owner && c.path.starts_with(&bundle)))
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
         let meta = self.apps[index].as_ref().map(|a| {
             (
                 a.path.clone(),
@@ -1379,8 +1244,6 @@ impl Runtime {
         // Its descriptors close with it: their peers' waits may end.
         self.waits.full();
         let began = sys::now_ns();
-        // Its parent learns its wait status (syscall.rs, processes).
-        self.proc_ended(&app);
         // Close its descriptors before checking whether another mic reader stays
         // active, so an exiting background listener cannot leave MIC_KEEP_ASLEEP set.
         let had_mic = app.fds.iter().flatten().any(|f| matches!(f.borrow().kind, device::Kind::Mic { .. }));
@@ -1442,12 +1305,6 @@ impl Runtime {
                 self.show_home();
             }
         }
-        for j in helpers {
-            if let Some(c) = self.apps[j].as_mut() {
-                c.exit_code.get_or_insert(137);
-                self.reap(j);
-            }
-        }
         if let Some((path, pid, exit_code, was_home, was_front)) = meta {
             self.on_hotswap_reaped(index, &path, pid, exit_code, was_home, was_front);
             self.on_overlay_reaped(&path, pid, exit_code, was_home, was_front);
@@ -1470,19 +1327,12 @@ impl Runtime {
         let Some(reply) = t.reply.take() else { return };
         t.wait = None;
         t.deadline = None;
-        if result == PAGE_RESUME {
-            // A fault (Wait::Page): an empty answer runs the thread again at the access.
-            sys::send(reply, &[]);
-            return self.k.reply_done(reply);
-        }
-        let mut mrs = t.saved;
-        if result == trusted_ui::RESTART {
-            // Back onto the svc (saved[8] is past it): the call runs again as made.
-            mrs[8] = mrs[8].wrapping_sub(4);
-        } else {
-            mrs[0] = result as u32;
-        }
-        sys::send(reply, &mrs);
+        sys::send(reply, match result {
+            // A fault (Wait::Page): the access again.
+            PAGE_RESUME => sys::Answer::Resume,
+            trusted_ui::RESTART => sys::Answer::Again,
+            _ => sys::Answer::result(result),
+        });
         self.k.reply_done(reply);
     }
 
@@ -1504,32 +1354,25 @@ impl Runtime {
             return self.reap(index);
         }
         // Test images only (built with VIOLET_TEST_FAULT=1, never a release):
-        // system call 0xffa17 makes the runtime fault while it serves the
-        // caller, by a panic (r0 = 0) or a write to the unmapped page at 0.
+        // this operation makes the runtime fault while it serves the caller,
+        // by a panic (`n` 0) or a write to the unmapped page at 0.
         #[cfg(open_fault_probe)]
-        if r.label == sys::FAULT_UNKNOWN_SYSCALL && r.mrs[7] == 0xf_fa17 {
-            if r.mrs[0] == 0 {
+        if r.label == arch::native_ops::LABEL && r.mrs[0] as u32 == 0xffa17 {
+            let n = (r.mrs[0] >> 32) as usize;
+            if n == 0 {
                 panic!("fault probe");
             }
-            unsafe { ((r.mrs[0] & 0xffc) as usize as *mut u32).write_volatile(0) };
+            unsafe { ((n & 0xffc) as *mut u32).write_volatile(0) };
         }
         match r.label {
-            sys::FAULT_UNKNOWN_SYSCALL => {
-                if let Some(mrs) = self.enter64(index, &r) {
-                    self.syscall(index, slot, &mrs);
-                    self.sync_twin_dirty();
-                }
-            }
-            arch::native::ops::LABEL => {
-                if let Some(mrs) = self.enter_native(index) {
-                    self.syscall(index, slot, &mrs);
-                    self.sync_twin_dirty();
-                }
+            arch::native_ops::LABEL => {
+                self.syscall(index, slot, syscall::Call::of(&r.mrs));
+                self.sync_twin_dirty();
             }
             sys::FAULT_VM => {
-                let (pc, addr) = (sys::wide()[0], arch::enter64::fault_address(sys::wide()[1]));
+                let (pc, addr) = (r.mrs[0], r.mrs[1]);
                 // Read, write or instruction fetch: the region must allow it (vma.rs).
-                let access = vma::access(r.mrs[2], r.mrs[3]);
+                let access = vma::access(r.mrs[2] as u32, r.mrs[3] as u32);
                 let waiter = memory::pagein::Waiter { app: index, pid: self.apps[index].as_ref().unwrap().pid, slot };
                 // Developer trace ("@sys trace NAME faults").
                 let traced = self.apps[index].as_ref().is_some_and(|a| syscall::tracing_faults(&a.path));
@@ -1576,13 +1419,11 @@ impl Runtime {
                     return self.close_for_memory(index, "out of memory");
                 }
                 if resolved {
-                    sys::reply(&[]);
+                    sys::reply(sys::Answer::Resume);
                     // A fault that waited while its app froze: the thread stays put until it thaws.
                     if self.apps[index].as_ref().is_some_and(|a| a.frozen.is_none() && a.life.state == lifecycle::State::Frozen) {
                         self.hold_thread(index, slot);
                     }
-                } else if self.fault_signal(index, slot, r.label, addr, Some(access), r.mrs[3]) {
-                    // A SIGSEGV handler runs (syscall.rs, signals).
                 } else {
                     let app = self.apps[index].as_mut().unwrap();
                     let (pages, tables) = app.space.usage();
@@ -1591,11 +1432,18 @@ impl Runtime {
                     self.reap(index);
                 }
             }
-            // An undefined instruction: SIGILL, to a handler if there is one.
-            sys::FAULT_USER_EXCEPTION if self.fault_signal(index, slot, r.label, vma::Va::from(r.mrs[0]), None, 0) => {}
+            // A trap instruction (`svc`, no call of this system), a kernel call
+            // on a capability it was not given, an undefined instruction:
+            // nothing an app of this system does.
             _ => {
+                let pc = if r.label == sys::FAULT_UNKNOWN_SYSCALL { r.mrs[sys::MR_FAULT_IP] } else { r.mrs[0] };
+                let what = match r.label {
+                    sys::FAULT_UNKNOWN_SYSCALL => "a call VioletOS does not have",
+                    sys::FAULT_CAPABILITY => "a capability it does not have",
+                    _ => "a bad instruction",
+                };
                 let app = self.apps[index].as_mut().unwrap();
-                log!("{} (pid {}): fault {} at pc {:#x}", app.name, app.pid, r.label, r.mrs[0]);
+                log!("{} (pid {}): {} at pc {:#x} (fault {}): closed", app.name, app.pid, what, pc, r.label);
                 app.exit_code = Some(132);
                 self.reap(index);
             }
@@ -1773,21 +1621,20 @@ impl Runtime {
                 self.meter.woken += 1;
                 self.wake(index, slot, result);
                 self.waits.forget((index, slot));
-                // What it took or freed (a pipe read, a socket's room) may end another wait.
+                // What it took or freed (a socket's room) may end another wait.
                 for &k in keys.iter().flatten() {
                     self.waits.touch(k);
                 }
             } else if deadline.map_or(false, |d| now >= d) {
                 let result = match wait {
                     Wait::Futex { .. } => syscall::ETIMEDOUT,
-                    Wait::Poll { .. } | Wait::Epoll { .. } | Wait::Sleep | Wait::Yield => 0,
-                    Wait::Read { .. } | Wait::RecvFrom { .. } | Wait::RecvMsg { .. } | Wait::Audio { .. } | Wait::Send { .. } => syscall::EAGAIN,
+                    Wait::Poll { .. } | Wait::Sleep | Wait::Yield => 0,
+                    Wait::Read { .. } | Wait::RecvFrom { .. } | Wait::Audio { .. } | Wait::Send { .. } => syscall::EAGAIN,
                     Wait::Accept { .. } => syscall::EAGAIN,
-                    Wait::Connect { .. } => -110,
-                    Wait::Frozen | Wait::Consent { .. } => syscall::EACCES,
+                    Wait::Connect { .. } => syscall::ETIMEDOUT,
+                    Wait::Frozen | Wait::Family | Wait::Consent { .. } => syscall::EACCES,
                     Wait::Present { result } | Wait::Held { result } => result,
                     Wait::Vsync { .. } => 0,
-                    Wait::Signal => syscall::EAGAIN,
                     Wait::Sync { .. } | Wait::File { .. } => syscall::EIO,
                     // (Never: they have no deadline.)
                     #[cfg(fogona_vulkan)]
@@ -1816,8 +1663,8 @@ impl Runtime {
     /// The objects a wait depends on (waitset.rs); None when it can end
     /// without a call of this loop's touching it (a network socket, the
     /// audio ring, the panel, a prompt): it is looked at every pass.
-    /// Futexes, sleeps and signal waits have none: syscall.rs ends them,
-    /// or their deadline does.
+    /// Futexes and sleeps have none: syscall.rs ends them, or their
+    /// deadline does.
     fn wait_keys(&self, index: usize, w: &Wait) -> Option<Vec<waitset::Key>> {
         let app = self.apps[index].as_ref()?;
         let mut out = Vec::new();
@@ -1827,39 +1674,24 @@ impl Runtime {
             _ => true,
         };
         let followed = match w {
-            Wait::Futex { .. } | Wait::Sleep | Wait::Signal | Wait::Frozen => true,
+            Wait::Futex { .. } | Wait::Sleep | Wait::Frozen => true,
             #[cfg(fogona_vulkan)]
             Wait::GpuDraw { .. } | Wait::GpuTurn { .. } => true,
-            Wait::Read { fd: f, .. } | Wait::RecvFrom { fd: f, .. } | Wait::RecvMsg { fd: f, .. } | Wait::Send { fd: f, .. } | Wait::Connect { fd: f } => fd(*f, &mut out),
+            Wait::Read { fd: f, .. } | Wait::RecvFrom { fd: f, .. } | Wait::Send { fd: f, .. } | Wait::Connect { fd: f } => fd(*f, &mut out),
             Wait::Poll { fds, .. } => fds.iter().all(|&(f, _)| f < 0 || fd(f, &mut out)),
-            Wait::Epoll { epfd, .. } => match app.fds.get(*epfd as usize) {
-                Some(Some(e)) => {
-                    out.push(Rc::as_ptr(e) as *const u8 as usize as u64);
-                    match e.try_borrow().as_deref().map(|e| &e.kind) {
-                        Ok(device::Kind::Epoll { interest, .. }) => interest.iter().all(|&(f, _, _)| fd(f, &mut out)),
-                        _ => false,
-                    }
-                }
-                _ => true,
-            },
             _ => false,
         };
         followed.then_some(out)
     }
 
-    /// A system call by app `index` with these arguments may change the
-    /// objects behind any of them that is one of its descriptors: their
-    /// keys (waitset.rs), taken before the call (a close ends the descriptor).
-    /// An argument that only looks like a descriptor costs a look, no more.
-    pub fn arg_keys(&self, index: usize, args: &[u32]) -> Vec<waitset::Key> {
+    /// A call by app `index` on descriptor `fd` may change the objects behind
+    /// it: their keys (waitset.rs), taken before the call (a CLOSE ends the
+    /// descriptor). None are followed for one that is no descriptor, or whose
+    /// waits are looked at every pass anyway.
+    pub fn fd_keys(&self, index: usize, fd: i32) -> Vec<waitset::Key> {
         let mut out = Vec::new();
-        let Some(app) = self.apps[index].as_ref() else { return out };
-        for &a in args {
-            if let Some(Some(f)) = app.fds.get(a as usize) {
-                if !file_keys(f, &mut out) {
-                    // Not followed by keys: whoever waits on it is looked at every pass anyway.
-                }
-            }
+        if let Some(Some(f)) = self.apps[index].as_ref().and_then(|a| a.fds.get(fd as usize)) {
+            file_keys(f, &mut out);
         }
         out
     }
@@ -2516,7 +2348,7 @@ impl Runtime {
             let mut b = [0u8; 8];
             entropy.fill(&mut b).then(|| u64::from_le_bytes(b))
         });
-        // The new wall clock, if it moved, to every AArch64 app's vDSO.
+        // The new wall clock, if it moved, to every app's clock page.
         self.publish_clock();
         self.usb_requests();
         self.usb_installs();
@@ -2862,7 +2694,6 @@ impl Runtime {
         let mut busy_since = 0u64;
         loop {
             let mut handled = 0;
-            let mut queue_empty = false;
             loop {
                 // Cap fault batching while shell motion is active or touch arrived so
                 // motion/touch deadlines are never starved by background syscalls.
@@ -2883,7 +2714,6 @@ impl Runtime {
                 #[cfg(gpu_async_meter)]
                 gpu::draw_meter::received(r.badge != 0 && r.badge & sys::NOTIFY_BADGES == 0);
                 if r.badge == 0 {
-                    queue_empty = true;
                     break;
                 }
                 if r.badge & sys::NOTIFY_BADGES != 0 {
@@ -2913,11 +2743,7 @@ impl Runtime {
                 } else {
                     0
                 };
-                let slow_nr = if moving && r.label == sys::FAULT_UNKNOWN_SYSCALL {
-                    sys::wide()[sys::MR_SYSCALL]
-                } else {
-                    r.label as u64
-                };
+                let label = r.label;
                 let (t, h) = (sys::now_ns(), meter::PROCMGR.count());
                 memory::new_call();
                 self.handle_fault(r);
@@ -2925,15 +2751,13 @@ impl Runtime {
                 let dt = sys::now_ns().wrapping_sub(t);
                 self.meter.served(dt, meter::PROCMGR.count() - h);
                 if moving && dt > 15_000_000 {
-                    log!("slow_syscall: pid={} nr={} ({}) {} ms", slow_pid, slow_nr, self.meter.current, dt / 1_000_000);
+                    log!("slow call: pid={} label={:#x} op={} {} ms", slow_pid, label, self.meter.current, dt / 1_000_000);
                 }
                 handled += 1;
             }
             #[cfg(fogona_vulkan)]
             self.gpu_tick(handled > 0);
             self.meter.passes += 1;
-            // Timers, and signals for threads not in a call (syscall.rs).
-            self.signal_pass(queue_empty);
             let now = sys::now_ns();
             if self.stats.since == 0 {
                 self.stats.since = now;
@@ -3130,8 +2954,8 @@ impl Runtime {
     /// Shield tick, thread deadlines, presents waiting on the panel, frames
     /// for VSync waiters, and a short interval while a thread waits on
     /// something only polling notices (sockets, the audio ring, the
-    /// microphone, camera or Bluetooth, directly or through poll/epoll). A
-    /// wait on events, pipes or /dev/violet/sys needs no polling: only this
+    /// microphone, camera or Bluetooth, directly or through POLL). A
+    /// wait on events or /dev/violet/sys needs no polling: only this
     /// loop changes them, and it checks the waiters after every pass. Frozen
     /// apps wake nothing.
     fn next_wake(&mut self, now: u64) -> u64 {
@@ -3194,15 +3018,12 @@ impl Runtime {
             let Some(app) = self.apps[index].as_ref().filter(|a| a.life.state != lifecycle::State::Frozen) else { continue };
             let Some(w) = app.threads.get(slot).and_then(|t| t.wait.as_ref()) else { continue };
             match w {
-                Wait::Futex { .. } | Wait::Sleep | Wait::Frozen | Wait::Present { .. } | Wait::Signal | Wait::Consent { .. } | Wait::Sync { .. } | Wait::File { .. } | Wait::Page => {}
+                Wait::Futex { .. } | Wait::Sleep | Wait::Frozen | Wait::Family | Wait::Present { .. } | Wait::Consent { .. } | Wait::Sync { .. } | Wait::File { .. } | Wait::Page => {}
                 Wait::Vsync { .. } => wake = wake.min(next_frame.max(now + 500_000)),
                 Wait::Yield => wake = now,
                 w if !polled(app, w) => {}
                 _ => wake = wake.min(now + 2_000_000),
             }
-        }
-        if let Some(t) = self.signal_wake(now) {
-            wake = wake.min(t); // signal timers (syscall.rs)
         }
         if memory::pagein::busy() {
             wake = wake.min(now + 200_000); // a fill (or the bundle check) with Storage: its answer
@@ -3233,16 +3054,13 @@ impl Runtime {
 /// needs polling. Unknown kinds count as such.
 /// The objects a descriptor's readiness depends on, pushed to `out`
 /// (waitset.rs); false when it can change without a call of this loop's
-/// touching it. A pipe's or socket pair's ends share their buffer's key.
+/// touching it.
 fn file_keys(f: &FileRef, out: &mut Vec<waitset::Key>) -> bool {
     use device::Kind::*;
     let Ok(b) = f.try_borrow() else { return false };
     match &b.kind {
-        Pipe { buffer, .. } => out.push(Rc::as_ptr(buffer) as *const u8 as usize as u64),
         Tcp { slot: None, lo: Some(loopback::Lo::Conn(e)), .. } => out.push(e.key()),
-        EventFd { .. } | Epoll { .. } | File { .. } | Dir { .. } | Log | Null | Random | Screen | MemFd { .. } => {
-            out.push(Rc::as_ptr(f) as *const u8 as usize as u64)
-        }
+        File { .. } | Dir { .. } | Log | Null | Random | Screen => out.push(Rc::as_ptr(f) as *const u8 as usize as u64),
         _ => return false,
     }
     true
@@ -3251,33 +3069,17 @@ fn file_keys(f: &FileRef, out: &mut Vec<waitset::Key>) -> bool {
 fn external(app: &App, fd: i32) -> bool {
     use device::Kind::*;
     app.fds.get(fd as usize).and_then(|f| f.as_ref()).is_some_and(|f| {
-        !matches!(f.borrow().kind, Events | Sys { .. } | EventFd { .. } | Pipe { .. } | File { .. } | Dir { .. } | Log | Null | Random | Screen)
+        !matches!(f.borrow().kind, Events | Sys { .. } | File { .. } | Dir { .. } | Log | Null | Random | Screen)
     })
 }
 
 const _: () = assert!(abi::LIFECYCLE_LOW_MEMORY == lifecycle::LIFECYCLE_LOW_MEMORY);
-
-/// Bytes waiting in the pipes `app` writes to, each pipe once: runtime heap
-/// it holds (lifecycle.rs `pipe_room`, `heap_victim`).
-pub fn pipe_bytes(app: &App) -> usize {
-    let mut ends: Vec<(usize, usize)> = app.fds.iter().flatten().filter_map(|f| match &f.borrow().kind {
-        device::Kind::Pipe { buffer, write: true, .. } => Some((Rc::as_ptr(buffer) as usize, buffer.borrow().len())),
-        _ => None,
-    }).collect();
-    sort::small(&mut ends);
-    ends.dedup_by_key(|e| e.0);
-    ends.iter().map(|e| e.1).sum()
-}
 
 /// Whether a wait needs the loop's short polling interval.
 fn polled(app: &App, w: &Wait) -> bool {
     match w {
         Wait::Read { fd, .. } => external(app, *fd),
         Wait::Poll { fds, .. } => fds.iter().any(|&(fd, _)| external(app, fd)),
-        Wait::Epoll { epfd, .. } => app.fds.get(*epfd as usize).and_then(|f| f.as_ref()).map_or(true, |f| match &f.borrow().kind {
-            device::Kind::Epoll { interest, .. } => interest.iter().any(|&(fd, _, _)| external(app, fd)),
-            _ => true,
-        }),
         _ => true,
     }
 }
@@ -3288,7 +3090,7 @@ impl Runtime {
     /// and not yet reported, or reported in the grace period; guard.rs); or a
     /// TCP connect not yet answered (bounded by its timeout), so the app hears
     /// how it ended and does not keep the slot frozen.
-    fn own_facts(&self, i: usize, app: &App, now: u64) -> lifecycle::Facts {
+    fn life_facts(&self, i: usize, app: &App, now: u64) -> lifecycle::Facts {
         use device::Kind::*;
         // A wake lock keeps it running behind, but Cached (powerctl.rs `left_ns`).
         let left_ns = powerctl::left_ns(app.pid, app.used_ns, now);
@@ -3304,57 +3106,32 @@ impl Runtime {
         lifecycle::Facts { front: self.foreground == Some(i), home: self.home == Some(i), reason, shield: app.frozen.is_some(), left_ns }
     }
 
-    /// Its own facts, or for a child process those it takes from the app
-    /// that started it (lifecycle::inherit).
-    fn life_facts(&self, i: usize, app: &App, now: u64) -> lifecycle::Facts {
-        let own = self.own_facts(i, app, now);
-        let r = self.root(i);
-        match self.apps[r].as_ref() {
-            Some(top) if r != i => lifecycle::inherit(own, &self.own_facts(r, top, now)),
-            _ => own,
-        }
-    }
-
     /// The installed app whose program app `i` runs, if `i` is one of an
     /// installed app's programs (not in the boot image): the Shield's owner,
-    /// which every program of a bundle shares, whatever path it was started
-    /// by (musl's loader). A browser's GPU, network and render processes may
-    /// not trace their parents back to the browser (a helper that started
-    /// them exited), but while the app is in front none of them is closed
-    /// for memory, or the page in front loses its renderer.
+    /// which every program of a bundle shares. While the app is in front none
+    /// of them is closed for memory.
     fn bundle_of(&self, i: usize) -> Option<&str> {
         let a = self.apps[i].as_ref()?;
         (a.new_hash && !a.owner.is_empty()).then_some(a.owner.as_str())
     }
 
-    /// The oldest ancestor of app `i` still running (lifecycle::root_of).
-    fn root(&self, i: usize) -> usize {
-        let index_of = |pid: u32| (0..MAX_APPS).find(|&p| pid != 0 && self.apps[p].as_ref().is_some_and(|q| q.pid == pid));
-        let parent: Vec<Option<usize>> = (0..MAX_APPS).map(|n| self.apps[n].as_ref().and_then(|a| index_of(a.sig.ppid))).collect();
-        lifecycle::root_of(&parent, i)
-    }
-
     /// Every app as the killer sees it. Never closed: the app in front, Home,
-    /// the agent, a Shield-held app, and the children of the app in front, of
-    /// Home and of `caller`'s family.
+    /// the agent, a Shield-held app, `caller`, and the other programs of the
+    /// app in front.
     fn candidates(&self, caller: Option<usize>) -> Vec<Option<lifecycle::Candidate>> {
         let now = sys::now_ns();
-        let family = caller.map(|c| self.root(c));
         let front_bundle = self.foreground.and_then(|f| self.bundle_of(f));
         (0..MAX_APPS)
             .map(|i| {
                 let app = self.apps[i].as_ref()?;
                 let f = self.life_facts(i, app, now);
-                let r = self.root(i);
-                let kept = self.foreground == Some(r) || self.home == Some(r) || Some(r) == family
-                    || (front_bundle.is_some() && self.bundle_of(i) == front_bundle);
+                let kept = Some(i) == caller || (front_bundle.is_some() && self.bundle_of(i) == front_bundle);
                 Some(lifecycle::Candidate {
                     state: lifecycle::next_state(&f, now, self.life.pressure),
                     protected: f.front || f.home || f.shield || kept || app.path == appstore::INSTALLER,
                     core: app.path == wifi::SETTINGS_APP,
                     audio: app.fds.iter().flatten().any(|fd| matches!(fd.borrow().kind, device::Kind::Audio { .. })),
                     used_ns: app.used_ns,
-                    heap: pipe_bytes(app),
                 })
             })
             .collect()
@@ -3366,12 +3143,10 @@ impl Runtime {
     }
 
     /// The app to close for a page fault by app `i` (lifecycle::fault_victim):
-    /// any app behind for the app in front, Home, the agent or their
-    /// children; only frozen and cached ones for anyone else.
+    /// any app behind for the app in front, Home or the agent; only frozen and cached ones for anyone else.
     fn fault_victim_for(&self, i: usize) -> Option<usize> {
-        let r = self.root(i);
         let front_bundle = self.foreground.and_then(|f| self.bundle_of(f));
-        let privileged = self.foreground == Some(r) || self.home == Some(r) || self.apps[r].as_ref().is_some_and(|a| a.path == appstore::INSTALLER)
+        let privileged = self.foreground == Some(i) || self.home == Some(i) || self.apps[i].as_ref().is_some_and(|a| a.path == appstore::INSTALLER)
             || (front_bundle.is_some() && self.bundle_of(i) == front_bundle);
         lifecycle::fault_victim(&self.candidates(Some(i)), privileged)
     }
@@ -3388,11 +3163,9 @@ impl Runtime {
     }
 
     /// A call by a thread of a lifecycle-frozen app is not made: the thread
-    /// is answered back onto its svc instruction (`again`: r0..r7 as they
-    /// were and the FaultIP of the call itself) and held, so it makes the
-    /// call again when the app thaws.
-    pub fn defer_call(&mut self, i: usize, slot: usize, again: &[u32; 9]) {
-        sys::reply(again);
+    /// is told to make it again, and held until the app thaws.
+    pub fn defer_call(&mut self, i: usize, slot: usize) {
+        sys::reply(sys::Answer::Again);
         self.hold_thread(i, slot);
     }
 
@@ -3405,15 +3178,14 @@ impl Runtime {
         let (name, state) = (app.name.clone(), app.life.state.name());
         let place = if self.foreground == Some(i) { "in front" } else { "in the background" };
         // Which bound it met, for an app that ran out itself (procmgr.rs
-        // `starved`): its page tables (kernel memory), its family's pages
-        // against the cap, or the pool.
+        // `starved`): its page tables (kernel memory), its pages against the
+        // cap, or the pool.
         #[cfg(target_os = "none")]
         if reason == "out of memory" {
             let (owned, tables) = app.space.usage();
             log!(
-                "memory: {} holds {} KiB in {} page tables; its app holds {} of a {} KiB cap; the pool has {} KiB",
-                name, owned * sys::PAGE_KIB, tables, app.space.family() * sys::PAGE_KIB,
-                self.pool.app_cap() as usize * sys::PAGE_KIB, self.pool.available() * sys::PAGE_KIB
+                "memory: {} holds {} KiB of a {} KiB cap in {} page tables; the pool has {} KiB",
+                name, owned * sys::PAGE_KIB, self.pool.app_cap() as usize * sys::PAGE_KIB, tables, self.pool.available() * sys::PAGE_KIB
             );
         }
         self.reap(i);
@@ -3445,7 +3217,7 @@ impl Runtime {
     /// the threads; they stay as the Shield left them.
     fn unpark(&mut self, i: usize, state: lifecycle::State) {
         // A background thaw for a service is not a display-focus grant.
-        if self.focused && self.foreground.is_some_and(|f| self.root(f) == self.root(i)) {
+        if self.focused && self.foreground == Some(i) {
             gpu::resume_owner(i);
         }
         let Some(app) = self.apps[i].as_mut() else { return };
@@ -3498,15 +3270,11 @@ impl Runtime {
                 self.apps[i].as_mut().unwrap().life.state = next;
             }
         }
-        // The pool: a frozen or cached app. The heap: whoever holds the most
-        // of it (its pipes) first, in any state but protected (lifecycle::heap_victim).
-        if p == Pressure::Critical {
+        // The pool or this process's heap nearly gone: a frozen or cached app.
+        let reason = if p == Pressure::Critical { "memory pressure" } else { "runtime heap" };
+        if p == Pressure::Critical || heap::HEAP.stats().1 < heap::LOW_BYTES {
             if let Some(v) = self.victim(None, 1) {
-                self.close_for_memory(v, "memory pressure");
-            }
-        } else if heap::HEAP.stats().1 < heap::LOW_BYTES {
-            if let Some(v) = lifecycle::heap_victim(&self.candidates(None)) {
-                self.close_for_memory(v, "runtime heap");
+                self.close_for_memory(v, reason);
             }
         }
     }
@@ -3576,6 +3344,27 @@ pub struct Stats {
 impl Stats {
     fn step(&mut self, i: usize, ns: u64) {
         self.slowest_step[i] = self.slowest_step[i].max(ns);
+    }
+}
+
+/// What an app's clock page says (../arch/clock.rs): the counter's frequency
+/// and the wall-clock base (timesync.rs).
+fn clock_data() -> (u64, u64) {
+    (sys::counter_hz(), timesync::base_ns())
+}
+/// The wall-clock base every app's clock page has.
+static PUBLISHED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(u64::MAX);
+impl Runtime {
+    /// After the network time may have moved the wall clock (timesync.rs
+    /// `tick`): every app's clock page gets the new base.
+    fn publish_clock(&mut self) {
+        let (hz, wall) = clock_data();
+        if PUBLISHED.swap(wall, core::sync::atomic::Ordering::Relaxed) == wall {
+            return;
+        }
+        for app in self.apps.iter().flatten() {
+            let _ = app.space.set_clock(hz, wall);
+        }
     }
 }
 

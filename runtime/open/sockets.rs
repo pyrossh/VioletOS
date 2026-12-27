@@ -1,6 +1,6 @@
-//! Socket system calls: IPv4 TCP and UDP through Radio (net.rs, in the
+//! The socket calls (../arch/native_ops.rs): IPv4 TCP and UDP through Radio (net.rs, in the
 //! network bridge, component 28, which netlink.rs asks), loopback
-//! TCP and UDP inside the runtime (loopback.rs), and AF_INET6 sockets for the
+//! TCP and UDP inside the runtime (loopback.rs), and IPv6 sockets for the
 //! addresses those carry (sockaddr.rs). DNS questions to the phone's
 //! resolver go to `Net::answer_dns` (names::answer).
 //!
@@ -15,19 +15,15 @@ use super::device::{Kind, OpenFile};
 use super::loopback::{self, Listener, Lo};
 use super::names;
 use super::net;
-use super::sockaddr::{self, AF_INET, AF_INET6, AF_UNIX, LOOPBACK};
-use super::syscall::{Outcome, EAGAIN, EBADF, EFAULT, EINVAL, ENOSYS};
+use super::arch::native_ops::{ADDRESS_LENGTH, DATAGRAMS, OPEN_NONBLOCK, STREAM};
+use super::sockaddr::{self, AF_INET, AF_INET6, LOOPBACK};
+use super::syscall::{Outcome, EAGAIN, EBADF, EFAULT, EINVAL};
 use super::vma::Va;
 use super::{Runtime, Wait};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use Outcome::*;
 
-const SOCK_STREAM: u32 = 1;
-const SOCK_DGRAM: u32 = 2;
-const SOCK_NONBLOCK: u32 = 0o4000;
-const O_NONBLOCK: u32 = 0o4000;
-const MSG_DONTWAIT: u32 = 0x40;
 const EMFILE: i32 = -24;
 
 /// When each socket slot last moved data or was connected (ns), for
@@ -58,7 +54,7 @@ const OFFER_NS: u64 = 5_000_000_000;
 const MAX_REPLIES: usize = 16;
 /// Loopback datagrams waiting on the whole phone, and the largest one.
 const LOOP_DATAGRAMS: usize = 256;
-/// The resolver programs are told to ask (/etc/resolv.conf).
+/// The resolver an app asks (apps/lib/native/src/net.rs).
 pub const NAMESERVER: u32 = 0x0a00_0035; // 10.0.0.53
 
 /// The stand-in addresses some app's socket still holds (as its peer, or as
@@ -100,11 +96,9 @@ fn tcp(local: (u32, u16), v6: bool, slot: Option<usize>, peer: (u32, u16), lo: O
 }
 
 impl Runtime {
-    /// The owner of app `i`'s sockets, slot quota and resolved names: the
-    /// pid at the root of its process tree (syscall.rs quota_owner), so forked
-    /// children share one app's share instead of multiplying it.
+    /// The owner of app `i`'s sockets, slot quota and resolved names.
     fn pid_of(&self, i: usize) -> u32 {
-        self.quota_owner(i)
+        self.apps[i].as_ref().map_or(u32::MAX, |a| a.pid)
     }
     /// What a new socket of app `i` is allotted against (net.rs `start`,
     /// slots.rs `alloc`): the apps that may run, and `FRONT` for the app in
@@ -113,7 +107,7 @@ impl Runtime {
         let front = self.apps[i].as_ref().is_some_and(|a| self.shield_front(&a.owner));
         super::QUOTA_APPS | if front { super::slots::FRONT } else { 0 }
     }
-    /// The app (App::owner) app `i` is part of; forked children share it.
+    /// The app (App::owner) app `i` is part of.
     fn owner_of(&self, i: usize) -> &str {
         self.apps[i].as_ref().map_or("", |a| a.owner.as_str())
     }
@@ -155,62 +149,40 @@ impl Runtime {
         }
     }
 
-    /// `a`: the arguments as 32-bit words; `v`: as whole app addresses
-    /// (syscall.rs `vargs`), which every pointer is read from.
-    pub fn socket_call(&mut self, i: usize, n: u32, a: [u32; 7], v: [Va; 7]) -> Outcome {
-        match n {
-            281 => Done(self.socket(i, a[0], a[1])),
-            282 => self.bind(i, a[0] as i32, v[1], a[2]),
-            283 => self.connect(i, a[0] as i32, v[1], a[2]),
-            284 => self.listen(i, a[0] as i32, a[1] as i32),
-            285 | 366 => self.accept(i, a[0] as i32, v[1], v[2], if n == 366 { a[3] } else { 0 }),
-            286 | 287 => self.socket_name(i, a[0] as i32, v[1], v[2], n == 287),
-            289 | 290 => {
-                let to = if n == 290 && v[4] != 0 { Some(self.read_sockaddr(i, a[0] as i32, v[4], a[5])) } else { None };
-                match to {
-                    Some(Err(e)) => Done(e),
-                    to => self.send_call(i, a[0] as i32, v[1], a[2], a[3], to.and_then(|t| t.ok())),
-                }
-            }
-            291 | 292 => {
-                let (name, name_len) = if n == 292 { (v[4], v[5]) } else { (0, 0) };
-                self.recv_call(i, a[0] as i32, v[1], a[2], a[3], name, name_len)
-            }
-            293 => {
-                let Some(f) = self.socket_file(i, a[0] as i32) else { return Done(EBADF) };
-                match &f.borrow().kind {
-                    Kind::Tcp { lo: Some(Lo::Conn(end)), .. } if a[1] >= 1 => end.shutdown(),
-                    Kind::Tcp { slot: Some(slot), lo: None, .. } if a[1] >= 1 => self.net.shutdown_send(*slot),
-                    _ => {}
-                }
-                Done(0)
-            }
-            294 => {
-                let Some(f) = self.socket_file(i, a[0] as i32) else { return Done(EBADF) };
-                // SOL_SOCKET SO_RCVTIMEO: struct timeval with 32-bit (20) or
-                // 64-bit (66, musl's time64 form) fields. Other options are accepted.
-                if a[1] == 1 && (a[2] == 20 || a[2] == 66) {
-                    let wide = a[2] == 66;
-                    let mut tv = [0u8; 16];
-                    let n = if wide { 16 } else { 8 };
-                    let app = self.apps[i].as_mut().unwrap();
-                    if !app.space.read(&mut self.k, &mut self.pool, v[3], &mut tv[..n]) {
-                        return Done(EFAULT);
-                    }
-                    let (sec, usec) = if wide {
-                        (i64::from_le_bytes(tv[..8].try_into().unwrap()), i64::from_le_bytes(tv[8..16].try_into().unwrap()))
-                    } else {
-                        (i32::from_le_bytes(tv[..4].try_into().unwrap()) as i64, i32::from_le_bytes(tv[4..8].try_into().unwrap()) as i64)
-                    };
-                    f.borrow_mut().recv_timeout = (sec.max(0) as u64) * 1_000_000_000 + (usec.max(0) as u64) * 1000;
-                }
-                Done(0)
-            }
-            295 => self.getsockopt(i, a[0] as i32, a[1], a[2], v[3], v[4]),
-            296 | 297 => self.message_call(i, a[0] as i32, v[1], a[2], n == 296),
-            288 => Done(self.socketpair(i, a[0], a[1], v[3])),
-            _ => Done(ENOSYS),
+    /// SHUTDOWN: no more is sent (`how` 1 or 2). What still comes is read.
+    pub(super) fn shutdown(&mut self, i: usize, fd: i32, how: u64) -> Outcome {
+        let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
+        match &f.borrow().kind {
+            Kind::Tcp { lo: Some(Lo::Conn(end)), .. } if how >= 1 => end.shutdown(),
+            Kind::Tcp { slot: Some(slot), lo: None, .. } if how >= 1 => self.net.shutdown_send(*slot),
+            _ => {}
         }
+        Done(0)
+    }
+    /// PATIENCE: seconds and microseconds, two 64-bit words at `at`.
+    pub(super) fn patience(&mut self, i: usize, fd: i32, at: Va) -> Outcome {
+        let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
+        let mut b = [0u8; 16];
+        let app = self.apps[i].as_mut().unwrap();
+        if !app.space.read(&mut self.k, &mut self.pool, at, &mut b) {
+            return Done(EFAULT);
+        }
+        let word = |k: usize| i64::from_le_bytes(b[k..k + 8].try_into().unwrap()).max(0) as u64;
+        f.borrow_mut().recv_timeout = word(0).saturating_mul(1_000_000_000).saturating_add(word(8).saturating_mul(1000));
+        Done(0)
+    }
+    /// FAILURE: the outcome of a connect that did not wait, to `at`.
+    pub(super) fn failure(&mut self, i: usize, fd: i32, at: Va) -> Outcome {
+        let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
+        let why = match f.borrow().kind {
+            Kind::Tcp { slot: Some(slot), lo: None, .. } => match self.net.state(slot) {
+                (net::FAILED, e) => e.max(1) as u32,
+                _ => 0,
+            },
+            _ => 0,
+        };
+        let app = self.apps[i].as_mut().unwrap();
+        Done(if app.space.write_u32(&mut self.k, &mut self.pool, at, why) { 0 } else { EFAULT })
     }
 
     fn socket_file(&self, i: usize, fd: i32) -> Option<super::FileRef> {
@@ -221,7 +193,7 @@ impl Runtime {
     fn is_socket(&self, i: usize, fd: i32) -> bool {
         self.socket_file(i, fd).is_some()
     }
-    /// The socket is AF_INET6: addresses go to and from it in that form.
+    /// The socket is an IPv6 one: addresses go to and from it in that form.
     fn is_v6(&self, i: usize, fd: i32) -> bool {
         self.socket_file(i, fd).is_some_and(|f| matches!(f.borrow().kind, Kind::Tcp { v6: true, .. } | Kind::Udp { v6: true, .. }))
     }
@@ -234,28 +206,34 @@ impl Runtime {
             _ => None,
         }
     }
+    /// How many bytes of an address at `ptr` are the app's (the word at
+    /// ADDRESS_LENGTH), at most a whole one.
+    fn address_room(&mut self, i: usize, ptr: Va) -> Option<usize> {
+        let app = self.apps[i].as_mut()?;
+        let n = app.space.read_u32(&mut self.k, &mut self.pool, ptr.checked_add(ADDRESS_LENGTH as Va)?)?;
+        Some((n as usize).min(sockaddr::MAX))
+    }
     /// The address an app gave for socket `fd`, as IPv4.
-    fn read_sockaddr(&mut self, i: usize, fd: i32, ptr: Va, len: u32) -> Result<(u32, u16), i32> {
+    fn read_sockaddr(&mut self, i: usize, fd: i32, ptr: Va) -> Result<(u32, u16), i32> {
         let v6 = self.is_v6(i, fd);
-        let n = (len as usize).min(sockaddr::MAX);
-        let app = self.apps[i].as_mut().ok_or(EBADF)?;
-        let mut b = [0u8; sockaddr::MAX];
+        let n = self.address_room(i, ptr).ok_or(EFAULT)?;
         if n < 2 {
             return Err(EINVAL);
         }
+        let app = self.apps[i].as_mut().ok_or(EBADF)?;
+        let mut b = [0u8; sockaddr::MAX];
         if !app.space.read(&mut self.k, &mut self.pool, ptr, &mut b[..n]) {
             return Err(EFAULT);
         }
         sockaddr::parse(&b[..n], v6)
     }
-    fn put_sockaddr(&mut self, i: usize, ptr: Va, len_ptr: Va, addr: (u32, u16), v6: bool) {
-        let app = self.apps[i].as_mut().unwrap();
+    /// An address for the app, as much as it has room for, and its length.
+    fn put_sockaddr(&mut self, i: usize, ptr: Va, addr: (u32, u16), v6: bool) {
+        let Some(room) = self.address_room(i, ptr) else { return };
         let (b, n) = sockaddr::encode(addr, v6);
-        let room = if len_ptr != 0 { app.space.read_u32(&mut self.k, &mut self.pool, len_ptr).unwrap_or(0) } else { n as u32 };
-        app.space.write(&mut self.k, &mut self.pool, ptr, &b[..(room as usize).min(n)]);
-        if len_ptr != 0 {
-            app.space.write_u32(&mut self.k, &mut self.pool, len_ptr, n as u32);
-        }
+        let app = self.apps[i].as_mut().unwrap();
+        app.space.write(&mut self.k, &mut self.pool, ptr, &b[..room.min(n)]);
+        app.space.write_u32(&mut self.k, &mut self.pool, ptr + ADDRESS_LENGTH as Va, n as u32);
     }
     /// A new descriptor for `file` (at most 1024, as `install` keeps).
     fn add_fd(&mut self, i: usize, file: OpenFile) -> i32 {
@@ -271,15 +249,16 @@ impl Runtime {
         pos as i32
     }
 
-    fn socket(&mut self, i: usize, domain: u32, kind: u32) -> i32 {
-        if domain != AF_INET && domain != AF_INET6 {
+    /// SOCKET: of `family`, streams or datagrams.
+    pub(super) fn socket(&mut self, i: usize, family: u32, kind: u32) -> i32 {
+        if family != AF_INET && family != AF_INET6 {
             return EAFNOSUPPORT;
         }
-        let v6 = domain == AF_INET6;
-        let flags = 2 | if kind & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
-        let file = match kind & 0xf {
-            SOCK_STREAM => OpenFile::new(tcp((0, 0), v6, None, (0, 0), None), flags),
-            SOCK_DGRAM => OpenFile::new(Kind::Udp { peer: None, replies: VecDeque::new(), slot: None, allowed: Vec::new(), local: (0, 0), v6 }, flags),
+        let v6 = family == AF_INET6;
+        let flags = 2 | (kind & OPEN_NONBLOCK);
+        let file = match kind & !OPEN_NONBLOCK {
+            STREAM => OpenFile::new(tcp((0, 0), v6, None, (0, 0), None), flags),
+            DATAGRAMS => OpenFile::new(Kind::Udp { peer: None, replies: VecDeque::new(), slot: None, allowed: Vec::new(), local: (0, 0), v6 }, flags),
             _ => return EPROTONOSUPPORT,
         };
         self.add_fd(i, file)
@@ -347,43 +326,6 @@ impl Runtime {
         r
     }
 
-    /// socketpair(2): AF_UNIX stream sockets, as a loopback connection with SCM_RIGHTS queues.
-    fn socketpair(&mut self, i: usize, domain: u32, kind: u32, sv: Va) -> i32 {
-        if domain != AF_UNIX || kind & 0xf != SOCK_STREAM {
-            return EOPNOTSUPP;
-        }
-        let (a, b) = match self.open_pipe(i) {
-            Ok(p) => p,
-            Err(e) => return e,
-        };
-        let flags = 2 | if kind & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
-        let cloexec = kind & 0o2000000 != 0; // SOCK_CLOEXEC
-        let q_ab = alloc::rc::Rc::new(core::cell::RefCell::new(VecDeque::new()));
-        let q_ba = alloc::rc::Rc::new(core::cell::RefCell::new(VecDeque::new()));
-        let mut fa = OpenFile::new(tcp((0, 0), false, None, (0, 0), Some(Lo::Conn(a))), flags);
-        fa.unix_fds = Some((q_ab.clone(), q_ba.clone()));
-        let x = self.add_fd(i, fa);
-        if x < 0 {
-            return x;
-        }
-        let mut fb = OpenFile::new(tcp((0, 0), false, None, (0, 0), Some(Lo::Conn(b))), flags);
-        fb.unix_fds = Some((q_ba, q_ab));
-        let y = self.add_fd(i, fb);
-        if y >= 0 && cloexec {
-            self.set_cloexec(i, x, true);
-            self.set_cloexec(i, y, true);
-        }
-        let app = self.apps[i].as_mut().unwrap();
-        if y < 0 || !app.space.write(&mut self.k, &mut self.pool, sv, &[(x as u32).to_le_bytes(), (y as u32).to_le_bytes()].concat()) {
-            app.fds[x as usize] = None;
-            if y >= 0 {
-                app.fds[y as usize] = None;
-            }
-            return if y < 0 { y } else { EFAULT };
-        }
-        0
-    }
-
     /// Every socket of every app (and the app's index), until `f` says stop
     /// (true). A file being changed right now is passed as None.
     fn scan(&self, f: &mut dyn FnMut(usize, &super::FileRef, Option<&Kind>) -> bool) -> bool {
@@ -419,17 +361,17 @@ impl Runtime {
         }
     }
 
-    /// bind(2): the wildcard or a loopback address; another of the phone's
+    /// BIND: the wildcard or a loopback address; another of the phone's
     /// addresses is not offered (EADDRNOTAVAIL). A UDP socket bound to the
     /// wildcard also takes its port on the network when the phone is online.
-    fn bind(&mut self, i: usize, fd: i32, addr: Va, len: u32) -> Outcome {
+    pub(super) fn bind(&mut self, i: usize, fd: i32, addr: Va) -> Outcome {
         let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
         let (udp, bound) = match &f.borrow().kind {
             Kind::Tcp { local, slot, lo, .. } => (false, local.1 != 0 || slot.is_some() || lo.is_some()),
             Kind::Udp { local, slot, .. } => (true, local.1 != 0 || slot.is_some()),
             _ => return Done(EBADF),
         };
-        let (ip, port) = match self.read_sockaddr(i, fd, addr, len) {
+        let (ip, port) = match self.read_sockaddr(i, fd, addr) {
             Ok(a) => a,
             Err(ENETUNREACH) => return Done(EADDRNOTAVAIL),
             Err(e) => return Done(e),
@@ -488,10 +430,10 @@ impl Runtime {
         Done(0)
     }
 
-    /// listen(2): connections from apps on the phone, and, for a socket on
+    /// LISTEN: connections from apps on the phone, and, for a socket on
     /// the wildcard while the phone is on a network, from the network through
     /// Radio (one of the app's slots; not through the phone's relay).
-    fn listen(&mut self, i: usize, fd: i32, backlog: i32) -> Outcome {
+    pub(super) fn listen(&mut self, i: usize, fd: i32, backlog: i32) -> Outcome {
         let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
         let mut local = match &mut f.borrow_mut().kind {
             Kind::Tcp { lo: Some(Lo::Listen(l)), .. } => {
@@ -540,21 +482,21 @@ impl Runtime {
         Done(0)
     }
 
-    fn accept(&mut self, i: usize, fd: i32, addr: Va, len: Va, flags: u32) -> Outcome {
-        let r = self.accept_now(i, fd, addr, len, flags);
+    /// ACCEPT: a descriptor for the next connection; its peer to `addr`.
+    pub(super) fn accept(&mut self, i: usize, fd: i32, addr: Va) -> Outcome {
+        let r = self.accept_now(i, fd, addr);
         if self.apps[i].is_none() {
             return Outcome::Gone; // the Shield ended it over the connection
         }
-        let nonblock = self.socket_file(i, fd).map_or(true, |f| f.borrow().flags & O_NONBLOCK != 0);
-        if r == EAGAIN && !nonblock {
-            return Block(Wait::Accept { fd, addr, len, flags }, self.recv_deadline(i, fd));
+        if r == EAGAIN && self.waits(i, fd) {
+            return Block(Wait::Accept { fd, addr }, self.recv_deadline(i, fd));
         }
         Done(r)
     }
 
     /// One accept: a loopback connection waiting, else one Radio has; EAGAIN
     /// when there is none yet (a network one may then be on its way).
-    pub fn accept_now(&mut self, i: usize, fd: i32, addr: Va, len: Va, flags: u32) -> i32 {
+    pub fn accept_now(&mut self, i: usize, fd: i32, addr: Va) -> i32 {
         let Some(f) = self.socket_file(i, fd) else { return EBADF };
         let pid = self.pid_of(i);
         let quarantined = self.quarantined(i);
@@ -581,8 +523,7 @@ impl Runtime {
                     return -e;
                 }
                 _ => {
-                    // The connection went before it was taken (or another
-                    // process sharing the listener took it): look again next time.
+                    // The connection went before it was taken: look again next time.
                     l.accepting = None;
                     net::close(s);
                     None
@@ -593,8 +534,7 @@ impl Runtime {
                 return -13; // a quarantine also stops what comes in
             }
             // The listening slot's owner (its pid) takes it: Radio hands a
-            // listener's connections only to the owner, and a forked child
-            // sharing the listener accepts for it.
+            // listener's connections only to the owner.
             match self.net.accept_for(net::owner(ls).unwrap_or(pid), self.net_apps(i), ls) {
                 Ok(s) => l.accepting = Some(s),
                 Err(e) => return e,
@@ -621,9 +561,9 @@ impl Runtime {
             Kind::Tcp { peer, .. } => *peer,
             _ => (0, 0),
         };
-        let new = self.add_fd(i, OpenFile::new(kind, 2 | if flags & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 }));
+        let new = self.add_fd(i, OpenFile::new(kind, 2));
         if new >= 0 && addr != 0 {
-            self.put_sockaddr(i, addr, len, peer, v6);
+            self.put_sockaddr(i, addr, peer, v6);
         }
         new
     }
@@ -697,18 +637,19 @@ impl Runtime {
         Ok(tcp((LOOPBACK, me), false, None, (LOOPBACK, loopback::AGENT_PORT), Some(Lo::Conn(mine))))
     }
 
-    fn connect(&mut self, i: usize, fd: i32, addr: Va, len: u32) -> Outcome {
+    /// CONNECT.
+    pub(super) fn connect(&mut self, i: usize, fd: i32, addr: Va) -> Outcome {
         let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
-        let (ip, port) = match self.read_sockaddr(i, fd, addr, len) {
+        let (ip, port) = match self.read_sockaddr(i, fd, addr) {
             Ok(a) => a,
             Err(EFAULT) => return Done(EFAULT),
             Err(ENETUNREACH) => return Done(ENETUNREACH),
             Err(EAFNOSUPPORT) => return Done(EAFNOSUPPORT),
             Err(_) => return Done(EINVAL),
         };
-        // Linux takes 0.0.0.0 as this host.
+        // 0.0.0.0 is this phone.
         let ip = if ip == 0 { LOOPBACK } else { ip };
-        let nonblock = f.borrow().flags & O_NONBLOCK != 0;
+        let nonblock = f.borrow().flags & OPEN_NONBLOCK != 0;
         let mut file = f.borrow_mut();
         match &mut file.kind {
             Kind::Udp { .. } => {
@@ -827,14 +768,6 @@ impl Runtime {
         Some(r)
     }
 
-    pub fn socket_send(&mut self, i: usize, fd: i32, buf: Va, len: u32, to: Option<(u32, u16)>) -> i32 {
-        let r = self.socket_send_now(i, fd, buf, len, to);
-        if r == EAGAIN {
-            self.epoll_rearm(i, fd);
-        }
-        r
-    }
-
     /// A datagram to a loopback port: into the bound socket's queue (none
     /// bound: dropped, as on a network; None in QEMU, where the port may be
     /// the Mac's). From the sender's port, bound now if it had none.
@@ -878,7 +811,7 @@ impl Runtime {
         Some(data.len() as i32)
     }
 
-    fn socket_send_now(&mut self, i: usize, fd: i32, buf: Va, len: u32, to: Option<(u32, u16)>) -> i32 {
+    pub fn socket_send(&mut self, i: usize, fd: i32, buf: Va, len: u32, to: Option<(u32, u16)>) -> i32 {
         let Some(f) = self.socket_file(i, fd) else { return EBADF };
         let data = {
             let app = self.apps[i].as_mut().unwrap();
@@ -910,7 +843,7 @@ impl Runtime {
         let local_dest = match &f.borrow().kind {
             Kind::Udp { peer, allowed, local, .. } => match to.or(*peer) {
                 Some(d) if !allowed.contains(&d) => return -13, // EACCES: send_call asks the Shield first
-                Some((_, 0)) => return EINVAL, // as Linux: port 0 is no destination
+                Some((_, 0)) => return EINVAL, // port 0 is no destination
                 Some((ip, port)) if loopback::is_loopback(ip) || ip == 0 => Some(port),
                 // Bound to a loopback address: the network is not reachable from it.
                 Some(_) if loopback::is_loopback(local.0) => return ENETUNREACH,
@@ -1008,8 +941,17 @@ impl Runtime {
         None
     }
 
-    fn send_call(&mut self, i: usize, fd: i32, buf: Va, len: u32, flags: u32, to: Option<(u32, u16)>) -> Outcome {
-        // A quarantine cuts send and sendto as it cuts write (syscall.rs).
+    /// SEND, to the address at `to` (0: the peer).
+    pub(super) fn send_call(&mut self, i: usize, fd: i32, buf: Va, len: u32, to: Va) -> Outcome {
+        let to = if to == 0 {
+            None
+        } else {
+            match self.read_sockaddr(i, fd, to) {
+                Ok(d) => Some(d),
+                Err(e) => return Done(e),
+            }
+        };
+        // A quarantine cuts it as it cuts WRITE (syscall.rs).
         if self.quarantined(i) {
             return Done(-13);
         }
@@ -1019,31 +961,30 @@ impl Runtime {
             }
         }
         let r = self.socket_send(i, fd, buf, len, to);
-        let nonblock = flags & MSG_DONTWAIT != 0
-            || self.socket_file(i, fd).map_or(true, |f| f.borrow().flags & O_NONBLOCK != 0);
-        if r == EAGAIN && !nonblock {
+        if r == EAGAIN && self.waits(i, fd) {
             return Block(Wait::Send { fd, buf, len }, None);
         }
         Done(r)
     }
 
-    /// recv, recvfrom and recvmsg: `name` and `name_len` (pointers) take the
-    /// source address when given.
-    fn recv_call(&mut self, i: usize, fd: i32, buf: Va, len: u32, flags: u32, name: Va, name_len: Va) -> Outcome {
+    /// RECEIVE: `name` takes the source address (0: nowhere).
+    pub(super) fn recv_call(&mut self, i: usize, fd: i32, buf: Va, len: u32, name: Va) -> Outcome {
         if !self.is_socket(i, fd) {
             return Done(EBADF);
         }
-        let r = self.recv_from(i, fd, buf, len, name, name_len);
-        let nonblock = flags & MSG_DONTWAIT != 0
-            || self.socket_file(i, fd).map_or(true, |f| f.borrow().flags & O_NONBLOCK != 0);
-        if r == EAGAIN && !nonblock {
-            return Block(Wait::RecvFrom { fd, buf, len, name, name_len }, self.recv_deadline(i, fd));
+        let r = self.recv_from(i, fd, buf, len, name);
+        if r == EAGAIN && self.waits(i, fd) {
+            return Block(Wait::RecvFrom { fd, buf, len, name }, self.recv_deadline(i, fd));
         }
         Done(r)
     }
+    /// Whether a call on socket `fd` that cannot be done yet waits.
+    fn waits(&self, i: usize, fd: i32) -> bool {
+        self.socket_file(i, fd).is_some_and(|f| f.borrow().flags & OPEN_NONBLOCK == 0)
+    }
 
     /// One read, and the sender's address to `name` when something came.
-    pub fn recv_from(&mut self, i: usize, fd: i32, buf: Va, len: u32, name: Va, name_len: Va) -> i32 {
+    pub fn recv_from(&mut self, i: usize, fd: i32, buf: Va, len: u32, name: Va) -> i32 {
         self.net.last_from = (0, 0);
         let r = self.read_now(i, fd, buf, len);
         if r >= 0 && name != 0 {
@@ -1052,191 +993,9 @@ impl Runtime {
                 a => a,
             };
             let v6 = self.is_v6(i, fd);
-            self.put_sockaddr(i, name, name_len, addr, v6);
+            self.put_sockaddr(i, name, addr, v6);
         }
         r
-    }
-
-    /// sendmsg and recvmsg: the address and the first buffer of the vector.
-    pub(super) fn message_call(&mut self, i: usize, fd: i32, msg: Va, flags: u32, send: bool) -> Outcome {
-        use super::arch::compat;
-        let mut hb = [0u8; compat::MSGHDR];
-        let Some(h) = self.app_bytes(i, msg, &mut hb).then(|| compat::msghdr(&hb)).flatten() else { return Done(EFAULT) };
-        let (name, iov) = (h.name, h.iov);
-        let namelen = h.namelen;
-        if h.iovlen == 0 {
-            return Done(0);
-        }
-        let mut vb = [0u8; compat::IOVEC];
-        let Some((base, len)) = self.app_bytes(i, iov, &mut vb).then(|| compat::iovec(&vb)).flatten() else { return Done(EFAULT) };
-        let len = len.min(u64::from(u32::MAX)) as u32;
-        if send {
-            let mut rights: Vec<super::FileRef> = Vec::new();
-            if h.controllen > 0 {
-                if h.control == 0 || h.controllen > (super::cmsg::SCM_MAX_FD * 24) as u64 {
-                    return Done(EINVAL);
-                }
-                let mut cb = alloc::vec![0u8; h.controllen as usize];
-                if !self.app_bytes(i, h.control, &mut cb) {
-                    return Done(EFAULT);
-                }
-                let fds = match super::cmsg::decode_rights(&cb) {
-                    Ok(v) => v,
-                    Err(e) => return Done(e),
-                };
-                // The connection the descriptors travel on: its two queues.
-                let carrier = self.socket_file(i, fd).and_then(|s| s.borrow().unix_fds.clone());
-                for raw_fd in fds {
-                    let Some(f) = self.file(i, raw_fd) else { return Done(EBADF) };
-                    // An AF_UNIX socket may travel (Ladybird hands every new IPC
-                    // connection to the other process this way), but not into
-                    // its own connection: queued there, it would keep itself
-                    // alive (an Rc cycle Linux's garbage collector would find).
-                    if let (Some((tx, rx)), Some((ctx, crx))) = (f.borrow().unix_fds.as_ref(), carrier.as_ref()) {
-                        let same = |a: &super::device::FdQueue, b: &super::device::FdQueue| alloc::rc::Rc::ptr_eq(a, b);
-                        if same(tx, ctx) || same(tx, crx) || same(rx, ctx) || same(rx, crx) {
-                            return Done(EOPNOTSUPP);
-                        }
-                    }
-                    rights.push(f);
-                }
-            }
-            let to = if name != 0 {
-                match self.read_sockaddr(i, fd, name, namelen) {
-                    Ok(a) => Some(a),
-                    Err(e) => return Done(e),
-                }
-            } else {
-                None
-            };
-            let r = self.send_call(i, fd, base, len, flags, to);
-            if !rights.is_empty() {
-                if let Done(n) = r {
-                    if n >= 0 {
-                        if let Some(sock) = self.socket_file(i, fd) {
-                            if let Some((ref tx, _)) = sock.borrow().unix_fds {
-                                tx.borrow_mut().push_back(rights);
-                            }
-                        }
-                    }
-                }
-            }
-            r
-        } else {
-            // msg_namelen follows msg_name (at 8); msg_controllen is at 40
-            // and msg_flags at 48.
-            let r = self.recv_call(i, fd, base, len, flags, name, if name != 0 { msg + 8 } else { 0 });
-            if let Block(Wait::RecvFrom { .. }, deadline) = r {
-                return Block(Wait::RecvMsg { fd, msg, flags }, deadline);
-            }
-            if let Done(k) = r {
-                if k >= 0 {
-                    let mut out_ctrl_len: u64 = 0;
-                    let mut out_flags: u32 = 0;
-                    // Descriptors go with the bytes they were sent with. The
-                    // queue does not know where in the stream each batch was
-                    // sent, and these bytes may include several sends, so
-                    // every batch queued so far comes now, as many as fit;
-                    // the rest wait for the next recvmsg. (Early is safe for
-                    // a receiver that keeps a descriptor queue, as LibIPC
-                    // does; late breaks the frame that needed them.)
-                    let cap = if h.control != 0 { h.controllen as usize } else { 0 };
-                    let room = super::cmsg::max_fds(cap);
-                    let queued = self.socket_file(i, fd).and_then(|s| {
-                        let s = s.borrow();
-                        let (_, rx) = s.unix_fds.as_ref()?;
-                        let mut rx = rx.borrow_mut();
-                        let mut files: Vec<super::FileRef> = Vec::new();
-                        while let Some(mut batch) = rx.pop_front() {
-                            if files.len() + batch.len() > room && !files.is_empty() {
-                                rx.push_front(batch);
-                                break;
-                            }
-                            if files.len() + batch.len() > room {
-                                // A batch larger than the room: what fits now, the rest next time.
-                                let rest = batch.split_off(room - files.len());
-                                files.append(&mut batch);
-                                if !rest.is_empty() {
-                                    rx.push_front(rest);
-                                }
-                                break;
-                            }
-                            files.append(&mut batch);
-                        }
-                        (!files.is_empty()).then_some(files)
-                    });
-                    if let Some(files) = queued {
-                        let cloexec = flags & 0x4000_0000 != 0; // MSG_CMSG_CLOEXEC
-                        let mut installed = Vec::new();
-                        for f in files.iter().take(room) {
-                            let new_fd = self.install_ref(i, f.clone(), 0);
-                            if new_fd < 0 {
-                                break;
-                            }
-                            if cloexec {
-                                self.set_cloexec(i, new_fd, true);
-                            }
-                            installed.push(new_fd);
-                        }
-                        if installed.len() < files.len() {
-                            out_flags |= 8; // MSG_CTRUNC
-                        }
-                        let encoded = super::cmsg::encode_rights(&installed);
-                        let len = encoded.len().min(cap);
-                        if len > 0 {
-                            let app = self.apps[i].as_mut().unwrap();
-                            if !app.space.write(&mut self.k, &mut self.pool, h.control, &encoded[..len]) {
-                                for new_fd in installed {
-                                    app.fds[new_fd as usize] = None;
-                                }
-                                return Done(EFAULT);
-                            }
-                            out_ctrl_len = len as u64;
-                        }
-                    }
-                    // msg_controllen (at 40) and msg_flags just after it: one write.
-                    let mut out = [0u8; 12];
-                    out[..8].copy_from_slice(&out_ctrl_len.to_le_bytes());
-                    out[8..].copy_from_slice(&out_flags.to_le_bytes());
-                    let app = self.apps[i].as_mut().unwrap();
-                    app.space.write(&mut self.k, &mut self.pool, msg + 40, &out);
-                }
-            }
-            r
-        }
-    }
-
-    fn app_bytes(&mut self, i: usize, at: Va, out: &mut [u8]) -> bool {
-        let Some(app) = self.apps[i].as_mut() else { return false };
-        app.space.read(&mut self.k, &mut self.pool, at, out)
-    }
-
-    fn getsockopt(&mut self, i: usize, fd: i32, level: u32, name: u32, val: Va, len_ptr: Va) -> Outcome {
-        let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
-        let value = match (level, name) {
-            // SO_ERROR: the outcome of a non-blocking connect.
-            (1, 4) => match f.borrow().kind {
-                Kind::Tcp { slot: Some(slot), lo: None, .. } => match self.net.state(slot) {
-                    (net::FAILED, e) => e.max(1) as u32,
-                    _ => 0,
-                },
-                _ => 0,
-            },
-            (1, 3) => match f.borrow().kind {
-                Kind::Tcp { .. } => SOCK_STREAM,
-                _ => SOCK_DGRAM,
-            },
-            (1, 7) | (1, 8) => 65536, // SO_SNDBUF, SO_RCVBUF
-            // SO_ACCEPTCONN
-            (1, 30) => matches!(f.borrow().kind, Kind::Tcp { lo: Some(Lo::Listen(_)), .. }) as u32,
-            _ => 0,
-        };
-        let app = self.apps[i].as_mut().unwrap();
-        app.space.write_u32(&mut self.k, &mut self.pool, val, value);
-        if len_ptr != 0 {
-            app.space.write_u32(&mut self.k, &mut self.pool, len_ptr, 4);
-        }
-        Done(0)
     }
 
     /// A UDP socket's address on the network, opening its slot if need be
@@ -1253,7 +1012,8 @@ impl Runtime {
         Some((if ip == 0 { 0x0a00_0002 } else { ip }, port))
     }
 
-    fn socket_name(&mut self, i: usize, fd: i32, ptr: Va, len_ptr: Va, peer: bool) -> Outcome {
+    /// LOCAL and PEER.
+    pub(super) fn socket_name(&mut self, i: usize, fd: i32, ptr: Va, peer: bool) -> Outcome {
         let Some(f) = self.socket_file(i, fd) else { return Done(EBADF) };
         let (bound, v6, udp_slot) = match &f.borrow().kind {
             Kind::Tcp { local, v6, .. } => (*local, *v6, None),
@@ -1273,7 +1033,7 @@ impl Runtime {
                 None => (0x0a00_0002, 40000 + fd as u16),
             }
         };
-        self.put_sockaddr(i, ptr, len_ptr, addr, v6);
+        self.put_sockaddr(i, ptr, addr, v6);
         Done(0)
     }
 }

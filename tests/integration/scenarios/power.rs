@@ -192,7 +192,7 @@ fn wake_locks_and_governors() {
 
     // ---- the lock ends with its app ----
     assert_eq!(locks(), 1);
-    assert_eq!(w.app(app).syscall(248, [0; 6]), 0);
+    assert_eq!(w.app(app).call(ops::EXIT, 0, [0; 3]), 0);
     assert_eq!(locks(), 0, "the lock outlived its app");
     assert_eq!(w.logged(&format!("wakelock: pid {pid} ended holding its lock")), 1);
 

@@ -37,12 +37,12 @@ mod vma;
 mod lifecycle;
 #[path = "../pool.rs"]
 mod pool;
-// The signal gate's words, which the process manager writes into the trampoline page (server.rs `gate64`).
-#[path = "../../arch/signal64.rs"]
-mod signal64;
-// Where AT_SYSINFO_EHDR points in an app (procmgr.rs `vdso_ehdr`).
-#[path = "../../arch/vdso64.rs"]
-mod vdso64;
+// The clock page, which the process manager writes (server.rs `clock`).
+#[path = "../../arch/clock.rs"]
+mod clock;
+// What a program starts with (procmgr.rs `load_finish`).
+#[path = "../../arch/native_ops.rs"]
+mod native_ops;
 // The programs these tests load.
 mod elf64;
 use elf64::elf;
@@ -454,26 +454,18 @@ fn program() -> Vec<u8> {
         ],
     )
 }
-/// The runtime's bytes in the trampoline region, written as server.rs `gate64` writes them.
-fn gate(w: &mut World, app: &mut App) {
-    let stubs = app.space.layout.stubs;
-    let words: Vec<u8> = signal64::GATE.iter().flat_map(|w| w.to_le_bytes()).collect();
-    for (at, bytes) in [(signal64::GATE_OFFSET, &words[..]), (vdso64::OFFSET, &vdso64::IMAGE[..])] {
-        let to = app.space.resolve(&mut w.k, &mut w.pool, stubs + at).expect("the trampoline region is there");
-        for (n, b) in bytes.iter().enumerate() {
-            unsafe { ((to + n) as *mut u8).write(*b) };
-        }
-    }
-    app.space.sync_code(stubs, stubs + WINDOW);
+/// The clock page, written as server.rs `clock` writes it.
+fn set_clock(w: &mut World, app: &mut App, hz: u64, wall: u64) {
+    let at = app.space.resolve(&mut w.k, &mut w.pool, app.space.layout.clock).expect("the clock region is there");
+    unsafe { clock::publish(at as *mut u8, hz, wall) };
 }
 fn started(w: &mut World, untyped: u32, image: &[u8]) -> (App, procmgr::Loaded) {
     let mut app = w.app(untyped);
     let args = [String::from("/apps/test")];
     let layout = Layout::fixed();
-    let loaded = load(&mut app.space, &mut w.k, &mut w.pool, image, None, &args, &[], [7; 16], layout).unwrap();
-    // As mod.rs `launch` does: the trampoline region, then the signal gate and the vDSO in it.
-    app.space.add(layout.stubs, layout.stubs + WINDOW, RX);
-    gate(w, &mut app);
+    let loaded = load(&mut app.space, &mut w.k, &mut w.pool, image, &args, &[], layout).unwrap();
+    // As mod.rs `launch` does.
+    set_clock(w, &mut app, 1_000_000, 0);
     (app, loaded)
 }
 
@@ -768,46 +760,39 @@ fn filling_a_buffer_faults_once_every_few_pages_and_a_lone_touch_gets_one_page()
     w.accounted(&[&a]);
 }
 
-// ---- the trampoline region ----
+// ---- the clock region ----
 
 #[test]
-fn the_gate_and_the_vdso_live_on_one_page_of_a_pinned_region() {
+fn the_clock_lives_on_one_page_of_a_pinned_region() {
     let mut w = world();
     let (mut a, _) = started(&mut w, 900, &program());
-    let stubs = Layout::fixed().stubs;
-    let word = |w: &mut World, a: &mut App, va: u64| -> u32 {
-        let mut b = [0u8; 4];
-        assert!(a.space.read(&mut w.k, &mut w.pool, va, &mut b));
-        u32::from_le_bytes(b)
+    let clock = Layout::fixed().clock;
+    set_clock(&mut w, &mut a, 19_200_000, 77);
+    let word = |w: &mut World, a: &mut App, at: usize| -> u64 {
+        let mut b = [0u8; 8];
+        assert!(a.space.read(&mut w.k, &mut w.pool, clock + at as u64, &mut b));
+        u64::from_le_bytes(b)
     };
-    // The signal gate and the fork helper, at the end of the region, and the
-    // vDSO before them, where AT_SYSINFO_EHDR points.
-    let (gate, helper) = (stubs + signal64::GATE_OFFSET, stubs + signal64::FORK_HELPER);
-    let vdso = procmgr::vdso_ehdr(&a.space.layout);
-    assert_eq!(word(&mut w, &mut a, gate), signal64::GATE[0]);
-    assert_eq!(word(&mut w, &mut a, helper), signal64::GATE[44]);
-    assert_eq!(word(&mut w, &mut a, vdso).to_le_bytes(), *b"\x7fELF");
-    // The app runs them and cannot write them.
-    for va in [vdso, gate, helper] {
-        assert!(sys::touch(a.space.pd, va, Access::Exec).is_some(), "{va:#x} must be executable");
-        assert!(sys::touch(a.space.pd, va, Access::Write).is_none());
-        assert!(!w.store(&mut a, va, 0xcc));
-        assert!(!a.space.write(&mut w.k, &mut w.pool, va, &[0xcc]));
-    }
+    assert_eq!((word(&mut w, &mut a, clock::HZ), word(&mut w, &mut a, clock::WALL)), (19_200_000, 77));
+    // The app reads it, and neither writes nor runs it.
+    assert!(sys::touch(a.space.pd, clock, Access::Read).is_some());
+    assert!(sys::touch(a.space.pd, clock, Access::Write).is_none() && sys::touch(a.space.pd, clock, Access::Exec).is_none());
+    assert!(!w.store(&mut a, clock, 0xcc));
+    assert!(!a.space.write(&mut w.k, &mut w.pool, clock, &[0xcc]));
     // Only the page in use has memory.
-    let held = sys::mappings(a.space.pd).iter().filter(|m| m.va >= stubs && m.va < stubs + WINDOW).count();
+    let held = sys::mappings(a.space.pd).iter().filter(|m| m.va >= clock && m.va < clock + WINDOW).count();
     assert_eq!(held, 1);
     // The whole region is the runtime's: no part can be unmapped, replaced or changed.
-    for (s, e) in [(stubs, stubs + 0x1000), (stubs + 0x8000, stubs + 0x9000), (stubs + 0xf000, stubs + WINDOW), (stubs - 0x1000, stubs + 0x1000)] {
+    for (s, e) in [(clock, clock + 0x1000), (clock + 0x8000, clock + 0x9000), (clock + 0xf000, clock + WINDOW), (clock - 0x1000, clock + 0x1000)] {
         assert!(a.space.pinned(s, e));
         assert!(a.space.refuses(s, e, RW));
         assert_eq!(a.space.protect(s, e, RW), Err(syscall::EACCES));
     }
-    assert!(!a.space.pinned(stubs + WINDOW, stubs + WINDOW + 0x1000));
+    assert!(!a.space.pinned(clock + WINDOW, clock + WINDOW + 0x1000));
     let before = a.space.usage().0;
-    w.munmap(&mut a, stubs - 0x10000, 0x30000);
-    assert_eq!(a.space.usage().0, before, "munmap across the region frees none of it");
-    assert_eq!(word(&mut w, &mut a, gate), signal64::GATE[0]);
+    w.munmap(&mut a, clock - 0x10000, 0x30000);
+    assert_eq!(a.space.usage().0, before, "unmapping across the region frees none of it");
+    assert_eq!(word(&mut w, &mut a, clock::WALL), 77);
 }
 
 // ---- one app's share, and running out ----
@@ -827,10 +812,6 @@ fn an_app_at_its_cap_gets_no_more_pages_and_others_are_untouched() {
     assert!(w.store(&mut a, at, 2), "what it has keeps working");
     // A system call's copy into memory it has no page for fails cleanly too.
     assert!(!a.space.write(&mut w.k, &mut w.pool, at + 9 * WINDOW, &[1, 2, 3]));
-    // brk does not grow at the cap.
-    a.space.brk_start = 0x100_0000;
-    a.space.brk = 0x100_0000;
-    assert_eq!(a.space.set_brk(&mut w.k, &mut w.pool, 0x100_4000), 0x100_0000);
     // Another app is not affected.
     let bt = w.mmap(&mut b, 0x100000, RW);
     for n in 0..16 {
@@ -840,7 +821,6 @@ fn an_app_at_its_cap_gets_no_more_pages_and_others_are_untouched() {
     w.munmap(&mut a, at, WINDOW);
     assert!(!a.space.capped());
     assert!(w.store(&mut a, at + 8 * WINDOW, 1));
-    assert_eq!(a.space.set_brk(&mut w.k, &mut w.pool, 0x100_4000), 0x100_0000, "at the cap again: no growth");
     w.accounted(&[&a, &b]);
     w.end(a);
     w.end(b);
@@ -901,8 +881,6 @@ fn running_out_of_capability_slots_fails_calls_and_never_stops_the_runtime() {
     // any other failure to get memory, and nothing is lost.
     assert!(w.store(&mut a, at + WINDOW, 2));
     assert!(!w.store(&mut a, at + 2 * WINDOW, 3), "no slot left: the fault is refused");
-    // ... as out of memory (mod.rs closes it so), not as a bad access.
-    assert!(a.space.starved(at + 2 * WINDOW, Access::Write));
     assert!(!a.space.write(&mut w.k, &mut w.pool, at + 3 * WINDOW, &[1]));
     assert_eq!(w.fetch(&mut a, at + WINDOW), Some(2));
     w.accounted(&[&a]);
@@ -1019,99 +997,6 @@ fn the_shipped_cspaces_hold_every_page_one_mapping_of_each_and_the_objects() {
     assert_eq!(fg_bits(false), pages::BOARD_POOL_BITS_FOGONA, "fogona_supervisor.h fg_pool[] and pages.rs BOARD_POOL_BITS_FOGONA disagree");
     // 4 KiB pages, unless built for the earlier 64 KiB setting.
     assert_eq!(sys::PAGE_BITS, if cfg!(page64) { 16 } else { 12 });
-}
-
-#[test]
-fn a_family_of_forked_processes_shares_one_cap() {
-    let mut w = world();
-    let mut a = w.app(900);
-    a.space.cap = 16;
-    let at = w.mmap(&mut a, 0x200000, RW);
-    let touch = |w: &mut World, x: &mut App, n: u64| w.store(x, at + n * WINDOW as u64, 1);
-    for n in 0..6 {
-        assert!(touch(&mut w, &mut a, n));
-    }
-    let mut c = w.app(901);
-    a.space.fork_into(&mut c.space, &mut w.k, &mut w.pool).unwrap();
-    assert_eq!(c.space.usage().0, 6);
-    // The child's own new pages count with its parent's: 4 more in all.
-    for n in 6..10 {
-        assert!(touch(&mut w, &mut c, n), "page {n}");
-    }
-    assert!(c.space.capped() && a.space.capped(), "16 pages held between them");
-    assert!(!touch(&mut w, &mut c, 10) && !touch(&mut w, &mut a, 10), "neither gets a 17th");
-    assert!(c.space.starved(at + 10 * WINDOW, Access::Write));
-    // A fork whose copy would pass the cap is refused, and costs nothing.
-    let mut d = w.app(902);
-    assert_eq!(a.space.fork_into(&mut d.space, &mut w.k, &mut w.pool), Err(syscall::ENOMEM));
-    assert_eq!(d.space.usage().0, 0);
-    w.end(d);
-    // A program exec'd in the family counts too (syscall.rs execve).
-    w.end(c);
-    assert!(!a.space.capped());
-    let mut e = w.app(903);
-    e.space.cap = 16;
-    let et = w.mmap(&mut e, 0x200000, RW);
-    for n in 0..4 {
-        assert!(w.store(&mut e, et + n * WINDOW, 1));
-    }
-    e.space.join(&a.space);
-    for n in 6..12 {
-        assert!(touch(&mut w, &mut a, n), "page {n}");
-    }
-    assert!(a.space.capped() && e.space.capped(), "6 + 6 + 4 pages");
-    assert!(!w.store(&mut e, et + 4 * WINDOW, 1));
-    w.end(e);
-    assert!(!a.space.capped());
-    w.accounted(&[&a]);
-    w.end(a);
-    assert_eq!(w.pool.available(), APP_PAGES);
-}
-
-#[test]
-fn only_a_fault_the_region_allows_and_memory_could_not_serve_is_out_of_memory() {
-    let mut w = world();
-    let mut a = w.app(900);
-    a.space.cap = 1;
-    let at = w.mmap(&mut a, 4 * WINDOW, RW);
-    let ro = w.mmap(&mut a, WINDOW, R);
-    assert!(w.store(&mut a, at, 1));
-    assert!(!w.store(&mut a, at + WINDOW, 1));
-    assert!(a.space.starved(at + WINDOW, Access::Write), "at its cap: out of memory");
-    assert!(!a.space.starved(at, Access::Write), "a page is there: not for want of memory");
-    assert!(!a.space.starved(ro, Access::Write), "the region refuses writes: a bad access");
-    assert!(!a.space.starved(ro, Access::Exec));
-    assert!(!a.space.starved(0x1000, Access::Read), "no region: a bad access");
-    w.accounted(&[&a]);
-}
-
-// ---- fork ----
-
-#[test]
-fn fork_copies_every_page_and_shares_none() {
-    let mut w = world();
-    let (mut a, _) = started(&mut w, 900, &program());
-    a.space.cap = 500;
-    let at = w.mmap(&mut a, 0x8000, RW);
-    assert!(w.store(&mut a, at + 0x3000, 0x5a));
-    a.space.protect(at + 0x7000, at + 0x8000, 0).unwrap();
-    let mut b = w.app(901);
-    a.space.fork_into(&mut b.space, &mut w.k, &mut w.pool).unwrap();
-    assert_eq!(b.space.usage().0, a.space.usage().0);
-    assert_eq!(b.space.cap, 500, "the child keeps the parent's cap");
-    assert_eq!(w.fetch(&mut b, at + 0x3000), Some(0x5a));
-    assert!(w.store(&mut b, at + 0x3000, 0x77));
-    assert_eq!(w.fetch(&mut a, at + 0x3000), Some(0x5a), "the parent does not see the child's write");
-    // The child's code runs, and its regions keep their rights.
-    assert!(sys::touch(b.space.pd, 0x20d90, Access::Exec).is_some());
-    assert!(sys::touch(b.space.pd, 0x20d90, Access::Write).is_none());
-    #[cfg(not(page64))]
-    assert!(!w.store(&mut b, at + 0x7000, 1), "the guard page is a guard in the child too");
-    mappings_follow_regions(&a);
-    mappings_follow_regions(&b);
-    w.accounted(&[&a, &b]);
-    w.end(b);
-    w.accounted(&[&a]);
 }
 
 // ---- random operations ----
@@ -1286,7 +1171,7 @@ fn measure_real_programs_at_load() {
         let mut w = world();
         let mut a = w.app(900);
         let args = [String::from(path)];
-        match load(&mut a.space, &mut w.k, &mut w.pool, &image, None, &args, &[], [7; 16], Layout::fixed()) {
+        match load(&mut a.space, &mut w.k, &mut w.pool, &image, &args, &[], Layout::fixed()) {
             Ok(_) => {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 report(&format!("{name} loaded ({} KiB file)", image.len() >> 10), a.space.usage().0);

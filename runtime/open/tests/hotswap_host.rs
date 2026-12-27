@@ -149,7 +149,7 @@ fn vhsp_header_roundtrip_and_barriers() {
 
 #[test]
 fn app_name_and_elf_boundaries() {
-    for good in ["home", "arcade", "settings", "agent", "ladybird", "abi64", "c64", "app-v2.1"] {
+    for good in ["home", "arcade", "settings", "agent", "ladybird", "app64", "app-v2.1"] {
         assert!(validate_app_name(good).is_ok(), "expected valid app name {good}");
     }
     for bad in ["", ".", "..", ".manifests", ".home", "a/b", "../home", "HOME", "foo bar", "foo\0bar"] {

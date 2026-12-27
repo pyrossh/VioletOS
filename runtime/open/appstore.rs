@@ -1109,14 +1109,12 @@ impl Store {
         #[cfg(target_os = "none")]
         {
             // Use the native loader's header validator before approving an
-            // update. Its credential identity must be the actual file digest,
-            // so protected releases require a static ELF entrypoint.
+            // update: its credential identity is the actual file's digest.
             let mut head = Vec::new();
             let count = executable.len.div_ceil(512).min(WINDOW_SECTORS);
             if !m.read(start, count, &mut head) { return Err("cannot read executable headers"); }
             head.truncate(executable.len as usize);
-            let plan = super::procmgr::elf::plan_head(&head, u64::from(executable.len))?;
-            if plan.interp { return Err("protected release requires a static executable"); }
+            super::procmgr::elf::plan_head(&head, u64::from(executable.len))?;
         }
         let digest = hash_extent(m, start, executable.len).ok_or("cannot measure executable")?;
         let predecessor = match self.entries.iter().find(|e| e.name == name) {

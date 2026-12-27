@@ -33,7 +33,7 @@ impl Fs {
     }
     /// open(): the file is there afterwards (made if `create`, emptied if
     /// `truncate`); false if it is not and cannot be. Opening a file that is
-    /// there without `truncate` changes nothing (as on Linux): its bytes are
+    /// there without `truncate` changes nothing: its bytes are
     /// not sent to Storage again, and a large /data file whose bytes are on
     /// the volume only (fs.rs `remote_size`) is not taken for an empty one.
     pub fn create(&mut self, path: &str, create: bool, truncate: bool, now: u32) -> bool {

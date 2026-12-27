@@ -76,9 +76,9 @@ fn sel4(number: i64, capability: u64, info: u64) {
 
 /// What each launch ends with. The last word says how: a memory access, or
 /// what the kernel or the runtime calls it (test_system.py PROBES).
-const PROBES: [&str; 11] = [
+const PROBES: [&str; 12] = [
     "write-code", "write-constant", "run-stack", "run-heap", "read-none", "write-readonly", "write-nowhere",
-    "read-timer", "set-timer", "receive", "forge",
+    "read-timer", "set-timer", "receive", "linux-call", "forge",
 ];
 
 pub fn run() {
@@ -186,6 +186,11 @@ pub fn run() {
             "set-timer" => asm!("msr cntp_tval_el0, {}", in(reg) 1u64),
             // Its one capability is the endpoint it calls on, and only to send there.
             "receive" => sel4(NB_RECEIVE, ops::MAIN_ENDPOINT, 0),
+            // What a Linux program does to write a line: its number in x8, none of seL4's in x7.
+            "linux-call" => {
+                let line = b"a Linux program's line\n";
+                asm!("svc #0", inout("x0") 1u64 => _, in("x1") line.as_ptr(), in("x2") line.len(), in("x7") 0, in("x8") 64, options(nostack));
+            }
             // A message on another thread's endpoint, as if that one, which waits in a call,
             // had made another (runtime/open/sender.rs).
             _ => {

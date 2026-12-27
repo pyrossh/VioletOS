@@ -7,9 +7,9 @@ Waves 1 and 2 of the security work added eleven QEMU suites. Each built its own 
 - **Stand-in only**: a host test, but the property rests on code in `tests/integration/open/` or `tests/integration/world.rs` that copies shipped code which cannot be built for a host. The test checks the copy; the shipped code is not checked by the loop for this property unless a **QEMU** entry is in the same row.
 - **Dropped**: no longer checked by the local loop, with the reason and what still covers it.
 
-A host test proves a decision and how decisions combine. It does not prove that `syscall.rs`, `device.rs`, `guard.rs`, `trusted_ui.rs` or `mod.rs` call them, because those files cannot be built for a host (they use the phone's fixed addresses). The stand-ins in `tests/integration/open/` call the same shipped decisions in the same order, and some of them copy shipped glue outright: guard.rs `subject`, `shield_owner`, `gate_open`, `fd_write_error`, `gate_rename`; syscall.rs `open`, `kill`, `sigaction`, `mmap`, `mprotect`, `ftruncate` and `fault_signal`'s classification; trusted_ui.rs `caller`, `ui_may`, `ui_sys`, `ui_tick` (its SYNC, the prompt it asks for and the events it follows), `request_consent`, `LOCK_FILE`; mod.rs's touch poll (`display_touch`) and `reap`. The band, the lock screen, the passcode pad, the prompts, the passcode's check and the touch routing are Display's shipped code (system/compositor, `crate::display`), not a stand-in. A host row about what those do is **Host (stand-in)**: it checks how the shipped decisions combine, and a **QEMU** entry in the same row is what checks the shipped glue. A row with no QEMU entry says so.
+A host test proves a decision and how decisions combine. It does not prove that `syscall.rs`, `device.rs`, `guard.rs`, `trusted_ui.rs` or `mod.rs` call them, because those files cannot be built for a host (they use the phone's fixed addresses). The stand-ins in `tests/integration/open/` call the same shipped decisions in the same order, and some of them copy shipped glue outright: guard.rs `subject`, `shield_owner`, `gate_open`, `fd_write_error`, `gate_rename`; syscall.rs `open`, `map`, `protect` and `truncate`; trusted_ui.rs `caller`, `ui_may`, `ui_sys`, `ui_tick` (its SYNC, the prompt it asks for and the events it follows), `request_consent`, `LOCK_FILE`; mod.rs's touch poll (`display_touch`) and `reap`. The band, the lock screen, the passcode pad, the prompts, the passcode's check and the touch routing are Display's shipped code (system/compositor, `crate::display`), not a stand-in. A host row about what those do is **Host (stand-in)**: it checks how the shipped decisions combine, and a **QEMU** entry in the same row is what checks the shipped glue. A row with no QEMU entry says so.
 
-What the host does run unchanged: policy.rs, manifest.rs, fs.rs, shield.rs, scorer.rs, sysui.rs, lifecycle.rs, signal.rs, vma.rs, elf.rs, entropy.rs, procmgr.rs (with 4 KiB pages as shipped and again with 64 KiB pages), loopback.rs, sockaddr.rs, slots.rs, names.rs, sntp.rs, powerctl.rs, Power's policy.rs, ota.rs, verify.rs's `ota_verify` (built as the image builds it, with a rollback floor), Storage's slotwrite.rs and writeback.rs `key` (what a restart keeps of /data).
+What the host does run unchanged: policy.rs, manifest.rs, fs.rs, shield.rs, scorer.rs, sysui.rs, lifecycle.rs, vma.rs, elf.rs, entropy.rs, procmgr.rs (with 4 KiB pages as shipped and again with 64 KiB pages), loopback.rs, sockaddr.rs, slots.rs, names.rs, sntp.rs, powerctl.rs, Power's policy.rs, ota.rs, verify.rs's `ota_verify` (built as the image builds it, with a rollback floor), Storage's slotwrite.rs and writeback.rs `key` (what a restart keeps of /data).
 
 `make test-local` runs the whole loop: `test-unit` (with the integration tests), `test-system`, `test-ci`.
 
@@ -29,42 +29,33 @@ What the host does run unchanged: policy.rs, manifest.rs, fs.rs, shield.rs, scor
 | The system's sys commands answer `error` | Host `policy::the_systems_sys_commands_are_not_an_apps`; QEMU (probe) |
 | `set`/`get` work; `consent net` and `consent hci` answer `deny` with no prompt | Host, same test; QEMU (probe) |
 | The runtime logs each refused capability (net, mic, system, wifi-admin) | Host (both tests above); QEMU |
-| New on the host: image manifests grant exactly what they declare; another app's program started by an app runs as the caller; an installed app's declared power is asked of the user, kept in `/data/.grants` across a restart (the restart keeps what writeback.rs `key` keeps) and forgotten on reinstall; uninstall removes `/data` and answers | Host `policy::image_apps_get_what_their_manifests_declare`, `another_apps_program_started_by_an_app_is_not_that_app`, `an_installed_apps_declared_power_is_the_users_to_grant`, `uninstalling_an_app_removes_its_data_and_answers` |
+| New on the host: image manifests grant exactly what they declare; no app but Home, Settings and the Agent starts a program; an installed app's declared power is asked of the user, kept in `/data/.grants` across a restart (the restart keeps what writeback.rs `key` keeps) and forgotten on reinstall; uninstall removes `/data` and answers | Host `policy::image_apps_get_what_their_manifests_declare`, `only_home_settings_and_the_agent_start_programs`, `an_installed_apps_declared_power_is_the_users_to_grant`, `uninstalling_an_app_removes_its_data_and_answers` |
 
 ## test_wx.py (`make test-wx`)
 
 | Assertion | Now |
 | --- | --- |
-| `mmap` RWX and RX refused; RW→RX and R→RX `mprotect` refused; code never made writable | Host `memory::no_writable_and_executable_memory_and_no_data_turned_into_code`; QEMU (wxprobe "checks ok") |
+| Mapping memory RWX and RX refused; changing RW→RX and R→RX refused; code never made writable | Host `memory::no_writable_and_executable_memory_and_no_data_turned_into_code`; QEMU (wxprobe "checks ok") |
 | Nothing of the app's is mapped into a 64 KiB page that holds code | Host `memory::nothing_of_the_apps_goes_into_a_page_that_holds_code`; QEMU |
 | New on the host (4 KiB pages, as shipped): a one-page `PROT_NONE` guard inside a mapping is enforced; procmgr.rs read-ahead stays inside the region and keeps its rights | Host `memory::a_one_page_guard_inside_a_mapping_is_enforced`, `read_ahead_stays_inside_the_region_and_keeps_its_rights`. Every memory scenario also runs with 64 KiB pages (`--cfg page64`) |
-| The trampoline page cannot be unmapped, replaced, changed or read into; signals and the clock still go through it | Host `memory::the_trampoline_page_is_the_runtimes`; QEMU |
-| `read()` and `getrandom()` into code, constants, read-only and `PROT_NONE` memory are EFAULT with nothing written; `PROT_NONE` keeps its contents | Host `memory::system_calls_do_not_write_where_the_app_may_not`; QEMU |
-| `getrandom` is seeded and never repeats; `/dev/urandom` | Host `memory::getrandom_is_seeded_and_never_repeats`, `no_app_starts_until_the_generator_is_seeded`; QEMU. The real seeding from timer jitter: QEMU (the "entropy: seeded" line) |
-| A write to code, a write to a constant, running the stack, running the heap, reading `PROT_NONE`, writing memory made read-only after it was mapped: each ends the app with status 139 and the access in the log | **QEMU** (seven launches, real page tables). Host `memory::a_write_to_code_ends_the_app` and five more check the fault handler's decision against the fake MMU |
-| The harmless seventh launch exits 0 | QEMU; Host `memory::a_harmless_run_exits_cleanly` |
-| Stack, heap, mmap area and AT_RANDOM move between launches; AT_RANDOM is not zero | Host `memory::the_layout_moves_between_launches_and_boots` (21 launches over 3 boots); QEMU (7 launches) |
+| The clock page cannot be unmapped, changed or written, and the clock still goes through it | Host `memory::the_clock_page_is_the_runtimes`, `procmgr::an_apps_clock_page_follows_the_wall_clock_and_is_not_the_apps_to_change`; QEMU (nativestd's clocks) |
+| A read of a file and random bytes into code, constants, read-only and hidden memory are EFAULT with nothing written; hidden memory keeps its contents | Host `memory::calls_do_not_write_where_the_app_may_not`; QEMU |
+| Random bytes are seeded and never repeat; `/dev/urandom` | Host `memory::random_bytes_are_seeded_and_never_repeats`, `no_app_starts_until_the_generator_is_seeded`; QEMU. The real seeding from timer jitter: QEMU (the "entropy: seeded" line) |
+| A write to code, a write to a constant, running the stack, running the heap, reading `PROT_NONE`, writing memory made read-only after it was mapped: each ends the app with status 139 and the access in the log | **QEMU** (seven launches of wxprobe, real page tables). Host `memory::a_write_to_code_ends_the_app` and five more check the fault handler's decision against the fake MMU |
+| The harmless last launch exits 0 | QEMU; Host `memory::a_harmless_run_exits_cleanly` |
+| Stack, heap, mapped memory and random bytes differ between launches | Host `memory::the_layout_moves_between_launches_and_boots` (21 launches over 3 boots); QEMU (13 launches) |
 | New on the host: a program with a writable+executable segment, or code sharing a page with data, is not loaded | Host `memory::a_program_with_writable_code_is_not_loaded` |
 
 ## test_abi.py (`make test-abi`)
 
+It tested the Linux ABI with C, Rust and Go programs: signals, `fork`, `execve`, `posix_spawn`, `#!` interpreters, the dynamic loader. That ABI was taken out in December 2026, and its assertions with it. What is still true of a program, and what replaced the rest:
+
 | Assertion | Now |
 | --- | --- |
-| csig: handlers with siginfo on an alternate stack, masks and pending signals, SIGILL, a thread interrupted in user code with its floating-point registers, condition flags and x16/x17 kept, SA_RESTART against EINTR, alarm, interval and POSIX timers, a queued signal's value, sigtimedwait | **QEMU** (csig, every line). The rules also in `runtime/open/tests/abi_host.rs` |
-| csig: SIGSEGV caught for unmapped (code 1) and read-only (code 2) memory | QEMU (csig, the shipped `fault_signal`); Host (stand-in) `abi::sigsegv_reaches_a_handler_with_maperr_or_accerr`, `a_fault_whose_signal_the_thread_blocks_ends_the_app_despite_a_handler` (front.rs `touch` copies `fault_signal`'s classification, SIGBUS and the blocked mask included) |
-| cproc: fork, fork+execve, posix_spawn with a pipe, an environment and `O_CLOEXEC`, a missing program, execveat and waitid, vfork, SIGCHLD, ECHILD | **QEMU** (cproc) |
-| cproc: a child killed by a signal and its wait status; a child may not signal its parent | QEMU; Host `abi::an_app_signals_itself_and_its_descendants_only` (also: not another app, not Home, `kill(-1)`) |
-| cfault: a fault with no handler ends the program with status 139 | QEMU; Host `abi::a_fault_with_no_handler_ends_the_program_with_status_139` |
-| charden: fork keeps d8 and the rounding mode; an unaligned exclusive load is SIGBUS BUS_ADRALN; SIGKILL ends a sleeping or spinning vfork child; 400 vforks | **QEMU** (charden) |
-| charden: a 1 µs timer fires at most once a millisecond; 64 zombies at most | QEMU; Host `abi::limits_from_signal_rs_hold_where_the_runtime_applies_them` |
-| charden: a hidden `#!` interpreter answers ENOENT like a missing one | QEMU; Host `abi::a_hidden_interpreter_answers_like_a_missing_one` |
-| charden: an image the loader refuses fails execve with the caller alive | QEMU; Host `abi::an_image_the_loader_refuses_does_not_start_and_the_caller_lives` |
-| cdyn: a dynamically linked program run by `/lib/ld-musl-aarch64.so.1` | **QEMU** (cdyn). The shipped loader's checks: `runtime/open/tests/abi_host.rs` |
-| nativestd: Rust's standard library in a native app (apps/lib/native): threads, thread-local variables, files, clocks, the heap, sockets | **QEMU** (nativestd, every line). Socket addresses and the resolver's packets: `apps/lib/native/src/wire.rs`. What each call becomes and how it is answered: `runtime/arch/tests/host.rs` `a_native_call_is_the_dispatchers_own`, `a_native_call_is_answered_in_two_words` |
-| rsig: Rust std, a handler, `std::process::Command` | **QEMU** (rsig) |
-| goabi: Go with asynchronous preemption, `os/signal`, a recovered nil dereference, `os/exec`, three rounds | **QEMU** (goabi), **one round**. Dropped: the two more rounds (they looked for a rare preemption race; run `make test-system` again to repeat) |
-| The shipped loader passes `abi_host.rs the_shipped_loader` with `VIOLET_ABI_REQUIRE_LIBC=1` | Kept: `make test-system` runs it after its image build, before QEMU |
-| New on the host: SIGKILL and SIGSTOP cannot be caught; a handler that never fixes its fault is stopped after `FAULT_LIMIT` | Host `abi::sigkill_and_sigstop_cannot_be_caught`; Host (stand-in) `a_handler_that_never_fixes_the_fault_is_stopped` |
+| A bad memory access ends the program with status 139 | **QEMU** (wxprobe); Host `abi::a_bad_memory_access_ends_the_program_with_status_139` |
+| An image the loader refuses does not start, and the app that asked lives | Host `abi::an_image_the_loader_refuses_does_not_start_and_the_caller_lives`; a program that names a program interpreter is refused: `runtime/open/tests/elf_host.rs` `a_program_that_needs_a_loader_is_refused` |
+| New: a Linux system call closes the app that makes it, with status 132 | **QEMU** (wxprobe, `linux-call`) |
+| New: Rust's standard library in an app (apps/lib/native): threads, thread-local variables, files, clocks, the heap, sockets | **QEMU** (nativestd, every line). Socket addresses and the resolver's packets: `apps/lib/native/src/wire.rs`. That the calls' addresses are used whole and meet the policy: Host `abi::a_programs_calls_meet_the_policy_and_its_addresses_are_used_whole` |
 
 ## test_lifecycle.py and test_idle.py (`make test-lifecycle`, `make test-idle`)
 
@@ -73,7 +64,6 @@ lifecycle.rs and procmgr.rs run unchanged; ending an app is the stand-in for mod
 | Assertion | Now |
 | --- | --- |
 | Ticker behind Home runs through its grace and cached time, freezes after about 15 s, stops ticking, runs again in front | Host `lifecycle::an_app_left_behind_home_runs_through_its_grace_then_freezes` (exact times on the fake clock). Dropped: that the frozen app's threads really stop (`tcb_suspend` on the real kernel); `make test-memory` still boots these paths |
-| The child of the app in front runs past 15 s and is never frozen | Host `lifecycle::the_child_of_the_app_in_front_is_never_frozen` |
 | New on the host (December 17, 2026): the paired Agent that ended is started again behind Home, later each time, and left down when it keeps ending; never while it is swapped, memory is short, the store checks it or nothing is paired | Host: lifecycle.rs `Keeper` and `agent_wanted` unchanged (`the_agent_is_started_again_only_when_every_fact_allows_it` and the keeper tests beside it). **Stand-in only** for mod.rs `keep_agent` and `reap`: `life::a_runtime_fault_while_serving_the_paired_agent_starts_it_again` runs life.rs's copy, which asks the shipped `agent_wanted` with this phone's facts. That the shipped `keep_agent` is called each second, hears a reaped Agent, fills in every fact and forgets `agent.cmd` before the start is read from mod.rs's source (`the_runtime_asks_the_keeper_and_decides_by_agent_wanted`). No QEMU row: no boot in the loop has a paired Agent |
 | Under pool pressure background apps hear LOW_MEMORY before anything is closed; the frozen Cache is closed with status 137; the app in front and Home survive | Host `lifecycle::low_memory_closes_the_frozen_app_not_the_one_in_front_or_home` (a real `procmgr::Space` and a 16 MiB pool) |
 | A closed app opens again from scratch | Host, same test |
@@ -159,7 +149,7 @@ Main's app-drawn lock was replaced by the trusted UI's when the branches merged;
 
 | Assertion | Now |
 | --- | --- |
-| A short press of the power key turns the screen off; the next turns it on | **QEMU** boot 1 (`the power key turns the screen off and locks, the next press turns it on`); Host `lock::short_press_acts_on_release_while_on`, `press_wakes_at_once_while_off`, `counted_press_between_samples`, `key_held_since_start_is_ignored` |
+| A short press of the power key turns the screen off; the next turns it on | **QEMU** boot 1 (`the power key turns the screen off and locks, the next press turns it on`); Host `lock::short_press_acts_after_double_window_while_on`, `press_wakes_at_once_while_off`, `counted_press_between_samples`, `key_held_since_start_is_ignored` |
 | The screen is black while off; a tap does not wake it | **Dropped** (QEMU): power.rs fills the frame black and the viewer drops touches while paused; not asserted |
 | Without a passcode nothing locks | Host `sysui::a_volume_storage_cannot_open_keeps_the_phone_locked` (`Pass::lock` is false with no passcode) |
 | A passcode set in Settings; a mismatched second entry starts over | The trusted UI's own keypad: Host sysui tests (`set_lock_unlock_with_backoff`); **QEMU** boot 1 sets one |
@@ -174,9 +164,9 @@ These came before the waves, or are host-only, and stay as separate local target
 
 `test-packages` and `test-packages-floor` (wave 1, QEMU: a patched, unsigned or foreign-signed Radio must not boot; one below the rollback floor must not boot) are boot-path tests, each with its own staged catalog and image build. They stay local targets **outside the loop**: folding them into test_system.py would add an image build each. What the loop does cover: the refusals themselves, decided by `system/package-manager/verify.rs`, which `make test-unit` tests with the real BearSSL (`test_verify.sh`). What it does not: that supervisor.c's `valid_package` calls the verifier when it starts a component, acts on its answer and passes the floor. Run `make test-packages test-packages-floor` after changing supervisor.c's package path.
 
-## 64-bit programs, and the handset's boot
+## What only a real kernel shows, and the handset's boot
 
-`make test-system`'s first boot also opens two programs of its own ([targets/qemu64/test-apps](../targets/qemu64/test-apps)): a Rust program whose signal handlers, posix_spawn, fault endpoint (receiving on it refused, a forged message closes the app), network bridge and trapping timer registers are checked, and a C program, twice, for fork without `CLONE_VM` and the 47-bit layout (every part above 4 GiB and moved between launches, a high address whose low 32 bits are EFAULT, W^X). On the host the same rules are in `runtime/arch/tests/host.rs` (`enter64`, `widen`, `memory_args`, `signal64`, `compat`), `runtime/open/tests/abi_host.rs` and the integration scenario `an_aarch64_program_meets_the_same_policy_through_its_own_numbers` (through the shipped `enter64::translate` and `widen`).
+`make test-system`'s first boot also checks, in wxprobe, that an app cannot receive on its fault endpoint, that a message it forges there closes it, that the timer registers trap, and that every part of an app lies above 4 GiB and moves between launches.
 
 `make test-ci` (and CI) boots the normal image with `test_open_apps.py`, whose first boot also makes `test_guest.py --spi normal --watchdog-enabled`'s checks (Home answers a tap, the watchdog register fixture, no touch-controller faults); all eight touch-fault modes are `make test-emulator`.
 
@@ -188,7 +178,7 @@ Until December 2026 the rows above were the 32-bit system's and `make test-syste
 
 | Property | Where |
 | --- | --- |
-| `/data` is ciphertext on the raw disk: an app's file and its name are not there | **QEMU** `make test-system` (abi64's marker, `encrypted_at_rest`); Host Storage `mount_tests::files_and_installed_apps_are_ciphertext_on_the_disk_and_closed_until_unlocked` |
+| `/data` is ciphertext on the raw disk: an app's file and its name are not there | **QEMU** `make test-system` (nativestd's marker, `encrypted_at_rest`); Host Storage `mount_tests::files_and_installed_apps_are_ciphertext_on_the_disk_and_closed_until_unlocked` |
 | The installed apps' extent is ciphertext and closed until the volume opens | Host Storage, same test |
 | Boot unlock: locked with `/data` closed, a wrong passcode counted, the right one opens `/data` and starts Home | **QEMU** `make test-system` boot 2; Host `encryption::the_first_boot_makes_an_encrypted_volume_and_the_passcode_opens_it_at_the_next` |
 | Rewrap on a passcode change (to a keyboard passcode), no data sector rewritten, the old passcode refused | Host `encryption::changing_the_passcode_rewraps_the_key_and_rewrites_no_data`, Storage `mount_tests::a_passcode_set_through_storage_is_needed_counted_and_changed_without_rewriting_data`, crypt `tests/host.rs` |

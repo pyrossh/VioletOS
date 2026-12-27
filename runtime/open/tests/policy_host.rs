@@ -374,23 +374,6 @@ fn reserved_tmp_names() {
 }
 
 #[test]
-fn starting_another_apps_program_is_not_that_app() {
-    // A plain app that execve's another app's program keeps its own owner.
-    assert!(exec_crosses("scorer", false, "/apps/victim"));
-    assert!(exec_crosses("scorer", false, "/apps/pynet/main.py"));
-    assert!(exec_crosses("~1a2b3c4d", false, "/apps/settings"));
-    // Its own program, or one outside /apps (which is its own anyway), or a core caller.
-    assert!(!exec_crosses("scorer", false, "/apps/scorer"));
-    assert!(!exec_crosses("scorer", false, "/apps/scorer/helper"));
-    assert!(!exec_crosses("scorer", false, "/bin/python3"));
-    assert!(!exec_crosses("scorer", false, "/tmp/x"));
-    assert!(!exec_crosses("agent", true, "/apps/victim"));
-    // Kept as the caller's owner from /apps/victim, the program is outside
-    // its owner's folder: manifest.rs `profile` gives it Origin::Other.
-    assert_eq!(Profile::parse("caps: net mic", Origin::Other), Profile::minimal(Origin::Other));
-}
-
-#[test]
 fn a_new_program_under_a_name_inherits_no_answers() {
     // manifest.rs `forget_consent` clears both: the kept answers and the trusted UI's.
     let mut c = sysui::Consent::default();

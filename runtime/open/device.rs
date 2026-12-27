@@ -55,17 +55,8 @@ pub enum Kind {
     Log,
     Null,
     Random,
-    /// Interest: (fd, events, data). `reported` holds, for edge-triggered
-    /// entries (EPOLLET), the readiness last reported, so only changes wake.
-    Epoll { interest: Vec<(i32, u32, u64)>, reported: Vec<(i32, u32)> },
-    EventFd { count: u64 },
-    /// Anonymous memory-backed file (`memfd_create`) with Linux seal flags:
-    /// a shared memory object of the process manager's (memory.rs `Shm`),
-    /// which MAP_SHARED maps into every process that holds it.
-    MemFd { shm: Rc<super::memory::Shm>, seals: Rc<RefCell<u32>> },
     /// The GPU (`/dev/violet/gpu`): whole drawing requests, never an app's own commands (gpu.rs).
     Gpu(Rc<RefCell<super::gpu::GpuClient>>),
-    Pipe { buffer: Rc<RefCell<VecDeque<u8>>>, write: bool, peer_open: Rc<RefCell<u32>> },
     /// A TCP socket: its slot once connect (or a network listen) was called,
     /// the peer, the address it is bound to, whether it is AF_INET6, and, for
     /// a listener or a loopback connection, its loopback.rs side (sockets.rs).
@@ -77,9 +68,6 @@ pub enum Kind {
     /// (loopback datagrams to that port come here).
     Udp { peer: Option<(u32, u16)>, replies: VecDeque<((u32, u16), Vec<u8>)>, slot: Option<usize>, allowed: Vec<(u32, u16)>, local: (u32, u16), v6: bool },
 }
-
-/// Ancillary FD queue for AF_UNIX `SCM_RIGHTS` passing (`tx`, `rx`).
-pub type FdQueue = Rc<RefCell<VecDeque<Vec<Rc<RefCell<OpenFile>>>>>>;
 
 impl Kind {
     /// The path of a file descriptor's file, for the log.
@@ -95,10 +83,8 @@ pub struct OpenFile {
     pub kind: Kind,
     pub offset: u64,
     pub flags: u32,
-    /// SO_RCVTIMEO in nanoseconds; 0 waits forever.
+    /// How long a receive waits (PATIENCE), in nanoseconds; 0 waits forever.
     pub recv_timeout: u64,
-    /// `(tx, rx)` ancillary FD queues for AF_UNIX stream socketpairs.
-    pub unix_fds: Option<(FdQueue, FdQueue)>,
     /// A `Kind::File` under /data that Storage holds open for this
     /// description (the file bridge's OPEN): reads, writes and
     /// sizes go by the handle, so the description is the file itself, not
@@ -114,7 +100,20 @@ impl Drop for Stored {
 }
 impl OpenFile {
     pub fn new(kind: Kind, flags: u32) -> Self {
-        Self { kind, offset: 0, flags, recv_timeout: 0, unix_fds: None, stored: None }
+        Self { kind, offset: 0, flags, recv_timeout: 0, stored: None }
+    }
+    /// How a call on this descriptor `fd` that found no room now, or nothing
+    /// yet, waits with its buffer: none on one opened not to block, nor on
+    /// one whose calls never wait.
+    pub fn room_wait(&self, fd: i32, buf: Va, len: u32) -> Option<Wait> {
+        if self.flags & super::arch::native_ops::OPEN_NONBLOCK != 0 {
+            return None;
+        }
+        match self.kind {
+            Kind::Audio { .. } => Some(Wait::Audio { fd, buf, len }),
+            Kind::Tcp { .. } | Kind::Hci { .. } | Kind::Vpn { .. } | Kind::UsbSerial(_) => Some(Wait::Send { fd, buf, len }),
+            _ => None,
+        }
     }
     /// Storage's handle, if the file is one it holds open.
     pub fn handle(&self) -> Option<u64> {
@@ -123,9 +122,6 @@ impl OpenFile {
 }
 impl Drop for OpenFile {
     fn drop(&mut self) {
-        if let Kind::Pipe { write: true, peer_open, .. } = &self.kind {
-            *peer_open.borrow_mut() = 0;
-        }
         if let Kind::Camera { .. } = self.kind {
             camera::want(false);
         }
@@ -2873,16 +2869,13 @@ impl Runtime {
     }
 
     pub fn lifecycle(&mut self, i: usize, value: i32) {
-        // Revoke before notifying/parking client workers. Family helpers share
-        // their foreground parent's lifecycle, including a separate GPU process.
-        if value==LIFECYCLE_FOCUS_LOST||value==LIFECYCLE_FOCUS_GAINED {
-            let root=self.root(i);
-            for n in 0..MAX_APPS {
-                if self.apps[n].is_none() || self.root(n) != root { continue; }
-                if value == LIFECYCLE_FOCUS_LOST { super::gpu::suspend_owner(n); }
-                else { super::gpu::resume_owner(n); }
-            }
-            if value==LIFECYCLE_FOCUS_LOST{super::gpu::retry_retirements();super::gpu::clear_stage_cache();}
+        // Revoke before notifying/parking client workers.
+        if value == LIFECYCLE_FOCUS_LOST {
+            super::gpu::suspend_owner(i);
+            super::gpu::retry_retirements();
+            super::gpu::clear_stage_cache();
+        } else if value == LIFECYCLE_FOCUS_GAINED {
+            super::gpu::resume_owner(i);
         }
         let now_ns = sys::now_ns();
         let now = now_ns / 1000;
@@ -3103,14 +3096,14 @@ impl Runtime {
         Ok(())
     }
 
-    /// Map the surface into the app (mmap of /dev/violet/screen).
-    pub fn map_surface(&mut self, i: usize, va: Va, len: Va, offset: u32) -> Result<(), i32> {
+    /// Map the surface into the app (MAP of /dev/violet/screen).
+    pub fn map_surface(&mut self, i: usize, va: Va, len: Va, offset: u64) -> Result<(), i32> {
         self.surface(i)?;
         let app = self.apps[i].as_mut().unwrap();
         let pages = app.surface.as_ref().unwrap().pages.len();
-        let first = offset as usize / PAGE;
-        let count = usize::try_from(len).map_err(|_| super::syscall::EINVAL)?.div_ceil(PAGE);
-        if first + count > pages {
+        let whole = |v: u64| usize::try_from(v).map_err(|_| super::syscall::EINVAL);
+        let (first, count) = (whole(offset)? / PAGE, whole(len)?.div_ceil(PAGE));
+        if first.checked_add(count).map_or(true, |end| end > pages) {
             return Err(super::syscall::EINVAL);
         }
         app.space.map_surface(va, first, count)
@@ -3120,7 +3113,9 @@ impl Runtime {
     pub fn ready(&mut self, i: usize, wait: &Wait) -> Option<i32> {
         match wait {
             // (Wait::Page: the loop wakes it when its fill lands, mod.rs `page_ins`.)
-            Wait::Futex { .. } | Wait::Sleep | Wait::Frozen | Wait::Signal | Wait::Page => None,
+            Wait::Futex { .. } | Wait::Sleep | Wait::Frozen | Wait::Page => None,
+            // The call runs again once no program of its owner is frozen.
+            Wait::Family => (!self.family_frozen(i)).then_some(super::trusted_ui::RESTART),
             // (The loop ends these, mod.rs `gpu_tick` and `gpu_turns`.)
             #[cfg(fogona_vulkan)]
             Wait::GpuDraw { .. } | Wait::GpuTurn { .. } => None,
@@ -3134,7 +3129,7 @@ impl Runtime {
             }
             Wait::Present { result } => (!self.present_pending(i)).then_some(*result),
             Wait::Sync { id } => super::data::answer(*id, i),
-            Wait::File { job, fd, buf, moves } => {
+            Wait::File { job, fd, buf } => {
                 let done = super::data::finished(*job)?;
                 let f = self.file(i, *fd);
                 Some(match done {
@@ -3144,7 +3139,7 @@ impl Runtime {
                         if !app.space.write(&mut self.k, &mut self.pool, *buf, &out) {
                             return Some(super::syscall::EFAULT);
                         }
-                        if let Some(f) = f.filter(|_| *moves) {
+                        if let Some(f) = f {
                             f.borrow_mut().offset = at + out.len() as u64;
                         }
                         out.len() as i32
@@ -3154,9 +3149,7 @@ impl Runtime {
                             self.file_written(h, end - done as u64, &data[..done]);
                         }
                         if let Some(f) = f {
-                            if *moves {
-                                f.borrow_mut().offset = end;
-                            }
+                            f.borrow_mut().offset = end;
                             if let Some(path) = f.borrow().kind.clone_path() {
                                 self.fs.note_mutation(&path);
                             }
@@ -3193,26 +3186,22 @@ impl Runtime {
             }
             Wait::Connect { fd } => self.connect_result(i, *fd),
             Wait::Send { fd, buf, len } => {
-                let r = self.write(i, *fd, *buf, *len, None);
+                let r = self.write(i, *fd, *buf, *len);
                 (r != super::syscall::EAGAIN).then_some(r)
             }
             Wait::Read { fd, buf, len } => {
                 let r = self.read_now(i, *fd, *buf, *len);
                 (r != super::syscall::EAGAIN).then_some(r)
             }
-            Wait::RecvFrom { fd, buf, len, name, name_len } => {
-                let r = self.recv_from(i, *fd, *buf, *len, *name, *name_len);
+            Wait::RecvFrom { fd, buf, len, name } => {
+                let r = self.recv_from(i, *fd, *buf, *len, *name);
                 (r != super::syscall::EAGAIN).then_some(r)
             }
-            Wait::RecvMsg { fd, msg, flags } => match self.message_call(i, *fd, *msg, *flags | 0x40, false) {
-                super::syscall::Outcome::Done(r) if r != super::syscall::EAGAIN => Some(r),
-                _ => None,
-            },
-            Wait::Accept { fd, addr, len, flags } => {
-                let r = self.accept_now(i, *fd, *addr, *len, *flags);
+            Wait::Accept { fd, addr } => {
+                let r = self.accept_now(i, *fd, *addr);
                 (r != super::syscall::EAGAIN).then_some(r)
             }
-            Wait::Poll { fds, ptr, time64: _ } => {
+            Wait::Poll { fds, ptr } => {
                 let mut n = 0;
                 let mut out = Vec::new();
                 for &(fd, events) in fds {
@@ -3230,10 +3219,6 @@ impl Runtime {
                     app.space.write(&mut self.k, &mut self.pool, ptr + 8 * k as Va + 6, &rev.to_le_bytes());
                 }
                 Some(n)
-            }
-            Wait::Epoll { epfd, events, max } => {
-                let n = self.epoll_collect(i, *epfd, *events, *max);
-                (n > 0).then_some(n)
             }
         }
     }
@@ -3258,7 +3243,7 @@ impl Runtime {
             && !super::trusted_ui::locked() && !super::trusted_ui::covers()
     }
 
-    /// poll(2) bits for a descriptor: POLLIN 1, POLLOUT 4, POLLHUP 0x10, POLLNVAL 0x20.
+    /// POLL's bits for a descriptor: POLLIN 1, POLLOUT 4, POLLHUP 0x10, POLLNVAL 0x20.
     pub fn poll_mask(&mut self, i: usize, fd: i32) -> u32 {
         let app = self.apps[i].as_ref().unwrap();
         let Some(Some(f)) = app.fds.get(fd as usize) else { return 0x20 };
@@ -3266,17 +3251,6 @@ impl Runtime {
         match &f.kind {
             Kind::Events => {
                 if app.events.is_empty() { 4 } else { 5 }
-            }
-            Kind::EventFd { count } => 4 | (*count > 0) as u32,
-            Kind::Pipe { buffer, write: false, peer_open } => {
-                let b = buffer.borrow();
-                (!b.is_empty()) as u32 | if *peer_open.borrow() == 0 { 0x11 } else { 0 }
-            }
-            // Writable while a PIPE_BUF write fits (lifecycle.rs `pipe_room`); POLLERR with no reader.
-            Kind::Pipe { buffer, write: true, .. } if Rc::strong_count(buffer) < 2 => 0xc,
-            Kind::Pipe { buffer, write: true, .. } => {
-                let room = super::lifecycle::pipe_room(buffer.borrow().len(), super::pipe_bytes(app), super::lifecycle::PIPE_BUF);
-                if room > 0 { 4 } else { 0 }
             }
             Kind::Audio { at, .. } => if pcm_room(*at) > 0 { 4 } else { 0 },
             Kind::Camera { seen } => (camera::frames() != *seen && self.focused && self.foreground == Some(i) && !super::trusted_ui::covers()) as u32,
@@ -3323,83 +3297,8 @@ impl Runtime {
                     _ => 1 | 4 | 8 | 0x10,
                 }
             }
-            Kind::Epoll { .. } => 0,
             Kind::Sys { pending } | Kind::Bio { pending } => 4 | (!pending.is_empty()) as u32,
             _ => 5,
-        }
-    }
-
-    pub fn epoll_collect(&mut self, i: usize, epfd: i32, events: Va, max: u32) -> i32 {
-        let interest = {
-            let app = self.apps[i].as_ref().unwrap();
-            let Some(Some(f)) = app.fds.get(epfd as usize) else { return super::syscall::EBADF };
-            let f = f.borrow();
-            match &f.kind {
-                Kind::Epoll { interest, .. } => interest.clone(),
-                _ => return super::syscall::EINVAL,
-            }
-        };
-        const EPOLLET: u32 = 1 << 31;
-        let mut n = 0u32;
-        let mut edges: Vec<(i32, u32)> = Vec::new();
-        for (fd, mask, data) in interest {
-            if n >= max {
-                break;
-            }
-            let ready = self.poll_mask(i, fd) & (mask | 0x18);
-            let mut rev = ready;
-            if mask & EPOLLET != 0 {
-                // Edge-triggered writability: an idle socket stays writable, and
-                // Go's poller would wake for it forever. EPOLLOUT is reported
-                // once, and again after a write would block (epoll_rearm). Input
-                // stays level-triggered: readers drain until EAGAIN.
-                const EPOLLOUT: u32 = 4;
-                let last = self.epoll_reported(i, epfd, fd);
-                rev = ready & !(last & EPOLLOUT);
-                edges.push((fd, ready & EPOLLOUT));
-            }
-            if rev == 0 {
-                continue;
-            }
-            // struct epoll_event on ARM EABI: u32 events, 4 bytes padding, u64 data.
-            let mut bytes = [0u8; 16];
-            bytes[..4].copy_from_slice(&rev.to_le_bytes());
-            bytes[8..].copy_from_slice(&data.to_le_bytes());
-            let app = self.apps[i].as_mut().unwrap();
-            app.space.write(&mut self.k, &mut self.pool, events + 16 * Va::from(n), &bytes);
-            n += 1;
-        }
-        if !edges.is_empty() {
-            if let Some(Some(f)) = self.apps[i].as_ref().unwrap().fds.get(epfd as usize) {
-                if let Kind::Epoll { reported, .. } = &mut f.borrow_mut().kind {
-                    for (fd, ready) in edges {
-                        match reported.iter_mut().find(|r| r.0 == fd) {
-                            Some(r) => r.1 = ready,
-                            None => reported.push((fd, ready)),
-                        }
-                    }
-                }
-            }
-        }
-        n as i32
-    }
-
-    /// A write to fd would block: report its writability again when it returns.
-    pub fn epoll_rearm(&mut self, i: usize, fd: i32) {
-        for f in self.apps[i].as_ref().unwrap().fds.iter().flatten() {
-            if let Ok(mut f) = f.try_borrow_mut() {
-                if let Kind::Epoll { reported, .. } = &mut f.kind {
-                    reported.retain(|r| r.0 != fd);
-                }
-            }
-        }
-    }
-
-    fn epoll_reported(&self, i: usize, epfd: i32, fd: i32) -> u32 {
-        let Some(Some(f)) = self.apps[i].as_ref().unwrap().fds.get(epfd as usize) else { return 0 };
-        match &f.borrow().kind {
-            Kind::Epoll { reported, .. } => reported.iter().find(|r| r.0 == fd).map_or(0, |r| r.1),
-            _ => 0,
         }
     }
 
@@ -3433,11 +3332,11 @@ impl Runtime {
                 let Some(c) = self.fs.read_at_as(&who, path, offset, len.min(RW_SLICE) as usize) else { return EIO };
                 c
             }
-            Kind::MemFd { shm, .. } | Kind::Detached { shm, .. } => shm.read(offset, len.min(RW_SLICE) as usize),
+            Kind::Detached { shm, .. } => shm.read(offset, len.min(RW_SLICE) as usize),
             Kind::Dir { .. } => return EISDIR,
             Kind::Null | Kind::Log => Vec::new(),
             Kind::Random => {
-                // The same generator as getrandom (entropy.rs); at most 64 KiB a read.
+                // The same generator as RANDOM (entropy.rs); at most 64 KiB a read.
                 self.poll_resume_info();
                 let mut v = alloc::vec![0u8; (len as usize).min(65536)];
                 if !self.entropy.fill(&mut v) {
@@ -3514,22 +3413,6 @@ impl Runtime {
                 r.truncate(len as usize);
                 self.net.last_from = from;
                 r
-            }
-            Kind::EventFd { count } => {
-                if *count == 0 {
-                    return EAGAIN;
-                }
-                let v = count.to_le_bytes().to_vec();
-                *count = 0;
-                v
-            }
-            Kind::Pipe { buffer, write: false, peer_open } => {
-                let mut b = buffer.borrow_mut();
-                if b.is_empty() {
-                    return if *peer_open.borrow() == 0 { 0 } else { EAGAIN };
-                }
-                let n = b.len().min(len as usize);
-                b.drain(..n).collect()
             }
             Kind::Hci { client } => {
                 if !super::hci::up() {
@@ -5183,7 +5066,7 @@ impl Runtime {
             return err_line(if verb == "install" { "usage: install NAME TITLE" } else { "usage: uninstall NAME" });
         };
         let title = join_words(words);
-        let now = (self.clock(0) / 1_000_000_000) as u32;
+        let now = self.wall_secs();
         let _lowered = sys::Lowered::new();
         let res = if verb == "install" {
             let installed = super::appstore::app_path(name);
@@ -5236,7 +5119,7 @@ impl Runtime {
             let _ = self.fs.unlink(&chunk_path(&owner), false);
             return Ok(());
         }
-        let now = (self.clock(0) / 1_000_000_000) as u32;
+        let now = self.wall_secs();
         let _lowered = sys::Lowered::new();
         match first {
             Some(".remove") => {

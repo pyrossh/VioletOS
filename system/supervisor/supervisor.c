@@ -59,7 +59,7 @@ struct process {
 };
 // Audio follows USB Diagnostics so app and service identities keep their values.
 // QEMU has no USB Diagnostics process; its slot stays empty there.
-// The Open Runtime (24) hosts Linux-ABI apps from /apps. 23 is the Bluetooth service (BT).
+// The Open Runtime (24) hosts the apps from /apps. 23 is the Bluetooth service (BT).
 // Camera (25) serves the image sensors to the Open Runtime.
 enum { FIRST_WORKER = COUNT, USB_DIAG = COUNT + 6, AUDIO = COUNT + 7, OPEN_RT = COUNT + 9,
        CAMERA = COUNT + 10,

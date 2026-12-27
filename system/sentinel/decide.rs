@@ -220,29 +220,13 @@ pub fn sys_cap(line: &str) -> Option<Cap> {
     }
 }
 
-/// The app folder NAME of /apps/NAME or /apps/NAME/... (shield.rs `app_folder`).
-fn app_folder(path: &str) -> Option<&str> {
-    path.strip_prefix("/apps/")?.split('/').next().filter(|n| !n.is_empty())
-}
-
-/// Does an execve of `path` by app `caller` (not Home, Settings or the
-/// Agent: `core`) start another app's program? Then the new program is not
-/// that app: it keeps the caller's owner and runs as a program from
-/// outside its own folder (the minimal profile, no image identity), since
-/// the caller chose its arguments, environment (PYTHONPATH, LD_PRELOAD) and
-/// descriptors. Only a launch (`open`/`launch`, the user, the phone) starts
-/// an app as itself.
-pub fn exec_crosses(caller: &str, core: bool, path: &str) -> bool {
-    !core && app_folder(path).is_some_and(|n| n != caller)
-}
-
 /// May app `owner` (with `profile`) reach `path`, for writing or not?
 /// `path` is what the runtime resolved (fs::normalize): absolute, with no
 /// ".", ".." or empty parts, and the file system has no links, so checking
 /// its leading parts is checking the file. Anything else is refused.
 /// Another app's /data names, the runtime's dot files in /data and /tmp and
 /// the staging file look missing (ENOENT) to reads and writes alike, so
-/// whether they exist cannot be told (an O_CREAT open is a read when the
+/// whether they exist cannot be told (an open that may make it is a read when the
 /// file is there and a write when it is not). Other refused writes are
 /// EACCES, or EROFS for the image's trees (/apps, /bin, /lib, /etc, the root).
 pub fn path_rule(owner: &str, profile: &Profile, path: &str, write: bool) -> Result<(), i32> {

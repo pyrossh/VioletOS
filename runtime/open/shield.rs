@@ -2,7 +2,7 @@
 //! inside the Open Runtime (docs/violet-shield-rfc.md).
 //!
 //! Every externally visible action an app takes already reaches the Open
-//! Runtime as a trapped Linux system call stamped with the app's seL4 badge.
+//! Runtime as a call or a fault stamped with the app's seL4 badge.
 //! `ShieldPolicy` sits at that choke point: with no active Shields it allows
 //! everything, exactly like `OpenPolicy`, and only records the few
 //! security-relevant transitions (files outside the system tree, connects,
@@ -552,14 +552,15 @@ pub fn cross_app(path: &str, own: &str) -> bool {
     app_folder(path).map_or(false, |first| first != own)
 }
 
-/// Linux open(2) flags the Shield reads (the same on ARM).
+/// The flags of OPEN the Shield reads (../arch/native_ops.rs; syscall.rs
+/// checks that they agree).
 pub const O_ACCMODE: u32 = 3;
 pub const O_CREAT: u32 = 0o100;
 pub const O_TRUNC: u32 = 0o1000;
 
-/// What an open() with `flags` does to the file, for the rules: a write if
+/// What an OPEN with `flags` does to the file, for the rules: a write if
 /// it asks for write access, truncates, or creates a file that is not there.
-/// (O_RDONLY|O_TRUNC truncates on Linux and here.)
+/// (One to read that empties the file writes.)
 pub fn open_mode(flags: u32, exists: bool) -> AccessMode {
     if flags & O_ACCMODE != 0 || flags & O_TRUNC != 0 || flags & O_CREAT != 0 && !exists {
         AccessMode::Write
@@ -567,13 +568,13 @@ pub fn open_mode(flags: u32, exists: bool) -> AccessMode {
         AccessMode::Read
     }
 }
-/// Can a descriptor opened with `flags` be read? (O_RDONLY or O_RDWR.) An
-/// O_RDWR open is checked as a read and as a write.
+/// Can a descriptor opened with `flags` be read? (To read, or to read and write.) One
+/// opened for both is checked as a read and as a write.
 pub fn fd_reads(flags: u32) -> bool {
     flags & O_ACCMODE != 1
 }
 /// May a descriptor opened with `flags` be written or truncated? The rules
-/// saw only what open() asked for, so the descriptor is held to it.
+/// saw only what OPEN asked for, so the descriptor is held to it.
 pub fn fd_writes(flags: u32) -> bool {
     matches!(flags & O_ACCMODE, 1 | 2)
 }

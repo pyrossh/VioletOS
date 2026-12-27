@@ -1,5 +1,5 @@
-//! Random numbers for the Open Runtime and its apps: getrandom, /dev/urandom,
-//! AT_RANDOM and the address-space layout all draw from one generator.
+//! Random numbers for the Open Runtime and its apps: RANDOM, /dev/urandom
+//! and the address-space layout all draw from one generator.
 //!
 //! The generator is HMAC_DRBG (NIST SP 800-90A) over SHA-256; the hash is
 //! passed in, so the image uses the SHA-256 it already links and the host

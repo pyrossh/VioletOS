@@ -41,7 +41,7 @@ pub enum Action<'a> {
     SpawnThread { total_threads: usize },
     SpawnApp { path: &'a str },
     SystemControl { command: &'a str },
-    /// `mmap`/`mprotect` asking for pages that are writable and executable at once.
+    /// MAP or PROTECT asking for pages that are writable and executable at once.
     MapWriteExec { addr: u32, len: u32 },
 }
 
@@ -212,7 +212,7 @@ pub fn covers(prefix: &str, name: &str) -> bool {
 
 /// An Agent-built program carries its manifest after it: the program, the
 /// manifest (UTF-8), its length (u16 LE), "VMF1". (At the end, so the
-/// program still starts as itself: the Mac tells a Python app by its "#!".)
+/// program still starts as itself.)
 /// Returns the manifest and the program; a blob without one is all program.
 pub fn envelope(data: &[u8]) -> (Option<&str>, &[u8]) {
     let Some(head) = data.strip_suffix(b"VMF1") else { return (None, data) };
@@ -259,8 +259,6 @@ pub const OP_DEVICE: u8 = 3;
 /// The capability a /dev/violet/sys command needs. fields: its first word
 /// and, if there is one, its second.
 pub const OP_SYS: u8 = 4;
-/// Does an execve start another app's program? a: 1 for a core app; fields: caller, path.
-pub const OP_EXEC: u8 = 5;
 /// Load the sealed consent store. field: its text (empty: start with none).
 pub const OP_LOAD: u8 = 6;
 /// The user answered a prompt. a: capability, b: 1 for yes; field: owner.

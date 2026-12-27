@@ -7,7 +7,7 @@
 //! the owner, and the bridge refuses a request about a slot that owner does
 //! not hold. What it keeps is what forwarding needs: which owner each slot
 //! it opened is for, and, for one pass of its loop, each slot's last state
-//! (so poll, epoll and the waiters ask once a pass, not once a check). The
+//! (so POLL and the waiters ask once a pass, not once a check). The
 //! loopback budget and ports and the source of the last datagram stay here
 //! (loopback.rs is between apps on the phone, never Radio).
 //!
@@ -395,8 +395,7 @@ impl Net {
         let w = self.status(slot);
         (w[5], w[6] as u16)
     }
-    /// `owner`: whose resolved names `ip` is looked up in (the sender's; a
-    /// forked child may send on its parent's socket).
+    /// `owner`: whose resolved names `ip` is looked up in (the sender's).
     pub fn send_datagram(&mut self, slot: usize, owner: u32, ip: u32, port: u16, data: &[u8]) -> Result<bool, i32> {
         let n = to_window(&data[..data.len().min(MAX_DATAGRAM)]);
         about(SEND_DATAGRAM, slot, n, &[ip, u32::from(port), owner]).map(|r| r.value != 0)
