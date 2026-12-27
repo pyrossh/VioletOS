@@ -93,7 +93,7 @@ All of it needs a phone to try on. Beyond that:
 
 Every driver reaches its registers through one trait ([regs.rs](regs.rs)), so [tests/integration/scenarios/pixel.rs](../../tests/integration/scenarios/pixel.rs) runs the shipped code against models of the chips on the computer. It also compares the addresses that the loader, the supervisor and the drivers each write down.
 
-`kernel.patch` also mends a mistake in seL4 itself. `ipi_send_target` in `src/arch/arm/machine/gic_v3.c` clears its list of processors inside the loop that fills it, so with processors in groups of one, as here, a message to several can miss some of them, and the kernel then waits forever.
+`kernel.patch` also mends a mistake in seL4 itself. `ipi_send_target` in `src/arch/arm/machine/gic_v3.c` clears its list of processors inside the loop that fills it, so a message never reaches a processor whose group has a higher number than the processor itself, and the kernel then waits for it forever. Here that is four of the eight, since the loader numbers them in an order of its own (`PROCESSORS` in `loader/main.rs`).
 
 ## Where the numbers come from
 

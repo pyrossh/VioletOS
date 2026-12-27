@@ -1566,7 +1566,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     dag.add(
         "py:check_aarch64",
         lambda: run_cmd([py, "services/check_aarch64.py", "--if-available"], env={"HOST_RUSTC": os.path.abspath(rustc_bin)}),
-        priority=2,
+        deps=["prep:bearssl"], priority=2,
     )
 
     # Capability formal verifier & live mutation tests.

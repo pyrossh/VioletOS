@@ -2650,7 +2650,7 @@ static void fogona_map_devices(void) {
     struct device_page d = fg_ram_devices[i];
     struct task *t = &procs[d.id].task;
     if (d.id == OPEN_RT && net_page(d.va)) t = net_task(t);
-    if (d.id == OPEN_RT && bt_page(d.va)) t = bt_task(t);
+    if (d.id == OPEN_RT && bt_page(d.va)) t = bt_task();
     if (!t || !t->pd) continue;
     seL4_CapRights_t rights = d.pa == FG_PA_ROOT_KEY ? seL4_CanRead : seL4_AllRights;
     /* The UFS descriptors and single block stay uncached; the 64 KiB run

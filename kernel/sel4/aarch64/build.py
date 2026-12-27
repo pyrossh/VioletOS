@@ -293,12 +293,14 @@ def _save_kernel_cas(cas_dir, src_plain, kernel_plain, cc_bin):
 
 def _ensure_build_tools_on_path():
     """Ensure cmake/ninja/dtc (hermetic toolchain or Android SDK CMake fallback) are discoverable via PATH."""
+    cur = os.environ.get("PATH", "")
     extra = []
     for tool in (tc.find_cmake(repo=ROOT), tc.find_ninja(repo=ROOT), tc.find_dtc(repo=ROOT)):
-        if tool:
+        # Only a folder PATH lacks: /usr/bin put first would hide the LLVM that PATH names before it,
+        # and give a clang without its ld.lld and llvm-ar beside it.
+        if tool and str(tool.parent) not in cur.split(os.pathsep):
             extra.append(str(tool.parent))
     if extra:
-        cur = os.environ.get("PATH", "")
         os.environ["PATH"] = os.pathsep.join([*dict.fromkeys(extra), *([cur] if cur else [])])
 
 

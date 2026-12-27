@@ -15,9 +15,13 @@ What it proves, in seconds and without a kernel build or an emulator:
    a word-size bug made errors: a 32-bit object handed to a seL4_Word pointer
    (an 8-byte store into 4 bytes) and a 32-bit asm operand for a 64-bit
    register. Skipped, with a note, when the kernel's build directory
-   (build/tests/aarch64/qemu64, made by `make qemu64-image`) is absent.
+   (build/sel4/qemu64, made by `make qemu64-image`) is absent.
 3. Link (QEMU set). Each package links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
    the supervisor gives that identity (package_format.package_window).
+4. Supervisors. system/supervisor/supervisor.c compiles for every board, with the
+   defines its image build passes and against the same headers. The Moto G Play's
+   image needs Motorola's firmware, so neither CI nor most machines build it:
+   only this notices a change that breaks its supervisor.
 
 Nothing it writes leaves build/tests/aarch64-services. It changes no build:
 the packages are made by image/packages/build.py (through
@@ -41,7 +45,7 @@ import sys
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "build/tests/aarch64-services"
 TARGET = "aarch64-unknown-none"
-KERNEL = REPO / "build/tests/aarch64/qemu64/kernel"
+KERNEL = REPO / "build/sel4/qemu64/kernel"
 sys.path.insert(0, str(REPO / "image/packages"))
 sys.path.insert(0, str(REPO / "tools"))
 import violet_arch  # noqa: E402
@@ -61,6 +65,17 @@ SECTIONS {
  image_end = .;
  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.eh_frame*) *(.eh_frame_hdr*) }
 }"""
+
+# Each board's supervisor: its folder in targets/ and the defines its image build
+# passes (targets/qemu64/stack.py, targets/moto-g-pure/build64.py and the others' build.py).
+# CONFIG_PRINTING: the last two print through their kernels; the headers used here are of one that cannot.
+SUPERVISORS = {
+    "qemu": ["-DVIOLET_QEMU"],
+    "moto-g-pure": ["-DVIOLET_MOTO", "-DVIOLET_DISPLAY_OVERLAY"],
+    "moto-g-play-2024": ["-DVIOLET_QEMU", "-DVIOLET_FOGONA", "-DVIOLET_FOGONA_TIMEOUT_SEC=0", "-DFOGONA_WLAN_LOADER",
+                         "-DFOGONA_DAILY_AUDIO", "-DFOGONA_GPU", "-DFOGONA_FP_SERVICE", "-DCONFIG_PRINTING=1"],
+    "pixel-10a": ["-DVIOLET_QEMU", "-DVIOLET_PIXEL", "-DCONFIG_PRINTING=1"],
+}
 
 # Package identities (image/catalog/components.json, plus the two build.py adds).
 IDENTITY = {"package_manager": 9, "usb-diagnostics": 21}
@@ -352,6 +367,26 @@ def compile_c(cas, common, incs, out, with_open):
     return objs[:6], extras, failures
 
 
+def compile_supervisors(cas, common, incs, out):
+    """Compile the supervisor for every board; return what failed."""
+    flags = [*common[1:], *incs, "-DNDEBUG", "-DROOT_BYTES=0x300000", "-DVIOLET_CORES=8", "-I", out,
+             "-I", REPO / "platform/sel4/include", "-std=gnu11"]
+
+    def job(board):
+        name = f"supervisor-{board}"
+        ok, stderr, _ = cas.compile_cc(
+            str(common[0]),
+            [str(a) for a in (*flags, *SUPERVISORS[board], "-I", REPO / "targets" / board,
+                              "-c", REPO / "system/supervisor/supervisor.c")],
+            out / (name + ".o"), cwd=REPO, mode=0o644, log_path=out / (name + ".log"))
+        if ok:
+            return None
+        return f"supervisor for {board}: " + next((x for x in stderr.splitlines() if "error:" in x), "failed")
+
+    with ThreadPoolExecutor(min(len(SUPERVISORS), os.cpu_count() or 4)) as pool:
+        return [failure for failure in pool.map(job, SUPERVISORS) if failure]
+
+
 def link(cc, out, name, identity, objects, extras):
     lib = out / (name + ".a")
     elf = out / (name + ".elf")
@@ -429,9 +464,11 @@ def main():
         else:
             cc, incs = compiler
             objects, extras, failures = compile_c(cas, c_flags(cc), incs, out, options.open)
-            for failure in failures:
+            supervisors = compile_supervisors(cas, c_flags(cc), incs, out)
+            for failure in failures + supervisors:
                 print("C FAILED:", failure)
-            failed += failures
+            failed += failures + supervisors
+            print(f"supervisor: {f'{len(supervisors)} failed' if supervisors else 'ok'} ({', '.join(SUPERVISORS)})")
             print(f"C: {'ok' if not failures else f'{len(failures)} failed'} (transport, touch and storage shims, board shims, BearSSL and its glue, Sentinel and verifier crypto)")
             if not options.no_link and not failures:
                 write_if_changed(out / "component.ld", LINK_SCRIPT.encode())
