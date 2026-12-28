@@ -9,7 +9,7 @@ VioletOS is a smartphone operating system built on the seL4 microkernel. VioletO
 
 The look is dark layered paper with cream icons pressed into it ([paper.rs](apps/lib/violet/src/paper.rs)). Wi-Fi, Bluetooth, the phone link (Violet Shield and Phone Internet), the clock's city, deleting installed apps and the passcode are all in Settings. The top 32 rows of the screen are the system's: a band no app can draw over says which app is in front, and turns violet with `VIOLET SYSTEM` for the system's permission prompts, passcode keypad and lock screen. Display draws all of these and reads touches first; the Open Runtime, which runs the apps, cannot write or read them ([compositor](system/compositor/README.md)). The power button turns the screen off, which locks the phone when a passcode is set, and turns it on again; holding it offers to power off.
 
-**Rust is the preferred language for new VioletOS code**, including services, drivers and application logic.
+**VioletOS code is written in Rust**, services, drivers and apps alike. [RULES.md](RULES.md) has this and the other decisions behind this fork: what VioletOS is, and what it is not.
 
 ## Run it on the Mac
 

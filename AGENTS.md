@@ -1,5 +1,7 @@
 # Notes for coding agents
 
+[RULES.md](RULES.md) holds the owner's decisions: ARM64 only, Rust only, no Linux programs, no Mac app, and how work is done here. Read it first. Where this file says something else, RULES.md wins.
+
 Start with [README.md](README.md): how to build, run and test, the architecture, and where to change the code. For how customer release handsets (`VIOLET_RELEASE=1`, Key ID 1) transition to/from local developer builds (`VIOLET_RELEASE=0`, Key ID 2) and OTA channels, read [docs/developing-on-your-violet.md](docs/developing-on-your-violet.md).
 
 - **Keep CI under 5 minutes.** CI runs only `make test-unit` and `make test-ci` (one QEMU test, two boots). Don't add QEMU suites to `test-ci` or new jobs to `.github/workflows/ci.yml`. If CI must cover something, extend an existing test or add a host test that takes seconds. Leave apps CI doesn't need out of its build (`VIOLET_OPEN_SKIP`).
