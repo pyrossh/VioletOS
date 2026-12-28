@@ -5,24 +5,24 @@
 //! - SAE, in one of two ways. `Sae::Vector` is IEEE 802.11-2020 Annex J.10:
 //!   it checks that the station's commit is the annex's (the station draws
 //!   the annex's rand and mask), answers with the annex's peer commit, and
-//!   confirms with the annex's KCK through BearSSL's HMAC-SHA-256, so the
+//!   confirms with the annex's KCK through the library's HMAC-SHA-256, so the
 //!   station is checked against published numbers, not against itself.
 //!   `Sae::Peer` runs a second sae.rs instance as the access point (any
 //!   password, hash-to-element, anti-clogging tokens, a wrong password).
 //! - Open System authentication and association, recording the elements the
 //!   station sent (its RSN and RSN Extension elements).
 //! - EAP over EAPOL as an authenticator with its own RADIUS-like server:
-//!   PEAPv0 with MSCHAPv2 and EAP-TLS, its TLS on BearSSL's server engine
-//!   (eap_server.c), fragmenting and reassembling as hostapd does. A client
-//!   certificate it does not trust gets a fatal unknown_ca alert and then
-//!   EAP-Failure, as FreeRADIUS answers.
+//!   PEAPv0 with MSCHAPv2 and EAP-TLS, its TLS the test server of
+//!   services/radio/tls/tests, fragmenting and reassembling as hostapd does. A
+//!   client certificate it does not trust gets a fatal unknown_ca alert and
+//!   then EAP-Failure, as FreeRADIUS answers.
 //!
 //! `Many` puts several access points on the air, each answering frames to
 //! its own address.
 //!
 //! It keeps the keys it derived (the SAE PMK and PMKID, the EAP MSK) for the
 //! test to compare with what the station hands to its 4-way handshake.
-use super::sae;
+use super::{sae, tls_server};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -42,22 +42,9 @@ pub fn hex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
 }
 
-extern "C" {
-    fn test_hmac_sha256(key: *const u8, key_len: usize, data: *const u8, len: usize, out: *mut u8);
-    fn eap_srv_size() -> usize;
-    fn eap_srv_open(mem: *mut u8, cert: *const u8, cert_len: usize, key: *const u8, key_len: usize, ca: *const u8, ca_len: usize, entropy: *const u8, entropy_len: usize) -> i32;
-    fn eap_srv_input(mem: *mut u8, data: *const u8, len: usize) -> i32;
-    fn eap_srv_output(mem: *mut u8, out: *mut u8, max: usize) -> usize;
-    fn eap_srv_established(mem: *mut u8) -> i32;
-    fn eap_srv_export(mem: *mut u8, out: *mut u8, len: usize) -> i32;
-    fn eap_srv_write(mem: *mut u8, data: *const u8, len: usize) -> i32;
-    fn eap_srv_read(mem: *mut u8, out: *mut u8, max: usize) -> usize;
-}
-
 fn hmac256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let data = parts.concat();
     let mut out = [0u8; 32];
-    unsafe { test_hmac_sha256(key.as_ptr(), key.len(), data.as_ptr(), data.len(), out.as_mut_ptr()) };
+    crypto::hmac(crypto::Hash::Sha256, key, parts, &mut out);
     out
 }
 
@@ -90,8 +77,7 @@ pub struct Server {
     /// The inner identity (PEAP).
     pub inner: Vec<u8>,
     id: u8,
-    tls: Vec<u64>,
-    open: bool,
+    tls: Option<tls_server::Server>,
     rx: Vec<u8>,
     tx: Vec<u8>,
     tx_total: usize,
@@ -115,8 +101,7 @@ impl Server {
             outer: Vec::new(),
             inner: Vec::new(),
             id: 0,
-            tls: vec![0u64; unsafe { eap_srv_size() } / 8 + 1],
-            open: false,
+            tls: None,
             rx: Vec::new(),
             tx: Vec::new(),
             tx_total: 0,
@@ -127,8 +112,8 @@ impl Server {
             refused: false,
         }
     }
-    fn mem(&mut self) -> *mut u8 {
-        self.tls.as_mut_ptr() as *mut u8
+    fn tls(&mut self) -> &mut tls_server::Server {
+        self.tls.as_mut().expect("the test server has started")
     }
 }
 
@@ -323,28 +308,13 @@ impl Server {
             return vec![vec![4, self.id, 0, 4]];
         }
         let (kind, data) = (p[4], &p[5..]);
-        if kind == 1 && !self.open {
+        if kind == 1 && self.tls.is_none() {
             self.outer = data.to_vec();
-            let mut entropy = [0u8; 32];
-            entropy.iter_mut().enumerate().for_each(|(i, b)| *b = i as u8 * 7 + 1);
-            // The server keeps a pointer to its certificate: the Server's own copy.
-            let (cert, key, ca) = (&self.cert, &self.key, &self.client_ca);
-            let mem = self.tls.as_mut_ptr() as *mut u8;
-            let rc = unsafe {
-                eap_srv_open(
-                    mem,
-                    cert.as_ptr(),
-                    cert.len(),
-                    key.as_ptr(),
-                    key.len(),
-                    ca.as_ref().map_or(core::ptr::null(), |c| c.as_ptr()),
-                    ca.as_ref().map_or(0, |c| c.len()),
-                    entropy.as_ptr(),
-                    entropy.len(),
-                )
-            };
-            assert_eq!(rc, 0, "the test server starts");
-            self.open = true;
+            let mut seed = [0u8; 32];
+            seed.iter_mut().enumerate().for_each(|(i, b)| *b = i as u8 * 7 + 1);
+            let mut tls = tls_server::Server::new(vec![self.cert.clone()], &self.key, seed);
+            tls.client = self.client_ca.clone().map(|ca| (ca, &b"client"[..]));
+            self.tls = Some(tls);
             self.id = self.id.wrapping_add(1);
             return vec![request(self.id, self.method, &[0x20])];
         }
@@ -364,17 +334,13 @@ impl Server {
         }
         let whole = std::mem::take(&mut self.rx);
         if !whole.is_empty() {
-            if unsafe { eap_srv_input(self.mem(), whole.as_ptr(), whole.len()) } != 1 {
-                // The handshake failed here (a client certificate it does not
-                // trust): a fatal unknown_ca alert in the clear (BearSSL sends
-                // none of its own), then EAP-Failure to the station's answer.
-                self.refused = true;
-                self.id = self.id.wrapping_add(1);
-                return vec![request(self.id, self.method, &[0, 21, 3, 3, 0, 2, 2, 48])];
-            }
+            // If the handshake failed here (a client certificate it does not
+            // trust), what it has to say is a fatal alert in the clear, and
+            // EAP-Failure answers the station's answer.
+            self.refused = !self.tls().input(&whole);
             self.collect();
         }
-        if self.tx.is_empty() && unsafe { eap_srv_established(self.mem()) } == 1 {
+        if self.tx.is_empty() && self.tls().up {
             if let Some(last) = self.after_handshake() {
                 return last;
             }
@@ -384,18 +350,14 @@ impl Server {
     }
 
     fn collect(&mut self) {
-        let mut buf = [0u8; 4096];
-        loop {
-            let n = unsafe { eap_srv_output(self.mem(), buf.as_mut_ptr(), buf.len()) };
-            if n == 0 {
-                break;
-            }
+        let bytes = self.tls().output();
+        if !bytes.is_empty() {
             if self.tx.is_empty() {
                 self.tx_first = true;
                 self.tx_total = 0;
             }
-            self.tx.extend_from_slice(&buf[..n]);
-            self.tx_total += n;
+            self.tx.extend_from_slice(&bytes);
+            self.tx_total += bytes.len();
         }
     }
 
@@ -414,18 +376,16 @@ impl Server {
     }
 
     fn write(&mut self, plain: &[u8]) {
-        assert_eq!(unsafe { eap_srv_write(self.mem(), plain.as_ptr(), plain.len()) }, 1);
+        self.tls().say(super::tls::DATA, plain);
     }
 
     fn read(&mut self) -> Vec<u8> {
-        let mut buf = [0u8; 1024];
-        let n = unsafe { eap_srv_read(self.mem(), buf.as_mut_ptr(), buf.len()) };
-        buf[..n].to_vec()
+        self.tls().read().unwrap_or_default()
     }
 
     fn success(&mut self) -> Option<Vec<Vec<u8>>> {
         let mut msk = [0u8; 64];
-        assert_eq!(unsafe { eap_srv_export(self.mem(), msk.as_mut_ptr(), 64) }, 1);
+        self.tls().export(b"client EAP encryption", &mut msk);
         self.msk = Some(msk);
         Some(vec![vec![3, self.id, 0, 4]])
     }

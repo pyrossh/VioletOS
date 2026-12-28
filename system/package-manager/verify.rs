@@ -329,14 +329,12 @@ pub fn der_signature(der: &[u8]) -> Option<[u8; 64]> {
     (at == der.len()).then_some(out)
 }
 
-#[path = "../../services/radio/bearssl.rs"]
-mod bearssl;
 #[cfg(not(test))]
 pub use root::system_rules;
 #[cfg(not(test))]
 mod root {
     use super::*;
-    use bearssl::{p256, sha256};
+    use crypto::{p256, sha256};
     static mut CACHE: Cache = Cache::new();
     static mut FLOORS: Floors = Floors::new();
     static mut TRIAL: Trial = Trial::new();
@@ -531,17 +529,17 @@ mod root {
     }
 }
 
-// Host tests (system/package-manager/test_verify.sh): the real BearSSL built
-// for the host, and packages signed by image/packages/sign.py with openssl.
+// Host tests (system/package-manager/test_verify.sh): the phone's cryptography
+// (services/crypto), and packages signed by image/packages/sign.py with openssl.
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use bearssl::sha256;
+    use crypto::sha256;
     static CURVE_CHECKS: AtomicUsize = AtomicUsize::new(0);
     fn p256(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
         CURVE_CHECKS.fetch_add(1, Ordering::SeqCst);
-        bearssl::p256(key, hash, signature)
+        crypto::p256(key, hash, signature)
     }
     fn fixture(name: &str) -> Vec<u8> {
         let dir = std::env::var("VPK_FIXTURES").expect("VPK_FIXTURES");
@@ -709,7 +707,7 @@ mod tests {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         fn counted(key: &[u8; 65], hash: &[u8; 32], signature: &[u8; 64]) -> bool {
             CALLS.fetch_add(1, Ordering::SeqCst);
-            bearssl::p256(key, hash, signature)
+            crypto::p256(key, hash, signature)
         }
         let good = fixture("good.vpk");
         let mut cache = Cache::new();

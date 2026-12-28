@@ -7,7 +7,7 @@
 //!
 //! `targets/moto-g-pure/test_eap.sh hostap` builds this file again with
 //! `--cfg hostap` and runs EAP-TLS and PEAP/MSCHAPv2 end to end: eap.rs over
-//! BearSSL (eap_tls_bearssl.c) against hostap 2.11's EAP server on OpenSSL.
+//! Radio's TLS client (services/radio/tls) against hostap 2.11's EAP server on OpenSSL.
 #![allow(dead_code)]
 mod eap;
 
@@ -581,7 +581,11 @@ fn peap_refuses_a_server_that_cannot_prove_the_password() {
 }
 
 #[cfg(hostap)]
+#[path = "../../services/radio/tls/mod.rs"]
+mod tls;
+#[cfg(hostap)]
 mod hostap {
+    use super::tls::{Anchor, Asked, Buffers, Identity, Session, SUITES};
     use super::*;
     use std::ffi::{c_char, c_int, c_void, CString};
     use std::sync::Mutex;
@@ -591,15 +595,6 @@ mod hostap {
         fn ref_step(r: *mut c_void, resp: *const u8, resp_len: usize, out: *mut u8, max: usize, state: *mut c_int) -> usize;
         fn ref_key(r: *mut c_void, out: *mut u8) -> usize;
         fn ref_free(r: *mut c_void);
-        fn eap_tls_size() -> usize;
-        fn eap_tls_open(mem: *mut c_void, ca: *const u8, ca_len: usize, name: *const c_char, cert: *const u8, cert_len: usize, key: *const u8, key_len: usize, entropy: *const u8, entropy_len: usize, days: u32, seconds: u32) -> c_int;
-        fn eap_tls_input(mem: *mut c_void, data: *const u8, len: usize) -> c_int;
-        fn eap_tls_output(mem: *mut c_void, out: *mut u8, max: usize) -> usize;
-        fn eap_tls_established(mem: *mut c_void) -> c_int;
-        fn eap_tls_error(mem: *mut c_void) -> c_int;
-        fn eap_tls_export(mem: *mut c_void, label: *const u8, label_len: usize, out: *mut u8, len: usize) -> c_int;
-        fn eap_tls_write(mem: *mut c_void, data: *const u8, len: usize) -> c_int;
-        fn eap_tls_read(mem: *mut c_void, out: *mut u8, max: usize) -> usize;
     }
 
     /// hostap's OpenSSL wrapper keeps global state: one exchange at a time.
@@ -614,71 +609,47 @@ mod hostap {
     fn path(name: &str) -> CString {
         CString::new(format!("{}/{}", dir(), name)).unwrap()
     }
-    fn now() -> (u32, u32) {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-        ((t / 86400) as u32 + 719_528, (t % 86400) as u32)
+    fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
     }
 
-    /// eap_tls_bearssl.c behind the trait, counting what goes into the tunnel.
-    struct Bear {
-        mem: Vec<u64>,
+    /// Radio's TLS client behind the trait, as join.rs opens it, counting what goes into the tunnel.
+    struct Real {
+        session: Session<'static>,
         writes: usize,
-        _keep: (Vec<u8>, Vec<u8>, Vec<u8>),
     }
-    impl Bear {
-        fn open(ca: &str, name: &str, client: Option<(&str, &str)>, when: (u32, u32)) -> Option<Bear> {
-            let ca = file(ca);
-            let (cert, key) = client.map_or((Vec::new(), Vec::new()), |(c, k)| (file(c), file(k)));
-            let mut mem = vec![0u64; unsafe { eap_tls_size() } / 8 + 1];
-            let entropy: Vec<u8> = file_random();
-            let name = CString::new(name).unwrap();
-            let rc = unsafe {
-                eap_tls_open(
-                    mem.as_mut_ptr().cast(),
-                    ca.as_ptr(),
-                    ca.len(),
-                    name.as_ptr(),
-                    if client.is_some() { cert.as_ptr() } else { std::ptr::null() },
-                    cert.len(),
-                    if client.is_some() { key.as_ptr() } else { std::ptr::null() },
-                    key.len(),
-                    entropy.as_ptr(),
-                    entropy.len(),
-                    when.0,
-                    when.1,
-                )
-            };
-            (rc == 0).then_some(Bear { mem, writes: 0, _keep: (ca, cert, key) })
-        }
-        fn p(&mut self) -> *mut c_void {
-            self.mem.as_mut_ptr().cast()
+    impl Real {
+        fn open(ca: &str, name: &'static str, client: Option<(&str, &str)>, unix: u64) -> Option<Real> {
+            let identity = client.map(|(certificate, key)| Identity::new(file(certificate).leak(), file(key).leak()).unwrap());
+            let asked = Asked { host: name.as_bytes(), anchor: Anchor::new(file(ca).leak())?, suites: &SUITES, protocol: None, identity, unix };
+            Session::new(Box::leak(Box::new(Buffers::new())), asked, &random()).map(|session| Real { session, writes: 0 })
         }
     }
-    fn file_random() -> Vec<u8> {
+    fn random() -> [u8; 32] {
         use std::io::Read;
-        let mut b = vec![0u8; 32];
+        let mut b = [0; 32];
         std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut b).unwrap();
         b
     }
-    impl Tls for Bear {
+    impl Tls for Real {
         fn input(&mut self, data: &[u8]) -> bool {
-            unsafe { eap_tls_input(self.p(), data.as_ptr(), data.len()) == 1 }
+            self.session.input(data)
         }
         fn output(&mut self, out: &mut [u8]) -> usize {
-            unsafe { eap_tls_output(self.p(), out.as_mut_ptr(), out.len()) }
+            self.session.output(out)
         }
         fn established(&self) -> bool {
-            unsafe { eap_tls_established(self.mem.as_ptr() as *mut c_void) == 1 }
+            self.session.established()
         }
         fn export(&mut self, label: &[u8], out: &mut [u8]) -> bool {
-            unsafe { eap_tls_export(self.p(), label.as_ptr(), label.len(), out.as_mut_ptr(), out.len()) == 1 }
+            self.session.export(label, out)
         }
         fn write(&mut self, data: &[u8]) -> bool {
             self.writes += 1;
-            unsafe { eap_tls_write(self.p(), data.as_ptr(), data.len()) == 1 }
+            self.session.write(data)
         }
         fn read(&mut self, out: &mut [u8]) -> usize {
-            unsafe { eap_tls_read(self.p(), out.as_mut_ptr(), out.len()) }
+            self.session.read(out)
         }
     }
 
@@ -718,7 +689,7 @@ mod hostap {
     }
 
     /// Run the exchange to its end. `forge` may slip a packet in before round N.
-    fn run(eap: &mut Eap, tls: &mut Bear, server: &mut Server, forge: Option<(usize, &[u8])>) -> Outcome {
+    fn run(eap: &mut Eap, tls: &mut Real, server: &mut Server, forge: Option<(usize, &[u8])>) -> Outcome {
         let (mut packet, mut state) = server.step(None);
         let mut o = Outcome { last: Step::None, server: 0, rounds: 0, fragments: 0 };
         let mut resp = [0u8; PACKET_MAX];
@@ -749,11 +720,11 @@ mod hostap {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         for (server_fragment, client_fragment) in [(1398, 1390), (300, 120)] {
             let mut server = Server::new(25, "violet-user", "correct horse battery", server_fragment);
-            let mut tls = Bear::open("ca.der", "radius.violet.test", None, now()).unwrap();
+            let mut tls = Real::open("ca.der", "radius.violet.test", None, now()).unwrap();
             let mut eap = Eap::peap(b"anonymous@violet.test", b"violet-user", b"correct horse battery", [7; 16], true).unwrap();
             eap.set_fragment(client_fragment);
             let o = run(&mut eap, &mut tls, &mut server, Some((4, &SUCCESS)));
-            assert_eq!((o.last, o.server), (Step::Success, 1), "{:?} (BearSSL error {})", o, unsafe { eap_tls_error(tls.p()) });
+            assert_eq!((o.last, o.server), (Step::Success, 1), "{:?} (TLS error {})", o, tls.session.error());
             assert!(eap.bound(), "hostap's server offers the cryptobinding and we take it");
             assert_eq!(eap.msk().unwrap()[..], server.key().expect("the server's MSK")[..], "both ends hold the same MSK");
             assert!(tls.writes >= 3, "identity, MSCHAPv2 response, MSCHAPv2 success, result");
@@ -767,7 +738,7 @@ mod hostap {
     fn peap_wrong_password_fails_at_both_ends() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut server = Server::new(25, "violet-user", "correct horse battery", 1398);
-        let mut tls = Bear::open("ca.der", "radius.violet.test", None, now()).unwrap();
+        let mut tls = Real::open("ca.der", "radius.violet.test", None, now()).unwrap();
         let mut eap = Eap::peap(b"anonymous", b"violet-user", b"wrong", [7; 16], false).unwrap();
         let o = run(&mut eap, &mut tls, &mut server, None);
         assert_eq!((o.last, o.server), (Step::Failure, 2), "{:?}", o);
@@ -780,10 +751,10 @@ mod hostap {
     #[test]
     fn peap_untrusted_server_gets_no_credentials() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        let far = (now().0 + 365 * 30, 0);
+        let far = now() + 365 * 30 * 86400;
         for (ca, name, when) in [("other-ca.der", "radius.violet.test", now()), ("ca.der", "radius.evil.test", now()), ("ca.der", "radius.violet.test", far)] {
             let mut server = Server::new(25, "violet-user", "correct horse battery", 1398);
-            let mut tls = Bear::open(ca, name, None, when).unwrap();
+            let mut tls = Real::open(ca, name, None, when).unwrap();
             let mut eap = Eap::peap(b"anonymous", b"violet-user", b"correct horse battery", [7; 16], false).unwrap();
             let o = run(&mut eap, &mut tls, &mut server, None);
             assert_eq!(o.last, Step::Failure, "{} {}: {:?}", ca, name, o);
@@ -793,9 +764,9 @@ mod hostap {
             assert_eq!(eap.receive(&mut tls, &SUCCESS, &mut resp), Step::None);
         }
         // No authority, no name or no clock: no session at all.
-        assert!(Bear::open("ca.der", "", None, now()).is_none());
-        assert!(Bear::open("ca.der", "radius.violet.test", None, (0, 0)).is_none());
-        assert!(Bear::open("server.der", "radius.violet.test", None, now()).is_none(), "a leaf certificate is not an authority");
+        assert!(Real::open("ca.der", "", None, now()).is_none());
+        assert!(Real::open("ca.der", "radius.violet.test", None, 0).is_none());
+        assert!(Real::open("server.der", "radius.violet.test", None, now()).is_none(), "a leaf certificate is not an authority");
     }
 
     #[test]
@@ -804,11 +775,11 @@ mod hostap {
         for (cert, key) in [("client-ec.der", "client-ec.key.der"), ("client-rsa.der", "client-rsa.key.der")] {
             for (server_fragment, client_fragment) in [(1398, 1390), (250, 100)] {
                 let mut server = Server::new(13, "", "", server_fragment);
-                let mut tls = Bear::open("ca.der", "radius.violet.test", Some((cert, key)), now()).unwrap();
+                let mut tls = Real::open("ca.der", "radius.violet.test", Some((cert, key)), now()).unwrap();
                 let mut eap = Eap::tls(b"phone@violet.test").unwrap();
                 eap.set_fragment(client_fragment);
                 let o = run(&mut eap, &mut tls, &mut server, Some((3, &SUCCESS)));
-                assert_eq!((o.last, o.server), (Step::Success, 1), "{} {:?} (BearSSL error {})", cert, o, unsafe { eap_tls_error(tls.p()) });
+                assert_eq!((o.last, o.server), (Step::Success, 1), "{} {:?} (TLS error {})", cert, o, tls.session.error());
                 assert_eq!(eap.msk().unwrap()[..], server.key().expect("the server's MSK")[..]);
                 assert!(o.fragments > 0, "the certificate flight went out in pieces");
             }
@@ -821,7 +792,7 @@ mod hostap {
         // None at all, then one from another authority.
         for client in [None, Some(("stranger.der", "stranger.key.der"))] {
             let mut server = Server::new(13, "", "", 1398);
-            let mut tls = Bear::open("ca.der", "radius.violet.test", client, now()).unwrap();
+            let mut tls = Real::open("ca.der", "radius.violet.test", client, now()).unwrap();
             let mut eap = Eap::tls(b"phone@violet.test").unwrap();
             let o = run(&mut eap, &mut tls, &mut server, None);
             assert_ne!(o.last, Step::Success, "{:?}", o);
@@ -829,7 +800,7 @@ mod hostap {
         }
         // And the phone refuses a server from another authority.
         let mut server = Server::new(13, "", "", 1398);
-        let mut tls = Bear::open("other-ca.der", "radius.violet.test", Some(("client-ec.der", "client-ec.key.der")), now()).unwrap();
+        let mut tls = Real::open("other-ca.der", "radius.violet.test", Some(("client-ec.der", "client-ec.key.der")), now()).unwrap();
         let mut eap = Eap::tls(b"phone@violet.test").unwrap();
         assert_eq!(run(&mut eap, &mut tls, &mut server, None).last, Step::Failure);
     }

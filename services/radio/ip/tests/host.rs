@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 #[path = "../mod.rs"]
 mod ip;
+#[path = "../../tls/mod.rs"]
+mod tls;
 
 mod cellular;
 mod client;

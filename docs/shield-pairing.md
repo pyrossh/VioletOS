@@ -114,4 +114,4 @@ A record that is not exactly this, or that claims an attested kind or owner tier
 `make test-unit` runs [test_pairing.sh](../tools/shield-trainer/test_pairing.sh):
 
 - `pairing.py selftest`: its ECDSA against RFC 6979 A.2.5, and eight enrolment cases through the Python phone.
-- [test_pairing.rs](../tools/shield-trainer/test_pairing.rs): the Rust phone with the Sentinel's real SHA-256 and P-256 verifier (BearSSL, [bearssl.rs](../services/radio/bearssl.rs)) against the same eight messages. It must give the same answer for each, the same CONFIRM bytes and the same stored record. It also covers arming, expiry, the try limit, replay and every single-byte change to a stored record.
+- [test_pairing.rs](../tools/shield-trainer/test_pairing.rs): the Rust phone with the Sentinel's real SHA-256 and P-256 verifier ([services/crypto](../services/crypto/README.md)) against the same eight messages. It must give the same answer for each, the same CONFIRM bytes and the same stored record. It also covers arming, expiry, the try limit, replay and every single-byte change to a stored record.

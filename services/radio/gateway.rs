@@ -1,5 +1,7 @@
 //! Probe the private QEMU gateway using one TX and one RX virtio-net descriptor.
 //! The radio process alone maps the device and its dedicated uncached DMA page.
+use super::entropy;
+use super::tls::{self, https};
 use crate::protocol::{ticks, ticks_per_ms};
 use core::ptr::{read_volatile, write_volatile};
 const DEVICE: usize = 0x09001000;
@@ -147,24 +149,24 @@ fn transfer(op: u8, send: &[u8], recv: &mut [u8]) -> Option<usize> {
     recv[..n].copy_from_slice(&reply[24..24 + n]);
     Some(n)
 }
-#[no_mangle]
-pub unsafe extern "C" fn tunnel_read(_: usize, buf: *mut u8, n: usize) -> i32 {
-    transfer(3, &[], core::slice::from_raw_parts_mut(buf, n.min(1024)))
-        .filter(|n| *n > 0)
-        .map_or(-1, |n| n as i32)
-}
-#[no_mangle]
-pub unsafe extern "C" fn tunnel_write(_: usize, buf: *const u8, n: usize) -> i32 {
-    let n = n.min(1024);
-    transfer(2, core::slice::from_raw_parts(buf, n), &mut []).map_or(-1, |_| n as i32)
-}
-extern "C" {
-    fn guest_https(uuid: *mut u8) -> i32;
+struct Gateway;
+impl https::Line for Gateway {
+    fn read(&mut self, out: &mut [u8]) -> Option<usize> {
+        let most = out.len().min(1024);
+        transfer(3, &[], &mut out[..most])
+    }
+    fn write(&mut self, bytes: &[u8]) -> Option<usize> {
+        let most = bytes.len().min(1024);
+        transfer(2, &bytes[..most], &mut []).map(|_| most)
+    }
 }
 pub fn endpoint_uuid() -> Option<[u8; 36]> {
     transfer(1, &[], &mut [])?;
-    let mut uuid = [0; 36];
-    let ok = unsafe { guest_https(uuid.as_mut_ptr()) } == 1;
+    let mut seed = [0; 32];
+    // SAFETY: nothing else here has a TLS session.
+    let buffers = unsafe { &mut *tls::shared() };
+    let uuid = entropy::random(&mut seed).then(|| https::uuid(&mut Gateway, buffers, https::ROOT, &seed, entropy::unix_time().into())).flatten();
+    tls::wipe(&mut seed);
     transfer(4, &[], &mut []);
-    ok.then_some(uuid)
+    uuid
 }

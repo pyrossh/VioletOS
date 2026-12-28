@@ -16,7 +16,7 @@ On Linux, [Shirudo](https://github.com/shirudo-dev/shirudo) solves live detectio
 **VioletOS PR #14 already has a structurally stronger choke point:**
 - Every app runs in a hardware-isolated seL4 address space with **zero direct capabilities** to hardware, sockets, or storage.
 - Every syscall (`openat`, `connect`, `mprotect`, `clone`, `ioctl`, etc.) traps via `seL4_Fault_UnknownSyscall` into `OpenRuntime` with an **unforgeable seL4 badge (`AppId`)**, passing straight through `runtime/open/policy.rs`.
-- `system/package-manager/verify.rs`, in the supervisor, *already* verifies **P-256 ECDSA** signatures with BearSSL and supports trial-and-rollback (`usb_trial_timeout_ms`).
+- `system/package-manager/verify.rs`, in the supervisor, *already* verifies **P-256 ECDSA** signatures and supports trial-and-rollback (`usb_trial_timeout_ms`).
 - The iPhone companion app (`companion/ios/`) *already* sits in your pocket, bridges VioletOS's network traffic through `Socks5Server.swift`, stays alive while locked (`KeepAlive.swift`), has native iOS notifications, and owns an **Apple Silicon Neural Engine (ANE)** + **Secure Enclave P-256 key**.
 
 ## Design Goals

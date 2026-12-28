@@ -13,13 +13,11 @@
 # shipped sources in by path. It is built twice, in parallel: with the 4 KiB
 # pages runtime/open/sys.rs ships, and with `--cfg page64` for the 64 KiB
 # configuration procmgr.rs still supports (as runtime/open/tests/paging_host.rs
-# does). Both run. The OTA scenarios verify real P-256 signatures:
-# BearSSL's verifier is compiled for the host (as
-# system/package-manager/test_ota.sh does) whenever any of its sources
-# changed, and the signed manifests are made afresh on every run by
-# tools/test_ota_bundle.py --fixtures (a tenth of a second), so they can
-# never be older than the code that reads them. Everything goes under
-# build/tests/integration (INTEGRATION_OUT to change it).
+# does). Both run. The OTA scenarios verify real P-256 signatures with the
+# phone's cryptography (services/crypto), and the signed manifests are made
+# afresh on every run by tools/test_ota_bundle.py --fixtures (a tenth of a
+# second), so they can never be older than the code that reads them.
+# Everything goes under build/tests/integration (INTEGRATION_OUT to change it).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 RUSTC="${HOST_RUSTC:-rustc}"
@@ -29,6 +27,7 @@ pki="$out/pki"
 
 HOST_RUSTC="$RUSTC" "$PYTHON" tools/run_unit_tests.py --integration-prep "$out"
 [[ -d "$out/fixtures" ]] || { echo "run.sh: fixtures missing in $out/fixtures" >&2; exit 1; }
+read -ra crypto <<<"$(HOST_RUSTC="$RUSTC" "$PYTHON" services/crypto/build_crypto.py)"
 case "$out" in
   /*) abs_out="$out" ;;
   *) abs_out="$PWD/$out" ;;
@@ -38,8 +37,7 @@ esac
 # not a test build, so its `root` module and the build-time floor are there.
 VIOLET_SYSTEM_VERSION=4 VIOLET_PACKAGE_KEYS_RS="$abs_out/fixtures/package_keys.rs" \
   HOST_RUSTC="$RUSTC" "$PYTHON" tools/run_unit_tests.py --cas-rustc "$out/libviolet_verify.rlib" -- \
-  --edition=2021 -O --crate-type=rlib --crate-name violet_verify system/package-manager/verify.rs \
-  -L "$out" -l static=packagecrypto  # its own link to BearSSL, so a linker that minds the order (GNU ld) finds it after the rlib
+  --edition=2021 -O --crate-type=rlib --crate-name violet_verify system/package-manager/verify.rs "${crypto[@]}"
 cfgs=()
 for c in ${INTEGRATION_CFG:-}; do cfgs+=(--cfg "$c"); done
 build() {
@@ -47,8 +45,7 @@ build() {
   shift
   VIOLET_PACKAGE_KEYS_RS="$abs_out/fixtures/package_keys.rs" \
     HOST_RUSTC="$RUSTC" "$PYTHON" tools/run_unit_tests.py --cas-rustc "$dest" -- \
-    --edition=2021 --test -O ${cfgs[@]+"${cfgs[@]}"} "$@" tests/integration/main.rs -L "$out" \
-    -l static=packagecrypto -l static=wifitls \
+    --edition=2021 --test -O ${cfgs[@]+"${cfgs[@]}"} "$@" tests/integration/main.rs "${crypto[@]}" \
     --extern violet_verify="$out/libviolet_verify.rlib"
 }
 build "$out/integration" &

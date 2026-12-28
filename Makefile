@@ -93,8 +93,7 @@ test-memory: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/memory-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_memory.py
 
-# Radio's TLS client against a TLS server on this Mac's loopback (local, not in
-# CI: it needs BearSSL's source, which an image build downloads). Seconds.
+# Radio's TLS client: its host tests, and against OpenSSL on this computer's loopback (test-unit runs it too). Seconds.
 .PHONY: test-radio-tls
 test-radio-tls:
 	python3 services/radio/test_tls.py
@@ -244,7 +243,7 @@ test-sae: build/sel4/$(HOSTAP)/src/rsn_supp/wpa.c
 	"$(HOST_RUSTC)" --edition=2021 --test -O --cfg hostap targets/moto-g-pure/test_sae.rs -L build/tests/bt-wifi/sae-hostap -l static=saeref -L $(OPENSSL_PREFIX)/lib -l crypto -o build/tests/bt-wifi/sae-hostap/sae
 	build/tests/bt-wifi/sae-hostap/sae
 
-# Radio's network and TLS client on the Internet, over libslirp (Homebrew's; BearSSL's source comes with an image build). Seconds.
+# Radio's network and TLS client on the Internet, over libslirp (Homebrew's). Seconds.
 .PHONY: test-moto-ip-live
 test-moto-ip-live:
 	HOST_RUSTC="$(HOST_RUSTC)" python3 services/radio/test_ip_live.py

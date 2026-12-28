@@ -76,7 +76,7 @@ pub mod shield;
 pub mod guard;
 #[path = "../../services/sentinel/mod.rs"]
 pub mod sentinel;
-/// SHA-256 (BearSSL's, through the Sentinel's binding), for appstore.rs.
+/// SHA-256, for appstore.rs.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     sentinel::sha256(data)
 }

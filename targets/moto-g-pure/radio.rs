@@ -26,9 +26,11 @@ mod wpa;
 // WPA3-Personal and 802.1X (join.rs), with the credential Settings uploads.
 mod credential;
 mod eap;
-/// The network stack. wpa.rs and tls.c call it by the names in its exports.rs.
+/// The network stack. wpa.rs calls it by the names in its exports.rs.
 #[path = "../../services/radio/ip/mod.rs"]
 mod ip;
+#[path = "../../services/radio/tls/mod.rs"]
+mod tls;
 mod join;
 mod sae;
 /// The network credential the Open Runtime uploaded (WIFI_SECRET), kept so
@@ -41,7 +43,6 @@ static mut JOIN_TIME: u64 = 0;
 /// The joined link's key management and Transition Disable bits, for the reply.
 static mut JOINED_KEYS: (u8, u8) = (0, 0);
 extern "C" {
-    fn radio_tls_memory(size: *mut usize) -> *mut u8;
     // The joined link's addresses (services/radio/ip; runtime/protocol.rs PROFILE_LINK).
     fn station_net_link(out: *mut u8) -> i32;
 }
@@ -51,10 +52,8 @@ impl join::Env for RadioEnv {
     fn random(&mut self, out: &mut [u8]) -> bool {
         unsafe { wpa::radio_random(out.as_mut_ptr(), out.len()) == 0 }
     }
-    fn tls_memory(&mut self) -> (*mut u8, usize) {
-        let mut n = 0;
-        let p = unsafe { radio_tls_memory(&mut n) };
-        (p, n)
+    fn tls_memory(&mut self) -> *mut tls::Buffers {
+        tls::shared()
     }
     fn unix_time(&mut self) -> u64 {
         unsafe { JOIN_TIME }.max(u64::from(wpa::unix_time()))

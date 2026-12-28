@@ -13,7 +13,7 @@
 //!   every Shield loaded or removed, and reports it in heartbeats.
 //! - Verifies `VSH1` envelopes: magic, version, signing tier, TTL bounds,
 //!   anti-replay sequence number, and a P-256 ECDSA signature by the pinned
-//!   companion key (BearSSL, as the supervisor verifies catalogs). Only then
+//!   companion key (as the supervisor verifies catalogs). Only then
 //!   does it hand the runtime a `Command`. While the Shield is monitoring
 //!   (shield.rs `Mode::Monitor`) a verified command that would change an
 //!   app's behaviour is refused; while it is enforcing they are carried out.
@@ -31,9 +31,7 @@ use super::policy::AppId;
 pub use super::shield::{record_line, AppInfo};
 use super::shield::{RuleMatcher, ShieldRule, ShieldVerdict, TelemetryEvent, FIRST_COMPANION_ID};
 
-#[path = "../radio/bearssl.rs"]
-pub mod bearssl;
-pub use bearssl::sha256;
+pub use crypto::sha256;
 
 pub fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -263,7 +261,7 @@ impl Verifier {
         let signed_len = HEADER_LEN + h.payload_len as usize;
         let digest = sha256(&envelope[..signed_len]);
         let sig = &envelope[signed_len..];
-        if !bearssl::p256_der(&self.companion_key, &digest, sig) {
+        if !crypto::p256_der(&self.companion_key, &digest, sig) {
             return Err(SentinelErr::BadSignature);
         }
         match h.tier {

@@ -5,7 +5,8 @@
 #                                            state machine over a stand-in TLS
 #                                            (seconds; part of `make test-unit`)
 #   targets/moto-g-pure/test_eap.sh hostap   EAP-TLS and PEAP/MSCHAPv2 end to end:
-#                                            eap.rs on BearSSL against hostap's
+#                                            eap.rs on Radio's TLS client
+#                                            (services/radio/tls) against hostap's
 #                                            own EAP server on OpenSSL (local;
 #                                            needs build/sel4 from an image build
 #                                            and Homebrew's openssl@3 or
@@ -23,11 +24,10 @@ if [[ "${1:-}" != hostap ]]; then
 fi
 
 HOSTAP="${HOSTAP_SRC:-build/sel4/wpa_supplicant-2.11}/src"
-BEARSSL="${BEARSSL_SRC:-build/sel4/bearssl-0.6}"
 OPENSSL_PREFIX="${OPENSSL_PREFIX:-$(brew --prefix openssl@3 2>/dev/null || echo /opt/homebrew/opt/openssl@3)}"
 OPENSSL="$OPENSSL_PREFIX/bin/openssl"
-[[ -f "$HOSTAP/eap_server/eap_server.c" && -f "$BEARSSL/inc/bearssl.h" ]] || { echo "test_eap.sh: build an image first (hostap and BearSSL sources are in build/sel4)" >&2; exit 2; }
-ref="$out/hostap"; mkdir -p "$ref/obj" "$ref/bearssl"
+[[ -f "$HOSTAP/eap_server/eap_server.c" ]] || { echo "test_eap.sh: build a Moto G Pure image first (hostap's source is in build/sel4)" >&2; exit 2; }
+ref="$out/hostap"; mkdir -p "$ref/obj"
 
 # hostap's EAP server and what it stands on.
 flags=(-O1 -w -DCONFIG_NO_STDOUT_DEBUG -DCONFIG_NO_RANDOM_POOL -DEAP_SERVER -DEAP_SERVER_IDENTITY -DEAP_SERVER_TLS -DEAP_SERVER_PEAP
@@ -46,17 +46,6 @@ for f in "${sources[@]}"; do
 done
 cc "${flags[@]}" -Wall -c targets/moto-g-pure/test_eap_hostap.c -o "$ref/obj/harness.o"
 rm -f "$ref/libeapref.a"; ar rcs "$ref/libeapref.a" "$ref"/obj/*.o
-
-# BearSSL for the Mac, and the adapter under test.
-if [[ ! -f "$ref/libbearssl.a" ]]; then
-  for f in "$BEARSSL"/src/*/*.c "$BEARSSL"/src/*.c; do
-    [[ -f "$f" ]] || continue
-    cc -O2 -I "$BEARSSL/inc" -I "$BEARSSL/src" -c "$f" -o "$ref/bearssl/$(basename "${f%.c}").o" &
-  done; wait
-  ar rcs "$ref/libbearssl.a" "$ref"/bearssl/*.o
-fi
-cc -O2 -Wall -Wextra -I "$BEARSSL/inc" -c targets/moto-g-pure/eap_tls_bearssl.c -o "$ref/eap_tls_bearssl.o"
-rm -f "$ref/libeaptls.a"; ar rcs "$ref/libeaptls.a" "$ref/eap_tls_bearssl.o"
 
 # A throwaway authority, a server, clients, and a second authority nobody trusts.
 pki="$ref/pki"
@@ -85,6 +74,7 @@ if [[ ! -f "$pki/done" ]]; then
   touch "$pki/done"
 fi
 
-"$RUSTC" --edition=2021 --test -O --cfg hostap targets/moto-g-pure/test_eap.rs -L "$ref" -l static=eapref -l static=eaptls -l static=bearssl \
+read -ra crypto <<<"$(HOST_RUSTC="$RUSTC" python3 services/crypto/build_crypto.py)"
+"$RUSTC" --edition=2021 --test -O --cfg hostap targets/moto-g-pure/test_eap.rs "${crypto[@]}" -L "$ref" -l static=eapref \
   -L "$OPENSSL_PREFIX/lib" -l ssl -l crypto -o "$ref/eap"
 EAP_TEST_DIR="$pki" exec "$ref/eap"

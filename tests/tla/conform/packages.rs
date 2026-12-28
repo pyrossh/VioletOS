@@ -177,11 +177,6 @@ fn update(run: &[u8], bank: u32, id: u32, new: Option<&[u8]>, d: &mut Decisions)
     // SAFETY: the catalog is `c`, whole.
     catalog::update(&now, id, new, &BOARD, &d.floors, &mut d.trial, &mut signed, &mut out, &mut |c| unsafe { volume_commit(c.as_ptr(), c.len() as u32, bank) })
 }
-/// What verify.rs's own exports call of BearSSL: they are linked here, and never called.
-macro_rules! absent {
-    ($($name:ident)*) => { $(#[no_mangle] extern "C" fn $name() { unreachable!() })* };
-}
-absent! { br_sha256_init br_sha224_update br_sha256_out br_ecdsa_i31_vrfy_raw br_ec_p256_m31 }
 
 // ---- A phone ----
 

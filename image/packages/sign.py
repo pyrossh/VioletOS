@@ -7,7 +7,7 @@ A VPK2 record is  header[24] | image[size] | trailer[80]:
 The signature covers every byte before it: the header (ABI, component ID,
 code and image lengths, CRC), the image, and the trailer's key ID, security
 version and target tag. The supervisor (system/package-manager/verify.rs)
-checks the same bytes with BearSSL against the keys pinned in the boot image.
+checks the same bytes against the keys pinned in the boot image.
 
 Keys
 - Developer builds (the default) sign with a key generated once per build

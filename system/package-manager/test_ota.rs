@@ -1,14 +1,12 @@
-//! Host tests for the OTA manifest check (ota.rs) with the real BearSSL built
-//! for the host and manifests signed through openssl by
+//! Host tests for the OTA manifest check (ota.rs) with the
+//! phone's cryptography (services/crypto) and manifests signed through openssl by
 //! tools/test_ota_bundle.py. Run by test_ota.sh (from `make test-unit`).
 include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 #[path = "ota.rs"]
 mod ota;
 use ota::{check, matches, Refusal};
 
-#[path = "../../services/radio/bearssl.rs"]
-mod bearssl;
-use bearssl::{p256, sha256};
+use crypto::{p256, sha256};
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/{name}", std::env::var("OTA_FIXTURES").unwrap())).unwrap()
 }

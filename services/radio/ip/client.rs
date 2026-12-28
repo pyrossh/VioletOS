@@ -1,4 +1,4 @@
-//! Radio's own HTTPS connection: what tls.c reads and writes through, and how it comes to be. It
+//! Radio's own HTTPS connection: what its TLS (../tls) reads and writes through, and how it comes to be. It
 //! waits, unlike the rest, and polls meanwhile. A phone that is another one's network goes
 //! through that one's relay, which also knows the time.
 use super::links::Way;

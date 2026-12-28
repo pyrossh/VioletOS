@@ -1,16 +1,14 @@
 //! The Security Manager's cryptographic functions (Bluetooth Core v5.4,
-//! Vol 3 Part H 2.2): AES-CMAC (RFC 4493) over BearSSL's constant-time
-//! AES-128, f4, f5, f6, g2, h6 and ah, and P-256 key pairs and
-//! Diffie-Hellman from BearSSL (bearssl.rs).
+//! Vol 3 Part H 2.2): AES-CMAC (RFC 4493), f4, f5, f6, g2, h6
+//! and ah, and P-256 key pairs and Diffie-Hellman, over the constant-time
+//! AES-128 and P-256 of services/crypto.
 //!
 //! Every value here is in the order the specification writes it: most
 //! significant byte first. SMP PDUs carry them least significant byte first;
 //! smp.rs reverses them at the edge (`rev`).
 
-#[path = "../radio/bearssl.rs"]
-mod bearssl;
 /// e(key, block): one AES-128 block.
-pub use bearssl::aes128 as aes;
+pub use ::crypto::aes128 as aes;
 
 fn double(b: &[u8; 16]) -> [u8; 16] {
     let mut out = [0u8; 16];
@@ -143,7 +141,7 @@ impl KeyPair {
         if private.iter().all(|&b| b == 0) || private > N_MINUS_1 {
             return None;
         }
-        let out = bearssl::p256_public(&private)?;
+        let out = ::crypto::p256_public(&private)?;
         let mut k = KeyPair { private, x: [0; 32], y: [0; 32] };
         k.x.copy_from_slice(&out[1..33]);
         k.y.copy_from_slice(&out[33..65]);
@@ -156,7 +154,7 @@ impl KeyPair {
         p[0] = 4;
         p[1..33].copy_from_slice(x);
         p[33..].copy_from_slice(y);
-        bearssl::p256_shared(&self.private, &p)
+        ::crypto::p256_shared(&self.private, &p)
     }
 }
 

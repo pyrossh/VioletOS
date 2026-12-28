@@ -12,7 +12,7 @@ the loader (tools/ota_boot.py, tools/run.py):
     floor_devices(floor)                              QEMU arguments
 
 `verify` mirrors the loader's check with openssl, for build-time checks and
-the tests; the loader itself uses BearSSL.
+the tests; the loader itself uses services/crypto.
 
     python3 tools/boot_manifest.py show build/sel4/qemu-aarch64/qemu64.bin
 """

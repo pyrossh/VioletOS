@@ -3,6 +3,8 @@ use crate::protocol::*;
 mod entropy;
 #[path = "gateway.rs"]
 mod gateway;
+#[path = "tls/mod.rs"]
+mod tls;
 /// A virtual network's WPA2 key: after the eight 20-byte records, eight
 /// 36-byte entries of a flags word (bit 0: WPA2, bit 1: its handshake times
 /// out) and the PMK (tools/run.py).

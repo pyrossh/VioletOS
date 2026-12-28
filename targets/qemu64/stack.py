@@ -90,9 +90,6 @@ def build(out):
     board = boards.load("qemu64")
     out.mkdir(parents=True, exist_ok=True)
     out = out.resolve()
-    bearssl = REPO / "build/sel4/bearssl-0.6"
-    if not bearssl.is_dir():
-        sys.exit(f"{bearssl} is missing: make qemu-image fetches it (pinned, kernel/sel4/build.py)")
     # Branch B (`initfs.cpio`) is completely independent of kernel/packages/root: run in an isolated subprocess!
     initfs_proc = None if package_alone or isolation else subprocess.Popen(
         [sys.executable, str(REPO / "tools/build_initfs.py"), str(out / "initfs.cpio")],
@@ -137,9 +134,9 @@ def build(out):
         from sign import config as signing_config, write_keys, summary as sign_summary
         signer = signing_config(REPO, "qemu")
         os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
-        sys.path.insert(0, str(REPO / "services/radio"))
-        from build_tls import build as build_crypto
-        bearssl_objs = build_crypto(REPO, out, common)
+        sys.path.insert(0, str(REPO / "services/crypto"))
+        import build_crypto
+        crypto = build_crypto.flags(REPO, rustc)
         rust = rust_flags(rustc, board, out)
         os.environ["VIOLET_SEL4_RS"] = str(supervisor.sel4_numbers.write(cc, incs, out / "sel4_numbers.rs"))
         rustc_ver = cas.tool_version(rustc, "-vV")
@@ -171,7 +168,7 @@ def build(out):
                     meta_p.write_text(json.dumps({"sha256": cas.sha256_file(cfile), "deps": closure}))
 
         with ThreadPoolExecutor(4) as pool:
-            f_pkg_v = pool.submit(_cas_rust_step, "pkg-verify", ["--crate-type=lib", "--emit=obj"],
+            f_pkg_v = pool.submit(_cas_rust_step, "pkg-verify", [*crypto, "--crate-type=lib", "--emit=obj"],
                                   REPO / "system/package-manager/verify.rs", "package-verify.o",
                                   ("VIOLET_PACKAGE_KEYS_RS", "VIOLET_SYSTEM_VERSION"))
             f_vol = pool.submit(_cas_rust_step, "volume", ["--crate-type=staticlib", "--cfg", "package_volume", "--cfg", "large_catalog"],
@@ -179,7 +176,7 @@ def build(out):
             f_entry = pool.submit(run, common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader / "root64.S", "-o", "supervisor-entry.o"])
             f_sup = pool.submit(_cas_rust_step, "supervisor", supervisor.command("qemu64", ["test_isolation"] if isolation else []),
                                 REPO / supervisor.SOURCE, "supervisor.o", ("VIOLET_SEL4_RS",))
-            f_loader_v = pool.submit(_cas_rust_step, "verify", ["--crate-type=staticlib"],
+            f_loader_v = pool.submit(_cas_rust_step, "verify", [*crypto, "--crate-type=staticlib"],
                                      REPO / "targets/qemu64/verify.rs", "verify.a")
             for fut in (f_pkg_v, f_vol, f_entry, f_sup, f_loader_v):
                 fut.result()
@@ -191,7 +188,8 @@ def build(out):
                                      ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
                                      "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
         run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
-             "volume.a", "catalog.o", "package-verify.o", bearssl_objs[1], "-o", "root.elf"])
+             "volume.a", "catalog.o", "package-verify.o",
+             *build_crypto.files(REPO, rustc), "-o", "root.elf"])
         run([objcopy, "-O", "binary", "root.elf", "root.bin"])
         root = (out / "root.bin").read_bytes()
         print(f"root.bin: {len(root)} bytes, {ROOT_BYTES - len(root)} left for the root stack (at least 8192 required)")
@@ -219,7 +217,7 @@ def build(out):
     def verify(kernel_image, root_window):
         signed = boot_manifest(signer, boot_version, kernel_image, root_window, apps)
         check_boot_manifest(signed, signer.keys, "qemu", kernel_image, root_window, apps, require_apps=signer.release)
-        return signed, ["verify.a", bearssl_objs[1], "packages/strings.o"]
+        return signed, ["verify.a", "packages/strings.o"]
 
     entry = image.symbols(image._llvm_sibling(cc, "llvm-nm"), out / "root.elf")["_start"]
     kernel_bytes = image.boot_image(out, board, kernel, root.ljust(ROOT_BYTES, b"\0"), entry, image.c_flags(cc, board), run, verify)

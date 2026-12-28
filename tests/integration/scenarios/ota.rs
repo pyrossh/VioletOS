@@ -1,7 +1,7 @@
 //! Full-system updates across restarts: what targets/qemu/test_ota.py
 //! checked through Settings and a model bootloader, against the shipped
 //! pieces themselves: the supervisor's manifest check (system/package-manager/
-//! ota.rs) with the real P-256 verification (BearSSL, built for the host),
+//! ota.rs) with the real P-256 verification (services/crypto),
 //! Storage's slot writer (services/storage/slotwrite.rs) and the slot
 //! metadata and bootloader choice (targets/moto-g-pure/slot.rs `choose`).
 //! The manifests are signed by tools/test_ota_bundle.py --fixtures
@@ -16,9 +16,7 @@ use std::collections::BTreeMap;
 
 include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 
-#[path = "../../../services/radio/bearssl.rs"]
-mod bearssl;
-pub use bearssl::p256;
+pub use crypto::p256;
 pub fn fixture(name: &str) -> Vec<u8> {
     let dir = std::env::var("OTA_FIXTURES").expect("OTA_FIXTURES: run through tests/integration/run.sh");
     std::fs::read(format!("{dir}/{name}")).unwrap_or_else(|e| panic!("{dir}/{name}: {e}"))

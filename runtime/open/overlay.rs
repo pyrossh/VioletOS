@@ -971,7 +971,7 @@ mod runtime_impl {
     use super::super::{sentinel, sys, trusted_ui, update, MAX_APPS};
     use crate::log;
 
-    use sentinel::bearssl::p256_der as verify_p256;
+    use crypto::p256_der as verify_p256;
 
     impl super::super::Runtime {
         /// Persist `/data/.overlays/state` (creating `/data/.overlays` if needed).

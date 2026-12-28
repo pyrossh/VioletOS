@@ -16,7 +16,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-for folder in ("targets/board", "image/packages", "tools", "targets/qemu64", "services/touch", "services/radio"):
+for folder in ("targets/board", "image/packages", "tools", "targets/qemu64", "services/touch", "services/crypto"):
     sys.path.insert(0, str(REPO / folder))
 
 ROOT_BYTES = 0x300000  # memory.rs ROOT
@@ -59,9 +59,8 @@ def root_key():
 def build(out, skip_apps=False):
     import violet_arch
     violet_arch.check()
-    from build_tls import build as build_crypto
+    import build_crypto
     from sign import config as signing_config, summary, write_keys
-    parent = module("violet_kernel_build", REPO / "kernel/sel4/build.py")
     qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
     packages = module("violet_package_build", REPO / "image/packages/build.py")
     stack = module("qemu64_stack_build", REPO / "targets/qemu64/stack.py")
@@ -72,7 +71,6 @@ def build(out, skip_apps=False):
     out = out.resolve()
     rustc = stack.find_rustc("aarch64-unknown-none")
     os.environ["RUSTC"] = rustc
-    parent.fetch_shared(radio=False)
     kernel = kernel_build.build(out)
     cc, incs = qemu64.kernel_tools(kernel)
     ld, objcopy, nm = (qemu64._llvm_sibling(cc, n) for n in ("ld.lld", "llvm-objcopy", "llvm-nm"))
@@ -101,7 +99,8 @@ def build(out, skip_apps=False):
     signer = signing_config(REPO, "pixel")
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
     rust = stack.rust_flags(rustc, {"cpu": "cortex-a53"})
-    run([*rust, "--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
+    run([*rust, *build_crypto.flags(REPO, rustc), "--crate-type=lib", "--emit=obj",
+         REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     run([*rust, "--crate-type=staticlib", HERE / "volume.rs", "-o", "volume.a"])
     run([*common, f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", REPO / "platform/sel4/loader/root64.S", "-o", "supervisor-entry.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(run, rust, cc, incs, out, "pixel")
@@ -110,7 +109,7 @@ def build(out, skip_apps=False):
         ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
         "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }\n")
     run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
-         "catalog.o", "volume.a", "package-verify.o", build_crypto(REPO, out, common)[1], "-o", "root.elf"])
+         "catalog.o", "volume.a", "package-verify.o", *build_crypto.files(REPO, rustc), "-o", "root.elf"])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])
     size = (out / "root.bin").stat().st_size
     if size > ROOT_BYTES - 8192:

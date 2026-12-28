@@ -15,9 +15,7 @@ mod program;
 mod shader_key {
     include!(env!("SHADER_KEY_RS"));
 }
-#[path = "../../services/radio/bearssl.rs"]
-mod bearssl;
-use bearssl::{p256, sha256};
+use crypto::{p256, sha256};
 fn dram_w32_raw(_: u32, _: u32) { unreachable!("nothing is installed here") }
 fn dsb_sy() {}
 const MESH: [&[u8]; 5] = [b"VKM2A610", b"VKM3A610", b"VKM4A610", b"VKM5A610", b"VKM6A610"];

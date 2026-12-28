@@ -169,7 +169,7 @@ pub fn request_with(op: u32, key: u32, value: u32, arg: u32) -> Message {
 }
 
 /// SHA-256 for the shipped code that takes one as a function (the phone
-/// links BearSSL's; this is Storage's own, services/storage/sha256.rs).
+/// links services/crypto's; this is Storage's own, services/storage/sha256.rs).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h = crate::storage::slotwrite::sha256::Sha256::new();
     h.update(data);

@@ -10,7 +10,7 @@
 //!   authentication inside the channel grant, then association with AKM 8
 //!   and frame protection, then the handshake with the SAE PMK and PMKID.
 //! - 802.1X: Open System authentication and association (AKM 1 or 5), then
-//!   EAP over EAPOL (eap.rs, its TLS on BearSSL: eap_tls_bearssl.c) until the
+//!   EAP over EAPOL (eap.rs, its TLS in services/radio/tls) until the
 //!   server's EAP-Success, then the handshake with the MSK's first half as
 //!   the PMK. The server is always checked against the credential's authority
 //!   and server name.
@@ -32,6 +32,7 @@
 use super::credential::{self, Credential, Store, FLAG_BINDING, FLAG_SAE_ONLY, METHOD_PEAP, METHOD_TLS};
 use super::passive_scan::{self, AccessPoint, OFFER_8021X, OFFER_8021X_SHA256};
 use super::radio_io::{expired, now};
+use super::tls::{Anchor, Asked, Buffers, Identity, Session, SUITES};
 use super::wlan_axi::{Axi, MANAGEMENT_MAX};
 use super::{eap, sae, station};
 use crate::protocol::*;
@@ -90,8 +91,9 @@ pub fn plan(ap: &AccessPoint, credential: Option<&Credential>, psk: bool) -> Res
 pub trait Env {
     /// Fresh random bytes (the supervisor's generator on the handset).
     fn random(&mut self, out: &mut [u8]) -> bool;
-    /// Memory for one TLS session, 16-byte aligned (services/radio/tls.c).
-    fn tls_memory(&mut self) -> (*mut u8, usize);
+    /// Memory for one TLS session, which nobody else has until the join is
+    /// over (services/radio/tls).
+    fn tls_memory(&mut self) -> *mut Buffers;
     /// The best time known, Unix seconds (0: none), for certificate dates.
     fn unix_time(&mut self) -> u64;
     /// Where the supplicant's EAP state lives during an 802.1X join. It holds
@@ -315,107 +317,52 @@ pub const EAP_START_MS: u32 = 3000;
 /// The whole exchange, which waits on the network's RADIUS server.
 pub const EAP_LIMIT_MS: u32 = 30_000;
 
-/// BearSSL's TLS session (eap_tls_bearssl.c) as eap.rs's `Tls`.
-pub struct BearTls {
-    mem: *mut u8,
+/// A TLS session in `buffers` that trusts only `credential`'s authority and
+/// server name, at `unix` seconds. None: the authority is not a CA certificate,
+/// the client key cannot be read, or there is no time at all.
+fn session<'a>(buffers: &'a mut Buffers, credential: &Credential<'a>, seed: &[u8; 32], unix: u64) -> Option<Session<'a>> {
+    let identity = match credential.method {
+        METHOD_TLS => Some(Identity::new(credential.cert, credential.key)?),
+        _ => None,
+    };
+    let asked = Asked { host: credential.server, anchor: Anchor::new(credential.ca)?, suites: &SUITES, protocol: None, identity, unix };
+    Session::new(buffers, asked, seed)
 }
 
-extern "C" {
-    fn eap_tls_size() -> usize;
-    fn eap_tls_open(
-        mem: *mut u8,
-        ca: *const u8,
-        ca_len: usize,
-        name: *const u8,
-        cert: *const u8,
-        cert_len: usize,
-        key: *const u8,
-        key_len: usize,
-        entropy: *const u8,
-        entropy_len: usize,
-        days: u32,
-        seconds: u32,
-    ) -> i32;
-    fn eap_tls_input(mem: *mut u8, data: *const u8, len: usize) -> i32;
-    fn eap_tls_output(mem: *mut u8, out: *mut u8, max: usize) -> usize;
-    fn eap_tls_established(mem: *mut u8) -> i32;
-    fn eap_tls_export(mem: *mut u8, label: *const u8, label_len: usize, out: *mut u8, len: usize) -> i32;
-    fn eap_tls_write(mem: *mut u8, data: *const u8, len: usize) -> i32;
-    fn eap_tls_read(mem: *mut u8, out: *mut u8, max: usize) -> usize;
-    fn eap_tls_error(mem: *mut u8) -> i32;
-}
-
-impl BearTls {
-    /// A session in `mem` (`size` bytes) that trusts only `credential`'s
-    /// authority and server name, at `unix` seconds. None: the memory is too
-    /// small, the authority is not a CA certificate, the client key cannot be
-    /// read, or there is no time at all.
-    pub fn open(mem: *mut u8, size: usize, credential: &Credential, entropy: &[u8; 32], unix: u64) -> Option<BearTls> {
-        let mut name = [0u8; 65];
-        let server = credential.server;
-        if mem.is_null() || unsafe { eap_tls_size() } > size || server.len() >= name.len() || server.contains(&0) || unix == 0 {
-            return None;
-        }
-        name[..server.len()].copy_from_slice(server);
-        // BearSSL counts days from 1 January of year 0.
-        let (days, seconds) = (719_528 + unix / 86_400, unix % 86_400);
-        let tls = credential.method == METHOD_TLS;
-        let (cert, key) = if tls { (credential.cert, credential.key) } else { (&[][..], &[][..]) };
-        let rc = unsafe {
-            eap_tls_open(
-                mem,
-                credential.ca.as_ptr(),
-                credential.ca.len(),
-                name.as_ptr(),
-                if tls { cert.as_ptr() } else { core::ptr::null() },
-                cert.len(),
-                if tls { key.as_ptr() } else { core::ptr::null() },
-                key.len(),
-                entropy.as_ptr(),
-                entropy.len(),
-                days as u32,
-                seconds as u32,
-            )
-        };
-        (rc == 0).then_some(BearTls { mem })
-    }
-    /// BearSSL's last error (BR_ERR_*).
-    pub fn error(&self) -> i32 {
-        unsafe { eap_tls_error(self.mem) }
-    }
-}
-
-impl Drop for BearTls {
-    /// The session's keys and the client's key go with it.
-    fn drop(&mut self) {
-        let n = unsafe { eap_tls_size() };
-        wipe(unsafe { core::slice::from_raw_parts_mut(self.mem, n) });
-    }
-}
-
-impl eap::Tls for BearTls {
+impl eap::Tls for Session<'_> {
     fn input(&mut self, data: &[u8]) -> bool {
-        unsafe { eap_tls_input(self.mem, data.as_ptr(), data.len()) == 1 }
+        self.input(data)
     }
     fn output(&mut self, out: &mut [u8]) -> usize {
-        unsafe { eap_tls_output(self.mem, out.as_mut_ptr(), out.len()) }
+        self.output(out)
     }
     fn established(&self) -> bool {
-        unsafe { eap_tls_established(self.mem) == 1 }
+        self.established()
     }
     fn export(&mut self, label: &[u8], out: &mut [u8]) -> bool {
-        unsafe { eap_tls_export(self.mem, label.as_ptr(), label.len(), out.as_mut_ptr(), out.len()) == 1 }
+        Session::export(self, label, out)
     }
     fn write(&mut self, data: &[u8]) -> bool {
-        unsafe { eap_tls_write(self.mem, data.as_ptr(), data.len()) == 1 }
+        self.write(data)
     }
     fn read(&mut self, out: &mut [u8]) -> usize {
-        unsafe { eap_tls_read(self.mem, out.as_mut_ptr(), out.len()) }
+        self.read(out)
     }
+}
+
+/// The supplicant's EAP state in its slot, or nothing if the credential has no form for one.
+/// Apart from the rest, as that state is 2 KB on the stack while it is made.
+#[inline(never)]
+fn begin(slot: &mut Option<eap::Eap>, c: &Credential, challenge: [u8; 16]) {
+    *slot = match c.method {
+        METHOD_PEAP => eap::Eap::peap(c.outer_identity(), c.identity, c.password, challenge, c.flags & FLAG_BINDING != 0),
+        _ => eap::Eap::tls(c.identity),
+    };
 }
 
 /// EAP over EAPOL on the associated link until the server's EAP-Success:
 /// the PMK (the MSK's first half).
+#[inline(never)]
 pub fn eap_authenticate(axi: &mut Axi, c: &Credential, env: &mut dyn Env) -> Result<[u8; 32], u32> {
     let mut entropy = [0u8; 32];
     let mut challenge = [0u8; 16];
@@ -423,39 +370,39 @@ pub fn eap_authenticate(axi: &mut Axi, c: &Credential, env: &mut dyn Env) -> Res
         return Err(JOIN_HANDSHAKE_TIMEOUT);
     }
     let unix = env.unix_time();
-    let (mem, size) = env.tls_memory();
-    let tls = BearTls::open(mem, size, c, &entropy, unix);
+    // SAFETY: it is lent to this join alone.
+    let tls = session(unsafe { &mut *env.tls_memory() }, c, &entropy, unix);
     wipe(&mut entropy);
     // An authority that is not a CA, a client key that cannot be read, or no
     // clock: nothing a server could fix.
     let mut tls = tls.ok_or(JOIN_SERVER_REFUSED)?;
-    let state = match c.method {
-        METHOD_PEAP => eap::Eap::peap(c.outer_identity(), c.identity, c.password, challenge, c.flags & FLAG_BINDING != 0),
-        _ => eap::Eap::tls(c.identity),
-    };
-    wipe(&mut challenge);
     let slot = env.eap_slot();
-    *slot = Some(state.ok_or(JOIN_SIGN_IN_REFUSED)?);
-    let result = exchange(axi, slot.as_mut().unwrap(), &mut tls, c.method == METHOD_TLS);
+    begin(slot, c, challenge);
+    wipe(&mut challenge);
+    let result = match slot {
+        Some(state) => exchange(axi, state, &mut tls, c.method == METHOD_TLS),
+        None => Err(JOIN_SIGN_IN_REFUSED),
+    };
     *env.eap_slot() = None;
     drop(tls);
     result
 }
 
-/// BearSSL's error for a fatal alert the server sent (BR_ERR_RECV_FATAL_ALERT
-/// plus the alert).
+/// What a session's error (`Session::error`) has added for a fatal alert that
+/// the server sent.
 const RECEIVED_ALERT: i32 = 256;
 
 /// Whether a TLS error is the server refusing the client's certificate: a
 /// fatal bad_certificate, unsupported_certificate, certificate_revoked,
 /// certificate_expired, certificate_unknown, unknown_ca or access_denied
 /// alert from it (RFC 5246 7.2.2). Radio's own refusal of the server's
-/// certificate is a BR_ERR_X509_* error, never a received alert.
+/// certificate is an alert of its own, never a received one.
 pub fn client_certificate_refused(error: i32) -> bool {
     matches!(error - RECEIVED_ALERT, 42..=46 | 48 | 49)
 }
 
-fn exchange(axi: &mut Axi, state: &mut eap::Eap, tls: &mut BearTls, client_certificate: bool) -> Result<[u8; 32], u32> {
+#[inline(never)]
+fn exchange(axi: &mut Axi, state: &mut eap::Eap, tls: &mut Session, client_certificate: bool) -> Result<[u8; 32], u32> {
     let mut frame = [0u8; 1536];
     let mut out = [0u8; 4 + eap::PACKET_MAX];
     let start_frame = eap::eapol_header(true, 0);

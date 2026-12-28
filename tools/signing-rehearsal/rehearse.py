@@ -17,8 +17,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "image/packages"), str(ROOT / "tools")]
+sys.path[:0] = [str(ROOT / "image/packages"), str(ROOT / "tools"), str(ROOT / "services/crypto")]
 import build as packages  # noqa: E402
+import build_crypto  # noqa: E402
 import ota_bundle  # noqa: E402
 import sign  # noqa: E402
 
@@ -62,24 +63,17 @@ def raw_signature(pem, message):
     return der, sign.der_to_raw(der)
 
 
-def crypto():
-    """What the verifier uses of BearSSL, for this Mac, as system/package-manager/test_verify.sh builds them."""
-    out = ROOT / "build/tests/signing"
-    if not (out / "libpackagecrypto.a").is_file():
-        subprocess.run(["bash", ROOT / "system/package-manager/test_verify.sh"], check=True, stdout=subprocess.DEVNULL)
-    return out
-
-
 def gate(name, shader_key_rs, package_keys_rs):
     out = W / "gates" / name
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    rustc, lib = os.environ.get("HOST_RUSTC", "rustc"), crypto()
+    rustc = os.environ.get("HOST_RUSTC", "rustc")
+    linked = build_crypto.flags(ROOT, rustc, "-O", "-Cpanic=abort")
     env = {**os.environ, "SHADER_KEY_RS": str(shader_key_rs), "VIOLET_PACKAGE_KEYS_RS": str(package_keys_rs)}
     subprocess.run([rustc, "--edition=2021", "-O", "-Awarnings", "--crate-type=rlib", "--crate-name=verify", "-Cpanic=abort",
-                    ROOT / "system/package-manager/verify.rs", "--out-dir", out], check=True, env=env)
+                    *linked, ROOT / "system/package-manager/verify.rs", "--out-dir", out], check=True, env=env)
     subprocess.run([rustc, "--edition=2021", "-O", "-Awarnings", "-Cpanic=abort", ROOT / "tools/signing-rehearsal/gate.rs",
-                    "-o", out / "gate", "-L", out, "-L", lib, "-lstatic=packagecrypto"], check=True, env=env)
+                    "-o", out / "gate", "-L", out, *linked], check=True, env=env)
 
     def ask(mode, data, *extra):
         path = out / "input"

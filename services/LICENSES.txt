@@ -1,0 +1,142 @@
+Outside code in VioletOS's services: Radio, Bluetooth, the Sentinel, Storage, the Open Runtime and the
+checks of the system and its packages. Each part keeps its licence.
+
+
+The MIT licence
+---------------
+Storage's AES (services/storage/crypt/aes.rs) is a port of BearSSL's:
+  Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
+
+Rust libraries (crates.io), as services/crypto/crates.json and services/radio/build_ip.py name them:
+  aes-0.9.4: Copyright (c) 2018-2024 The RustCrypto Project Developers; Copyright (c) 2018 Artyom Pavlov
+  base16ct-1.0.0: Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c) 2022-2025 The RustCrypto Project Developers
+  bitflags-1.3.2: Copyright (c) 2014 The Rust Project Developers
+  block-buffer-0.12.3: Copyright (c) 2018-2025 The RustCrypto Project Developers
+  byteorder-1.5.1: Copyright (c) 2015 Andrew Gallant
+  cfg-if-1.0.5: Copyright (c) 2014 Alex Crichton
+  cipher-0.5.3: Copyright (c) 2016-2025 RustCrypto Developers
+  cmov-0.5.4: Copyright (c) 2022-2026 The RustCrypto Project Developers
+  const-oid-0.10.3: Copyright (c) 2020-2026 The RustCrypto Project Developers
+  cpubits-0.1.1: Copyright (c) 2023-2026 The RustCrypto Project Developers
+  crypto-bigint-0.7.12: Copyright (c) 2021-2026 The RustCrypto Project Developers
+  crypto-common-0.2.2: Copyright (c) 2021-2026 RustCrypto Developers
+  ctutils-0.4.9: Copyright (c) 2025-2026 The RustCrypto Project Developers
+  der-0.8.3: Copyright (c) 2020-2026 The RustCrypto Project Developers
+  digest-0.11.3: Copyright (c) 2017-2025 RustCrypto Developers; Copyright (c) 2017 Artyom Pavlov
+  ecdsa-0.17.1: Copyright (c) 2018-2026 RustCrypto Developers
+  elliptic-curve-0.14.3: Copyright (c) 2020-2026 RustCrypto Developers
+  ff-0.14.0: Copyright (c) 2017 Sean Bowe
+  ghash-0.6.0: Copyright (c) 2019-2026 The RustCrypto Project Developers
+  group-0.14.0
+  hash32-0.3.1: Copyright (c) 2018 Jorge Aparicio
+  heapless-0.9.4: Copyright (c) 2017 Jorge Aparicio
+  hkdf-0.13.0: Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 RustCrypto Developers
+  hmac-0.13.0: Copyright (c) 2017 Artyom Pavlov
+  hybrid-array-0.4.16: Copyright (c) 2022-2026 The RustCrypto Project Developers
+  inout-0.2.6: Copyright (c) 2022-2025 The RustCrypto Project Developers; Copyright (c) 2022 Artyom Pavlov
+  num-traits-0.2.19: Copyright (c) 2014 The Rust Project Developers
+  p256-0.14.0: Copyright (c) 2020-2026 RustCrypto Developers
+  p384-0.14.0: Copyright (c) 2020-2021 RustCrypto Developers
+  polyval-0.7.3: Copyright (c) 2019-2026 The RustCrypto Project Developers
+  primefield-0.14.0: Copyright (c) 2024-2026 RustCrypto Developers
+  primeorder-0.14.0: Copyright (c) 2020-2023 RustCrypto Developers
+  rand_core-0.10.1: Copyright (c) 2018-2026 The Rand Project Developers
+  rfc6979-0.6.0: Copyright (c) 2018-2026 RustCrypto Developers
+  sec1-0.8.1: Copyright (c) 2021-2026 The RustCrypto Project Developers
+  sha1-0.11.0: Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
+  sha2-0.11.3: Copyright (c) 2016-2026 The RustCrypto Project Developers; Copyright (c) 2016 Artyom Pavlov; Copyright (c) 2009-2013 Mozilla Foundation; Copyright (c) 2006-2009 Graydon Hoare
+  signature-3.0.0: Copyright (c) 2018-2026 RustCrypto Developers
+  stable_deref_trait-1.2.1: Copyright (c) 2017 Robert Grosse
+  typenum-1.20.1: Copyright (c) 2014 Paho Lurie-Gregg
+  universal-hash-0.6.1: Copyright (c) 2019-2025 RustCrypto Developers
+  wnaf-0.14.1: Copyright (c) 2026 RustCrypto Developers; Copyright (c) 2018-2025 `group` crate developers
+  zeroize-1.9.2: Copyright (c) 2018-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+managed-0.8.0
+-------------
+Copyright (C) 2017 whitequark@whitequark.org
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+smoltcp-0.14.0
+--------------
+Copyright (C) smoltcp contributors
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+subtle-2.6.1
+------------
+Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
+Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
+IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

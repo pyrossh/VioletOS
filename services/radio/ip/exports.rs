@@ -1,5 +1,6 @@
-//! The network by name, for the rest of Radio: tls.c, and the Rust of either handset (wlan/ of the
-//! Moto G Play, radio.rs and wpa.rs of the Moto G Pure), which has the other side of `Outside`.
+//! The network by name, for the rest of Radio on either handset (wlan/ of the Moto G Play, radio.rs and
+//! wpa.rs of the Moto G Pure), which has the other side of `Outside`.
+use super::super::tls::{self, https};
 use super::cellular::Bearer;
 use super::clat::Clat;
 use super::page::Page;
@@ -31,7 +32,7 @@ extern "C" {
     fn radio_random(out: *mut u8, bytes: usize) -> i32;
     fn radio_monotonic_ms() -> u32;
     fn station_wpa_poll();
-    fn guest_https(out: *mut u8) -> i32;
+    fn radio_unix_time() -> u32;
     #[cfg(fogona_wide_sockets)]
     fn radio_l3_ready() -> i32;
     #[cfg(fogona_wide_sockets)]
@@ -173,27 +174,29 @@ unsafe extern "C" fn station_net_phone_time(out: *mut u32) -> i32 {
     }
     time.is_some() as i32
 }
+/// What the HTTPS goes over.
+struct Connection;
+impl https::Line for Connection {
+    fn read(&mut self, out: &mut [u8]) -> Option<usize> {
+        net().read(out)
+    }
+    fn write(&mut self, bytes: &[u8]) -> Option<usize> {
+        net().write(bytes)
+    }
+}
 /// Fetch a UUID over HTTPS: Radio's test that everything works.
 #[no_mangle]
 unsafe extern "C" fn station_net_uuid(out: *mut u8) -> i32 {
-    // tls.c comes back here for every read and write.
-    let good = net().call(b"www.uuidgenerator.net") && guest_https(out) != 0;
+    let mut seed = [0; 32];
+    let ready = net().call(https::HOST.as_bytes()) && radio_random(seed.as_mut_ptr(), seed.len()) == 0;
+    // Nobody signs in to a network meanwhile.
+    let uuid = if ready { https::uuid(&mut Connection, &mut *tls::shared(), https::ROOT, &seed, radio_unix_time().into()) } else { None };
+    tls::wipe(&mut seed);
     net().hang_up();
-    good as i32
-}
-
-// What tls.c talks through.
-#[no_mangle]
-unsafe extern "C" fn tunnel_read(_: *mut core::ffi::c_void, out: *mut u8, bytes: usize) -> i32 {
-    net().read(core::slice::from_raw_parts_mut(out, bytes)).map_or(-1, |bytes| bytes as i32)
-}
-#[no_mangle]
-unsafe extern "C" fn tunnel_write(_: *mut core::ffi::c_void, bytes: *const u8, length: usize) -> i32 {
-    net().write(core::slice::from_raw_parts(bytes, length)).map_or(-1, |bytes| bytes as i32)
-}
-#[no_mangle]
-unsafe extern "C" fn radio_entropy(seed: *mut u8) -> i32 {
-    (radio_random(seed, 32) == 0) as i32
+    if let Some(uuid) = uuid {
+        out.cast::<[u8; 36]>().write(uuid);
+    }
+    uuid.is_some() as i32
 }
 
 #[no_mangle]

@@ -30,7 +30,8 @@ import time
 from typing import Callable
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "services/radio"))
+sys.path[:0] = [str(REPO / "services/radio"), str(REPO / "services/crypto")]
+import build_crypto
 import build_ip
 REPO_REAL = REPO.resolve()
 HOST_SYSTEM = os.uname().sysname
@@ -59,7 +60,7 @@ NOT_HOST_TESTS = (
     "services/radio/test_ip_live.py",  # Radio's network on the Internet, through libslirp (make test-moto-ip-live)
     "targets/moto-g-pure/test_supplicant.py",  # needs hostap's sources, a download (make test-wpa)
     "system/package-manager/test_signed_boot.py",  # boots QEMU (make test-packages)
-    "services/radio/test_tls.py",  # needs BearSSL's source from an image build (make test-radio-tls)
+    "services/radio/test_tls.py",  # started below, as its own step
     "benchmarks/",  # apps that models wrote in benchmark runs, kept as results
 )
 SYSTEM_INCLUDE_PREFIXES = (
@@ -832,67 +833,9 @@ class CompileCAS:
         return True, "", False
 
 
-def ensure_bearssl() -> Path:
-    """Ensure `build/sel4/bearssl-0.6/src` is unpacked safely under lock."""
-    dest = REPO / "build/sel4/bearssl-0.6"
-    if (dest / "src").is_dir():
-        return dest
-    sel4_build_dir = REPO / "kernel/sel4"
-    if str(sel4_build_dir) not in sys.path:
-        sys.path.insert(0, str(sel4_build_dir))
-    import build as sel4_build  # noqa: E402
-    sel4_build.source(sel4_build.BEARSSL, dest)
-    if not (dest / "src").is_dir():
-        raise RuntimeError(f"BearSSL sources missing at {dest}")
-    return dest
-
-
-def bearssl_pkg_items(src: Path) -> list[tuple[Path, list[str]]]:
-    """What services/radio/bearssl.rs calls for SHA-256 and `p256`: files and flags."""
-    flags = ["-O2", "-I", str(src / "inc"), "-I", str(src / "src")]
-    files: list[Path] = []
-    files.extend(sorted((src / "src/int").glob("i31_*.c")))
-    files.append(src / "src/int/i32_div32.c")
-    files.extend(sorted((src / "src/codec").glob("*.c")))
-    files.append(src / "src/hash/sha2small.c")
-    files.extend([
-        src / "src/ec/ecdsa_i31_vrfy_raw.c",
-        src / "src/ec/ecdsa_i31_bits.c",
-        src / "src/ec/ec_p256_m31.c",
-    ])
-    files.extend(sorted((src / "src/ec").glob("ec_secp*.c")))
-    return [(f, flags) for f in files]
-
-
-def bearssl_pairing_items(src: Path) -> list[tuple[Path, list[str]]]:
-    """What tools/shield-trainer/test_pairing.sh builds: SHA-256, `p256` and `p256_der`."""
-    flags = ["-O2", "-I", str(src / "inc"), "-I", str(src / "src")]
-    files: list[Path] = []
-    files.extend(sorted((src / "src/int").glob("i31_*.c")))
-    files.append(src / "src/int/i32_div32.c")
-    files.extend(sorted((src / "src/codec").glob("*.c")))
-    files.extend([
-        src / "src/hash/sha2small.c",
-        src / "src/ec/ecdsa_i31_vrfy_asn1.c",
-        src / "src/ec/ecdsa_i31_vrfy_raw.c",
-        src / "src/ec/ecdsa_i31_bits.c",
-        src / "src/ec/ecdsa_atr.c",
-        src / "src/ec/ec_prime_i31.c",
-    ])
-    files.extend(sorted((src / "src/ec").glob("ec_secp*.c")))
-    return [(f, flags) for f in files]
-
-
-def bearssl_wifitls_items(src: Path) -> list[tuple[Path, list[str]]]:
-    """Source/flag list matching tests/integration/run.sh libwifitls.a."""
-    bear_flags = ["-O2", "-I", str(src / "inc"), "-I", str(src / "src")]
-    adapter_flags = ["-O2", "-Wall", "-Wextra", "-I", str(src / "inc")]
-    files = [f for f in sorted((src / "src").glob("*/*.c")) if f.is_file()]
-    files += [f for f in sorted((src / "src").glob("*.c")) if f.is_file()]
-    items = [(f, bear_flags) for f in files]
-    items.append((REPO / "targets/moto-g-pure/eap_tls_bearssl.c", adapter_flags))
-    items.append((REPO / "tests/integration/radio/eap_server.c", adapter_flags))
-    return items
+def crypto_flags(rustc_bin: Path) -> list[str]:
+    """What a rustc command adds for the phone's cryptography (services/crypto), built for this computer once."""
+    return build_crypto.flags(REPO, rustc_bin, "-O")
 
 
 def ensure_wifi_pki(pki: Path) -> None:
@@ -945,30 +888,17 @@ def ensure_wifi_pki(pki: Path) -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def integration_prep(out: Path, cas: CompileCAS, cc_bin: str, jobs: int) -> None:
-    """Prepare BearSSL libraries, fixtures, and Wi-Fi PKI for integration tests."""
+def integration_prep(out: Path) -> None:
+    """Prepare fixtures and Wi-Fi PKI for integration tests."""
     out.mkdir(parents=True, exist_ok=True)
-    src = ensure_bearssl()
-    tasks = {
-        "libpackagecrypto.a": bearssl_pkg_items(src),
-        "libwifitls.a": bearssl_wifitls_items(src),
-    }
-
-    def run_archive(name: str, items: list[tuple[Path, list[str]]]) -> None:
-        ok, err, _ = cas.archive_c(cc_bin, items, out / name, max_workers=max(2, jobs // 4))
-        if not ok:
-            raise RuntimeError(f"integration-prep {name} failed:\n{err}")
 
     def gen_fixtures() -> None:
         fx = out / "fixtures"
         shutil.rmtree(fx, ignore_errors=True)
         subprocess.run([sys.executable, str(REPO / "tools/test_ota_bundle.py"), "--fixtures", str(fx)], check=True)
 
-    with ThreadPoolExecutor(min(7, jobs)) as pool:
-        futs = [pool.submit(run_archive, n, items) for n, items in tasks.items()]
-        futs.append(pool.submit(ensure_wifi_pki, out / "pki"))
-        futs.append(pool.submit(gen_fixtures))
-        for f in futs:
+    with ThreadPoolExecutor(2) as pool:
+        for f in [pool.submit(ensure_wifi_pki, out / "pki"), pool.submit(gen_fixtures)]:
             f.result()
 
 
@@ -1252,28 +1182,14 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         return True, ""
 
     dag.add("prep:wrappers", write_generated_wrappers, priority=0)
-    dag.add("prep:bearssl", lambda: (bool(ensure_bearssl()), ""), priority=0)
+    def crypto() -> list[str]:
+        return crypto_flags(rustc_bin)
 
-    # --- BearSSL shared static archives & integration PKI ---
+    # Those that need it wait here rather than each for the lock.
+    dag.add("prep:crypto", lambda: (bool(crypto()), ""), priority=0)
+
+    # --- Integration PKI ---
     int_out = REPO / "build/tests/integration"
-    pkg_archive = int_out / "libpackagecrypto.a"
-    pairing_archive = REPO / "build/tests/frontier/pairing/libpairingcrypto.a"
-
-    dag.add(
-        "prep:libpackagecrypto",
-        lambda: cas.archive_c(cc_bin, bearssl_pkg_items(ensure_bearssl()), pkg_archive, max_workers=max(4, jobs // 4))[:2],
-        deps=["prep:bearssl"], priority=1,
-    )
-    dag.add(
-        "prep:libpairingcrypto",
-        lambda: cas.archive_c(cc_bin, bearssl_pairing_items(ensure_bearssl()), pairing_archive, max_workers=max(4, jobs // 4))[:2],
-        deps=["prep:bearssl"], priority=2,
-    )
-    dag.add(
-        "prep:libwifitls",
-        lambda: cas.archive_c(cc_bin, bearssl_wifitls_items(ensure_bearssl()), int_out / "libwifitls.a", max_workers=max(4, jobs // 2))[:2],
-        deps=["prep:bearssl"], priority=1,
-    )
     def gen_wifi_pki(pki: Path) -> tuple[bool, str]:
         ensure_wifi_pki(pki)
         return True, ""
@@ -1301,12 +1217,12 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ok, err, _ = cas.compile_rustc(
             rustc_bin,
             ["--edition=2021", "-O", "--crate-type=rlib", "--crate-name", "violet_verify",
-             "system/package-manager/verify.rs", "-L", str(pkg_archive.parent), "-l", "static=packagecrypto"],
+             "system/package-manager/verify.rs", *crypto()],
             int_out / "libviolet_verify.rlib", cwd=REPO, extra_env=env, cc_bin=cc_bin, mode=0o644,
         )
         return ok, err
 
-    dag.add("compile:libviolet_verify", compile_verify_rlib, deps=["prep:libpackagecrypto", "prep:fx:integration"], priority=1)
+    dag.add("compile:libviolet_verify", compile_verify_rlib, deps=["prep:crypto", "prep:fx:integration"], priority=1)
 
     # The page64 build is also the one with the mesh draws of a Vulkan image (tests/integration/run.sh).
     vulkan = ["fogona_vulkan", "fogona_gpu_governor", "fogona_gpu_rate_diag", "gpu_async_meter"]
@@ -1320,9 +1236,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                 ok, err, _ = cas.compile_rustc(
                     rustc_bin,
                     ["--edition=2021", "--test", "-O", *ep, "tests/integration/main.rs",
-                     "-L", str(int_out),
-                     "-l", "static=packagecrypto", "-l", "static=wifitls",
-                     "--extern", f"violet_verify={int_out / 'libviolet_verify.rlib'}"],
+                     *crypto(), "--extern", f"violet_verify={int_out / 'libviolet_verify.rlib'}"],
                     outp, cwd=REPO, extra_env=env, cc_bin=cc_bin, mode=0o755,
                 )
                 return ok, err
@@ -1331,7 +1245,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         dag.add(
             cname,
             make_comp(extra, bin_path),
-            deps=["compile:libviolet_verify", "prep:libwifitls"],
+            deps=["compile:libviolet_verify"],
             priority=1,
         )
         dag.add(
@@ -1343,44 +1257,49 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
             priority=1,
         )
 
-    # --- BearSSL downstream host tests ---
+    # --- Host tests of what checks signatures ---
     add_rustc_test(
         dag, cas, rustc_bin, cc_bin, "verify_test", REPO / "system/package-manager/verify.rs",
         REPO / "build/tests/signing/verify_test",
-        extra_flags=["-L", str(pkg_archive.parent), "-l", "static=packagecrypto"],
+        extra_flags=crypto,
         env_builder=lambda: {
             "VIOLET_PACKAGE_KEYS_RS": str((REPO / "build/tests/signing/fixtures/package_keys.rs").resolve()),
             "VPK_FIXTURES": str(REPO / "build/tests/signing/fixtures"),
         },
-        deps=["prep:libpackagecrypto", "prep:fx:signing"], priority=5,
+        deps=["prep:crypto", "prep:fx:signing"], priority=5,
     )
     add_rustc_test(
         dag, cas, rustc_bin, cc_bin, "ota_manifest_test", REPO / "system/package-manager/test_ota.rs",
         REPO / "build/tests/ota/manifest_test",
-        extra_flags=["-L", str(pkg_archive.parent), "-l", "static=packagecrypto"],
+        extra_flags=crypto,
         env_builder=lambda: {
             "VIOLET_PACKAGE_KEYS_RS": str((REPO / "build/tests/ota/fixtures/package_keys.rs").resolve()),
             "OTA_FIXTURES": str(REPO / "build/tests/ota/fixtures"),
         },
-        deps=["prep:libpackagecrypto", "prep:fx:ota"], priority=5,
+        deps=["prep:crypto", "prep:fx:ota"], priority=5,
     )
     add_rustc_test(
         dag, cas, rustc_bin, cc_bin, "boot_verified_test", REPO / "boot/loader/test_verified.rs",
         REPO / "build/tests/bootchain/verified_test",
-        extra_flags=["-L", str(pkg_archive.parent), "-l", "static=packagecrypto"],
+        extra_flags=crypto,
         env_builder=lambda: {
             "VIOLET_PACKAGE_KEYS_RS": str((REPO / "build/tests/bootchain/fixtures/package_keys.rs").resolve()),
             "BOOT_FIXTURES": str(REPO / "build/tests/bootchain/fixtures"),
         },
-        deps=["prep:libpackagecrypto", "prep:fx:bootchain"], priority=5,
+        deps=["prep:crypto", "prep:fx:bootchain"], priority=5,
     )
     add_rustc_test(
         dag, cas, rustc_bin, cc_bin, "pairing_test", REPO / "tools/shield-trainer/test_pairing.rs",
         REPO / "build/tests/frontier/pairing/pairing_test",
-        extra_flags=["-L", str(pairing_archive.parent), "-l", "static=pairingcrypto"],
+        extra_flags=crypto,
         env_builder=lambda: {"VSP1_FIXTURES": str(REPO / "build/tests/frontier/pairing/vectors.txt")},
-        deps=["prep:libpairingcrypto", "prep:fx:pairing"], priority=5,
+        deps=["prep:crypto", "prep:fx:pairing"], priority=5,
     )
+    # The cryptography itself (services/crypto) and, on it, Radio's TLS client against OpenSSL.
+    add_rustc_test(dag, cas, rustc_bin, cc_bin, "crypto", REPO / "services/crypto/lib.rs", REPO / "build/tests/crypto",
+                   extra_flags=lambda: build_crypto.libraries(REPO, rustc_bin, "-O"), deps=["prep:crypto"], priority=5)
+    dag.add("py:radio_tls", lambda: run_cmd([py, "services/radio/test_tls.py"], env={"HOST_RUSTC": os.path.abspath(rustc_bin)}),
+            deps=["prep:crypto"], priority=3)
 
     # --- Long-tail / high-priority tests started immediately at t=0 ---
     add_rustc_test(
@@ -1490,7 +1409,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     dag.add(
         "py:check_aarch64",
         lambda: run_cmd([py, "services/check_aarch64.py", "--if-available"], env={"HOST_RUSTC": os.path.abspath(rustc_bin)}),
-        deps=["prep:bearssl"], priority=2,
+        priority=2,
     )
 
     # Capability formal verifier & live mutation tests.
@@ -1515,11 +1434,12 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
                 "#[no_mangle] pub extern \"C\" fn component_main(identity:u32){let _=identity;process::run()}\n"
             ).encode(),
         )
+        linked = build_crypto.flags(REPO, rustc_bin)
         with ThreadPoolExecutor(3) as pool:
             res = list(pool.map(
                 lambda spec: cas.compile_rustc(
                     rustc_bin,
-                    ["--edition=2021", "--crate-type=lib", "--emit=metadata", "--target=aarch64-unknown-none", "-Cpanic=abort", *spec[0], str(open_dir / "open.rs")],
+                    ["--edition=2021", "--crate-type=lib", "--emit=metadata", "--target=aarch64-unknown-none", "-Cpanic=abort", *linked, *spec[0], str(open_dir / "open.rs")],
                     open_dir / f"open{spec[1]}.rmeta", cwd=REPO,
                     extra_env={"VIOLET_GLYPHS_RS": str((open_dir / "glyphs.rs").resolve())},
                     cc_bin=cc_bin, mode=0o644,
@@ -1590,7 +1510,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     # Radio's network (services/radio/ip), with the library it is over compiled the same way.
     def network() -> list[str]:
         checks = "-Cdebug-assertions=on"
-        return [checks, *build_ip.flags(REPO, rustc_bin, "-O", checks)]
+        return [checks, *build_ip.flags(REPO, rustc_bin, "-O", checks), *build_crypto.flags(REPO, rustc_bin, "-O", checks)]
 
     add_rustc_test(dag, cas, rustc_bin, cc_bin, "radio_ip", REPO / "services/radio/ip/tests/host.rs", REPO / "build/tests/radio-ip",
                    extra_flags=network, priority=10)
@@ -1638,7 +1558,7 @@ def main() -> None:
     parser.add_argument("--rustc", default=None)
     parser.add_argument("--cargo", default=None)
     parser.add_argument("--cc", default=None)
-    parser.add_argument("--integration-prep", type=Path, default=None, help="Prepare integration BearSSL/PKI/fixtures in OUT")
+    parser.add_argument("--integration-prep", type=Path, default=None, help="Prepare integration PKI/fixtures in OUT")
     parser.add_argument("--cas-rustc", type=Path, default=None, metavar="DEST", help="Compile with CAS into DEST (args after --)")
     parser.add_argument("rest", nargs=argparse.REMAINDER)
     options = parser.parse_args()
@@ -1647,7 +1567,7 @@ def main() -> None:
     cas = CompileCAS()
 
     if options.integration_prep is not None:
-        integration_prep(options.integration_prep, cas, cc_bin, options.jobs)
+        integration_prep(options.integration_prep)
         return
 
     if options.cas_rustc is not None:

@@ -1,8 +1,10 @@
-//! Radio's network on the Internet (make test-moto-ip-live): the shipped sources, tls.c among
-//! them, with libslirp as the Wi-Fi network they join, and the computer's own beyond it.
+//! Radio's network on the Internet (make test-moto-ip-live): the shipped sources, the TLS
+//! client among them, with libslirp as the Wi-Fi network they join, and the computer's own beyond it.
 #![allow(dead_code)]
 #[path = "../mod.rs"]
 mod ip;
+#[path = "../../tls/mod.rs"]
+mod tls;
 
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -108,7 +110,7 @@ extern "C" fn came(index: c_int, files: *mut c_void) -> c_int {
     EVENTS.iter().filter(|(_, ours)| came & ours != 0).fold(0, |all, (theirs, _)| all | theirs)
 }
 
-// The rest of Radio, as exports.rs and tls.c call it.
+// The rest of Radio, as exports.rs calls it.
 #[no_mangle]
 extern "C" fn radio_monotonic_ms() -> u32 {
     (nanoseconds() / 1_000_000) as u32

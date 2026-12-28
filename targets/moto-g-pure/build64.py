@@ -150,7 +150,7 @@ def link_loader(out, work, kernel_elf, cores=None):
     numbers = [f"--defsym={name}={value:#x}" for name, value in
                {"KERNEL_STAGE": KERNEL_STAGE, "ROOT_PA": ROOT_PA, "ROOT_BYTES": ROOT_BYTES, "TABLES_PA": TABLES_PA}.items()]
     run([ld, "--gc-sections", "-z", "max-page-size=4096", *numbers, "-T", REPO / "boot/loader/loader64.ld",
-         "loader-loader64.S.o", "loader-payload.S.o", out / "loader.a", out / "packages/strings.o", saved["crypto"], "-o", "loader.elf"])
+         "loader-loader64.S.o", "loader-payload.S.o", out / "loader.a", out / "packages/strings.o", "-o", "loader.elf"])
     run([objcopy, "-O", "binary", "loader.elf", "Image"])
     image = (work / "Image").read_bytes()
     loader_symbols = qemu64.symbols(nm, work / "loader.elf")
@@ -246,11 +246,11 @@ def build(out, stock_path, probe_stage=None):
     from sign import config as signing_config, write_keys, summary as sign_summary, DEVELOPER_KEY_ID
     signer = signing_config(REPO, "moto")
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out))
-    sys.path.insert(0, str(REPO / "services/radio"))
-    from build_tls import build as build_crypto
-    crypto = build_crypto(REPO, out, common)[1]
+    sys.path.insert(0, str(REPO / "services/crypto"))
+    import build_crypto
+    crypto = build_crypto.flags(REPO, rustc)
     rust = stack.rust_flags(rustc, boards.load("xt2163dl"))
-    run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
+    run(rust + [*crypto, "--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     # The display engine's IOMMU table (engine.rs).
     run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/supervisor/m4u.rs", "-o", "m4u.o"])
     if DEVELOPER_KEY_ID in signer.keys:
@@ -263,7 +263,7 @@ def build(out, stock_path, probe_stage=None):
     if probe_stage is not None:
         history += ["--cfg", "fastboot_at"]
         os.environ["VIOLET_PROBE64_STAGE"] = str(probe_stage)
-    run([*history, "--cfg", "loader_trace", REPO / "boot/loader/loader.rs", "-o", "loader.a"])
+    run([*history, *crypto, "--cfg", "loader_trace", REPO / "boot/loader/loader.rs", "-o", "loader.a"])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(
         run, rust, cc, incs, out, "xt2163dl", options, {"VIOLET_DEVELOPER_KEY_RS": str(out / "developer_key.rs")})
@@ -271,7 +271,7 @@ def build(out, stock_path, probe_stage=None):
                                  ". = ALIGN(4096); writable_start = .; *(.data*) *(.got*) *(.bss*) *(COMMON) image_end = .; } "
                                  "/DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }")
     run([ld, "--gc-sections", "-z", "max-page-size=4096", "-T", "root.ld", "supervisor-entry.o", "supervisor.o", "packages/strings.o",
-         "catalog.o", "root-history.a", "package-verify.o", "m4u.o", crypto,
+         "catalog.o", "root-history.a", "package-verify.o", "m4u.o", *build_crypto.files(REPO, rustc),
          "-o", "root.elf"])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])
     root = (out / "root.bin").read_bytes()
@@ -279,8 +279,8 @@ def build(out, stock_path, probe_stage=None):
     if len(root) > ROOT_BYTES - 8192:
         sys.exit(f"root.bin is {len(root)} bytes: under 8192 bytes would be left for the root task's stack")
     print(sign_summary(signer))
-    # What link_loader needs: the flags, and the supervisor's BearSSL, which the loader checks signatures with.
-    (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc), "crypto": str(crypto)}) + "\n")
+    # What link_loader needs.
+    (out / "loader.json").write_text(json.dumps({"defines": defines, "cc": str(cc)}) + "\n")
 
     # The open apps (the handset's set), gzip in the ramdisk.
     from build_initfs import main as build_initfs

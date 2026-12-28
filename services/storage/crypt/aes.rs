@@ -5,7 +5,7 @@
 //! applications to cryptology", eprint 2009/191).
 //!
 //! This is a port of the `aes_ct` implementation of BearSSL 0.6 (Thomas
-//! Pornin, MIT licence) from C. The host tests check it against FIPS-197
+//! Pornin, MIT licence: services/LICENSES.txt) from C. The host tests check it against FIPS-197
 //! appendix C.3 and the whole S-box against the field arithmetic.
 use super::sha::{wipe, wipe_words};
 use core::sync::atomic::{AtomicBool, Ordering};

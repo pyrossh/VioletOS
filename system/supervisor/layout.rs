@@ -107,8 +107,9 @@ pub const STORAGE_STACK_PAGES: u64 = 32;
 /// Its cipher scratch (services/storage/crypt/mod.rs SCRATCH, DATA_BATCH).
 pub const STORAGE_SCRATCH: u64 = 0x0280_0000;
 pub const STORAGE_SCRATCH_PAGES: u64 = 4;
+/// Radio's: signing in to an 802.1X network with a TLS client certificate can take 43 KiB.
 pub const RADIO_STACK_TOP: u64 = 0x0260_0000;
-pub const RADIO_STACK_PAGES: u64 = 8;
+pub const RADIO_STACK_PAGES: u64 = 16;
 /// Every other service's, clear of the private memory at PRIVATE.
 pub const SERVICE_STACK_TOP: u64 = 0x02a0_0000;
 /// Zeroed memory of a service's own: Audio's recording, Display's consent snapshot, a heap.
@@ -270,7 +271,7 @@ pub const PM_PANIC_MAGIC: u32 = 0x434e_4150;
 
 // ---- The network bridge, Bluetooth, the file bridge ----
 /// 1 MiB of private heap each for the first two (the resolver's whole table and one request; the
-/// Bluetooth host, whose last 64 KiB are its stack: BearSSL's P-256).
+/// Bluetooth host, whose last 64 KiB are its stack).
 pub const HEAP_BYTES: u64 = 0x10_0000;
 pub const BT_HEAP_BYTES: u64 = 0xf_0000;
 pub const WINDOW: u64 = 0x0930_0000;

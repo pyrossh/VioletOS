@@ -11,7 +11,7 @@ use crate::radio::credential::{self, Credential};
 use crate::radio::join::{self, Env, Method};
 use crate::radio::passive_scan::{AccessPoint, Results};
 use crate::radio::wlan_axi::Axi;
-use crate::radio::{eap, radio_io};
+use crate::radio::{eap, radio_io, tls};
 use crate::world::serve_through_runtime;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -46,7 +46,7 @@ fn scanned(bssid: [u8; 6], rsn: &[u8], extra: &[u8]) -> AccessPoint {
 struct TestEnv {
     randoms: VecDeque<[u8; 32]>,
     counter: u8,
-    tls: Vec<u64>,
+    tls: Box<tls::Buffers>,
     unix: u64,
     eap: Option<eap::Eap>,
     handed: Option<([u8; 32], Option<[u8; 16]>, AccessPoint)>,
@@ -64,7 +64,7 @@ impl TestEnv {
         TestEnv {
             randoms: VecDeque::new(),
             counter: 0,
-            tls: vec![0u64; 8192],
+            tls: Box::new(tls::Buffers::new()),
             unix: now,
             eap: None,
             handed: None,
@@ -91,8 +91,8 @@ impl Env for TestEnv {
         out[0] &= 0x7f;
         true
     }
-    fn tls_memory(&mut self) -> (*mut u8, usize) {
-        (self.tls.as_mut_ptr() as *mut u8, self.tls.len() * 8)
+    fn tls_memory(&mut self) -> *mut tls::Buffers {
+        &mut *self.tls
     }
     fn unix_time(&mut self) -> u64 {
         self.unix

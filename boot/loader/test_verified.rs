@@ -1,14 +1,12 @@
 //! Host tests for the loader's verified-boot check (verified.rs) with the
-//! real BearSSL built for the host and manifests signed through openssl by
+//! cryptography the loader has (services/crypto) and manifests signed through openssl by
 //! tools/test_boot_manifest.py. Run by test_verified.sh (from `make test-unit`).
 include!(env!("VIOLET_PACKAGE_KEYS_RS"));
 #[path = "verified.rs"]
 mod verified;
 use verified::{check, handoff_floor, Refusal, Verified, MANIFEST, SIGNED};
 
-#[path = "../../services/radio/bearssl.rs"]
-mod bearssl;
-use bearssl::{p256, sha256};
+use crypto::{p256, sha256};
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/{name}", std::env::var("BOOT_FIXTURES").unwrap())).unwrap()
 }

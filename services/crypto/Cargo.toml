@@ -1,0 +1,24 @@
+# What lib.rs uses, for `python3 tools/crates.py services/crypto`, which writes crates.json from
+# this. The builds read crates.json, and need no Cargo.
+[package]
+name = "crypto"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+ghash = { version = "0.6", default-features = false, features = ["zeroize"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh"] }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+zeroize = { version = "1", default-features = false }
+
+[package.metadata.crates]
+# Their portable code everywhere: on a phone there is no system to ask what the processor can do, and so
+# the tests on a computer run what the phone runs. SHA-2 in its short form is 17 KB less.
+cfg = ['aes_backend="soft"', 'polyval_backend="soft"', 'sha1_backend="soft"', 'sha2_backend="soft"', 'sha2_backend_soft="compact"', 'has_total_cmp']
+without = ["cpufeatures"]

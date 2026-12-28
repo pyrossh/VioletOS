@@ -1,4 +1,4 @@
-//! What the TLS client (tls.c) asks the virtual phone for: random bytes, from QEMU's virtio device,
+//! What the TLS client (tls) asks the virtual phone for: random bytes, from QEMU's virtio device,
 //! and the time, which run.py writes beside it.
 use crate::protocol::{ticks, ticks_per_ms};
 
@@ -25,7 +25,7 @@ fn fence() {
 }
 
 /// One request of one buffer, on a device started afresh.
-fn random(out: &mut [u8; BYTES as usize]) -> bool {
+pub fn random(out: &mut [u8; BYTES as usize]) -> bool {
     if get(0) != 0x7472_6976 || get(4) != 2 || get(8) != 4 {
         return false;
     }
@@ -87,11 +87,7 @@ fn random(out: &mut [u8; BYTES as usize]) -> bool {
     true
 }
 
-#[no_mangle]
-unsafe extern "C" fn radio_entropy(seed: *mut [u8; BYTES as usize]) -> i32 {
-    random(&mut *seed) as i32
-}
-#[no_mangle]
-extern "C" fn radio_unix_time() -> u32 {
+/// Seconds since 1970.
+pub fn unix_time() -> u32 {
     unsafe { (CLOCK as *const u32).read_volatile() }
 }

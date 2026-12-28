@@ -1,6 +1,6 @@
 //! Radio's handset Wi-Fi station as the host can build it: the shipped
 //! sources of targets/moto-g-pure (the scan, the station frames, the driver,
-//! SAE, EAP and its BearSSL TLS client, the credential record and join.rs),
+//! SAE, EAP and its TLS client, the credential record and join.rs),
 //! unchanged, against the firmware's register model (test_radio_bus.rs, the
 //! same one test_pmf.rs drives) with a software access point plugged into it
 //! (ap.rs). Only hostap's 4-way handshake is not here: on the handset it
@@ -28,6 +28,10 @@ pub mod join;
 /// The firmware's registers, rings and DMA, and its answers.
 #[path = "../../../targets/moto-g-pure/test_radio_bus.rs"]
 pub mod radio_io;
+#[path = "../../../services/radio/tls/mod.rs"]
+pub mod tls;
+#[path = "../../../services/radio/tls/tests/server.rs"]
+pub mod tls_server;
 pub mod ap;
 
 /// The driver starts from `Axi::started`; the firmware download is not

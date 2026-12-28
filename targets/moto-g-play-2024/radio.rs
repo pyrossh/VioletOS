@@ -13,7 +13,10 @@ mod processors;
 mod diagnostic;
 #[cfg(not(fogona_wlan))]
 pub use diagnostic::run;
-/// The network stack. wlan/ and tls.c call it by the names in its exports.rs.
+/// The network stack. wlan/ calls it by the names in its exports.rs.
 #[cfg(fogona_wlan)]
 #[path = "../../services/radio/ip/mod.rs"]
 mod ip;
+#[cfg(fogona_wlan)]
+#[path = "../../services/radio/tls/mod.rs"]
+mod tls;

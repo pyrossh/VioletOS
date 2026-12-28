@@ -495,7 +495,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     rustc = find_rustc("aarch64-unknown-none")
     os.environ["RUSTC"] = rustc
 
-    bearssl = REPO / "build/sel4/bearssl-0.6"
     module("violet_kernel_build", REPO / "kernel/sel4/build.py").fetch_shared(radio=wlan_firmware is not None)
 
     kernel = build_kernel(out, timeout_sec=timeout_sec, cores=cores)
@@ -540,9 +539,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         sys.path.insert(0, str(REPO / "targets/moto-g-pure"))
         from build_supplicant import objects as supplicant_objects
         radio_objects.extend(supplicant_objects(REPO, out, common))
-        sys.path.insert(0, str(REPO / "services/radio"))
-        from build_tls import build as radio_tls
-        radio_objects.extend(radio_tls(REPO, out, common))
 
     packages.components(
         REPO, out, cc, common, incs, rustc,
@@ -568,12 +564,13 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     signer = signing_config(REPO, "fogona")
     games = games_record(*pkg.games_key(REPO, os.environ)) if play else None
     os.environ["VIOLET_PACKAGE_KEYS_RS"] = str(write_keys(signer, out, games))
-    sys.path.insert(0, str(REPO / "services/radio"))
-    from build_tls import build as build_crypto
+    sys.path.insert(0, str(REPO / "services/crypto"))
+    import build_crypto
     rust = stack.rust_flags(rustc, {"cpu": "cortex-a53"})
     if usb_host:
         run(rust + ["--crate-type=lib", "--emit=obj", HERE / "usb_host.rs", "-o", "usb_host.o"])
-    run(rust + ["--crate-type=lib", "--emit=obj", REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
+    run(rust + [*build_crypto.flags(REPO, rustc), "--crate-type=lib", "--emit=obj",
+                REPO / "system/package-manager/verify.rs", "-o", "package-verify.o"])
     run(rust + ["--crate-type=staticlib", "--cfg", "package_volume", REPO / "system/package-manager/volume.rs", "-o", "volume.a"])
     run(common + [f"-DROOT_BYTES={ROOT_BYTES:#x}", "-c", loader_dir / "root64.S", "-o", "supervisor-entry.o"])
     module("violet_supervisor_build", REPO / "system/supervisor/build.py").compile(run, rust, cc, incs, out, "fogona", supervisor_options, supervisor_env)
@@ -587,7 +584,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         # What the USB host's worker calls in the supervisor.
         *([f"-u{name}" for name in ("serial_ms", "serial_wait", "serial_permitted")] if usb_host else []),
         "supervisor-entry.o", "supervisor.o", "packages/strings.o", *(["usb_host.o"] if usb_host else []), "volume.a",
-        "catalog.o", "package-verify.o", build_crypto(REPO, out, common)[1],
+        "catalog.o", "package-verify.o", *build_crypto.files(REPO, rustc),
         "-o", "root.elf",
     ])
     run([objcopy, "-O", "binary", "root.elf", "root.bin"])

@@ -16,7 +16,7 @@ Every model here is trained on synthetic data from one scenario generator; the p
 | `make shield-fp-report` | Replays benign traces (`TRACES=...`, default `targets/qemu/shield-traces/benign`) through the real policy and scorer and prints what was warned about, refused or contained, with a 95% interval. `REPLAY="--mode strict --added"` changes what is measured. |
 | `make shield-train-tiny` | Retrains the on-device scorer (standard library Python, about a minute on 12 cores) and regenerates `runtime/open/scorer_model.rs` and the fixtures. |
 | `make test-shield-enforce` | QEMU, local: the demo apps against an image that starts in strict mode; expects photosync quarantined and themes' write refused with no signed command. Written but not yet run. |
-| `make test-shield-unit` | The same host tests plus the Sentinel's `VSH1` verifier against 19 signed envelopes (good, replayed, wrong key, flipped bit, TTL bounds, owner tier, malformed, quarantine, a built-in id), measurement chain, framing. Uses the real BearSSL built for the Mac. |
+| `make test-shield-unit` | The same host tests plus the Sentinel's `VSH1` verifier against 19 signed envelopes (good, replayed, wrong key, flipped bit, TTL bounds, owner tier, malformed, quarantine, a built-in id), measurement chain, framing. Uses the phone's cryptography (services/crypto) built for the Mac. |
 | `make shield-train` | Builds the dataset, embeds it with frozen EmbeddingGemma 2, trains and calibrates the head, evaluates, and exports the CoreML models to `build/shield/`. About 7 minutes on an M4 Max. |
 | `make test-shield` | End to end with `companion_sim.py`, which runs the same model in PyTorch, in a local test process. No Xcode needed. |
 | `make moto-shield` | The handset image with the demo apps. Flash it with `services/usb-diagnostics/host/moto-flash build/sel4/moto-aarch64/boot.img`. |
@@ -150,7 +150,7 @@ Home shows the Shield on the main screen: a card under the tiles reads "Violet S
 The former `make test-shield-device` target ran the demo on a Moto G Pure and an iPhone 18 Pro Max, driven from the Mac over USB with no one touching either phone:
 
 1. The Moto hosts its Phone Internet network and the iPhone joins it. Every connection VioletOS makes goes through Violet Relay on the iPhone and out over cellular, and the Sentinel links to `sentinel.violet` on the iPhone.
-2. The iPhone signs the three baseline Shields; the Moto verifies them with BearSSL.
+2. The iPhone signs the three baseline Shields; the Moto verifies them with services/crypto.
 3. `moto-package open-run` starts notes, then photosync, then themes. Home keeps fetching live weather.
 4. The driver reads the Moto's Open Runtime log and the iPhone's `shield-status.json` and `standins.json`, and checks the verdicts.
 
@@ -176,7 +176,7 @@ Still not tested on hardware: the Secure Enclave signing key (the iPhone signs w
  app ── svc #0 ──► Open Runtime (seL4 process)
                     guard.rs: gate() at open, connect, memory to write and run, start
                     shield.rs: ShieldPolicy (rules, TTL), 64-byte TelemetryEvent ring
-                    services/sentinel: VSH1 verify (BearSSL P-256), measurement chain,
+                    services/sentinel: VSH1 verify (P-256), measurement chain,
                                        offline ring, link to sentinel.violet
                          │ TCP slot (same path as app traffic)
                          ▼
@@ -193,8 +193,8 @@ Still not tested on hardware: the Secure Enclave signing key (the iPhone signs w
 | --- | --- |
 | [runtime/open/shield.rs](../runtime/open/shield.rs) | Rules (path prefix, also writes-only and other-apps-only; host suffix and port; W+X; binary hash), verdicts (log, deny, freeze, kill), TTL expiry, the telemetry ring with its noise filter |
 | [runtime/open/guard.rs](../runtime/open/guard.rs) | The choke point (`gate`), freeze and thaw, bytes-sent reporting, the Sentinel's 100 ms turn, applying verified commands |
-| [services/sentinel/mod.rs](../services/sentinel/mod.rs), [bearssl.rs](../services/radio/bearssl.rs) | `VSH1` parsing and verification, signing tiers, anti-replay, rule payloads, measurement chain, link framing, `violet-log-v1` records |
-| [image/packages/build.py](../image/packages/build.py) | Pins the companion's public key into the image (`companion_key`), links BearSSL into the Open Runtime |
+| [services/sentinel/mod.rs](../services/sentinel/mod.rs), [services/crypto](../services/crypto/README.md) | `VSH1` parsing and verification, signing tiers, anti-replay, rule payloads, measurement chain, link framing, `violet-log-v1` records |
+| [image/packages/build.py](../image/packages/build.py) | Pins the companion's public key into the image (`companion_key`) |
 | [tools/net_relay.py](../tools/net_relay.py) | Optional SOCKS5 upstream, the emulator's Phone Internet mode; `.violet` names never reach the Mac's resolver |
 | [Socks5Server.swift](../companion/ios/App/Socks5Server.swift) | The relay hooks of the companion side |
 | [tools/shield-trainer/](../tools/shield-trainer) | `schema.py` and `windows.py` (the window format), `scenarios.py` (data), `train.py`, `vsh1.py`, `companion_sim.py`, `make_video.py` |
@@ -243,7 +243,7 @@ The labels come from the scenario generator, softened the way a teacher's probab
 - **Baseline Shields.** A model's verdict arrives after the call it judges. In the original demo, when the link came up, the companion signed three rules: writes into another app's folder, into `/bin` or into `/lib` freeze the writer. Those rules are now built into the phone as denials and need no companion (see above); no companion signs them any more.
 - **Sentinel placement.** The companion link and its `VSH1` verifier (`services/sentinel`) are a module inside the Open Runtime's process. Apps hold no capability to it. A separate seL4 component, the [Sentinel](../system/sentinel/README.md), now holds the capability policy, the consent store and the on-device scorer; moving the link and the per-call rules there is future work. The telemetry ring is an in-process queue for the same reason.
 - **A real false positive, fixed in Home.** With the built-in apps in the demo, the model sometimes froze Home (p up to 0.996, exfiltration or C2). Home read Weather's private `/data/weather` before every weather fetch, often from the background, and then connected out. That is the same shape as photosync's theft. The city is now a shared setting the runtime keeps (`set weather.city N` and `get weather.city` on `/dev/violet/sys`, stored in `/data/settings`), so no app opens another app's data. The test fails if Home or another ordinary app is contained.
-- **Open Runtime size.** The Shield and BearSSL take the Open Runtime past its 0x3e000-byte package window, so it is built with `opt-level=z`, and the app list uses ASCII upper-casing (Unicode's case tables were 12 KB). The package was 0x3a010 bytes then; the window has since grown to 0x80000 bytes.
+- **Open Runtime size.** The Shield and BearSSL, which it had then, took the Open Runtime past its 0x3e000-byte package window, so it is built with `opt-level=z`, and the app list uses ASCII upper-casing (Unicode's case tables were 12 KB). The package was 0x3a010 bytes then; the window has since grown to 0x80000 bytes.
 - **Copying arguments once.** PR #16 already copies paths and socket addresses into private buffers before use, so the RFC's `copy_user_bytes_once` was not needed.
 - **Keys.** The Simulator has no Secure Enclave. The Mac creates `build/shield/companion-signing.pem` and pins its public half into the image, as the supervisor's developer key is. It then hands the private half to the Simulator app (`-shieldDevKey`). On a device, `ShieldSigner` creates a Secure Enclave key, but pairing it with VioletOS is not built.
 - **Not built:** signed heartbeats (they carry the measurement chain but no signature), trial-and-rollback for Shields, forensic queries, the Mac retraining loop from `shield-feedback.jsonl` (the file is written), Stage 2 LoRA, and LAN or Bonjour links. The Secure Enclave key on the iPhone is not paired with VioletOS.

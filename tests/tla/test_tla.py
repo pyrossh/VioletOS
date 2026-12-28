@@ -33,6 +33,7 @@ OUT = ROOT / "build/tests/tla"
 SAID = OUT / "said"
 sys.path.insert(0, str(ROOT / "tools"))
 import run_unit_tests  # noqa: E402  (its compile cache, and which rustc)
+from run_unit_tests import build_crypto  # noqa: E402
 import wiring  # noqa: E402
 
 # TLC 2.19, MIT licence.
@@ -404,7 +405,7 @@ def harness():
     rustc = run_unit_tests.resolve_rustc(os.environ.get("HOST_RUSTC"))
     out = OUT / "conform"
     subprocess.run([sys.executable, ROOT / "tools/run_unit_tests.py", "--cas-rustc", out, "--", "--edition=2021", "-O", "--crate-name", "conform",
-                    HERE / "conform/main.rs"], check=True, cwd=ROOT,
+                    *build_crypto.flags(ROOT, rustc, "-O"), HERE / "conform/main.rs"], check=True, cwd=ROOT,
                    env={**os.environ, "HOST_RUSTC": str(rustc), "VIOLET_PACKAGE_KEYS_RS": str(HERE / "conform/keys.rs"), "VIOLET_CALLS_RS": str(runtime), "VIOLET_TURN_RS": str(turn)})
     return out
 

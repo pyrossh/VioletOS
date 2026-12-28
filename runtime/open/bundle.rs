@@ -294,7 +294,7 @@ pub fn check_chunk(h: &Header, meta: &[u8], k: u32, data: &[u8]) -> bool {
 /// SHA-256 of a chunk. Every read of an installed bundle's files hashes
 /// whole 64 KiB chunks (Ladybird's cold start: about 140 MiB), so where the
 /// CPU has the ARMv8 SHA-256 instructions they do it (`sha2`), several
-/// times faster than BearSSL's portable code; elsewhere BearSSL (`Sha256`).
+/// times faster than portable code; elsewhere that does (`Sha256`).
 pub fn chunk_digest(data: &[u8]) -> [u8; 32] {
     #[cfg(sha2_instructions)]
     {
@@ -703,10 +703,10 @@ pub fn encode_with(entrypoint: &str, manifest: &str, inputs: &[(&str, u32, &[u8]
 
 /// Streaming SHA-256 hasher so large bundles on Storage can be verified in
 /// 64 KiB chunks without loading the entire bundle into RAM.
-/// On target (`target_os = "none"`), delegates to BearSSL's `br_sha256_*`
-/// already linked into the Open Runtime; on host tests, uses pure Rust.
+/// On a phone (`target_os = "none"`) it is that of services/crypto. The Agent, which has this file
+/// too, and the tests on a computer have the one below.
 #[cfg(target_os = "none")]
-pub use super::sentinel::bearssl::Sha256;
+pub use crypto::Sha256;
 
 #[cfg(not(target_os = "none"))]
 #[derive(Clone)]

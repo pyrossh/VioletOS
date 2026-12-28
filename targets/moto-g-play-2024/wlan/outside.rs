@@ -9,8 +9,6 @@ use entropy::Drbg;
 
 pub use super::wlan::networks;
 
-#[path = "../../../services/radio/bearssl.rs"]
-mod bearssl;
 #[path = "../../../runtime/open/entropy.rs"]
 mod entropy;
 pub mod exchange;
@@ -24,7 +22,7 @@ static mut RANDOM: Option<Drbg> = None;
 
 /// The loader's random bytes, from which all others here come.
 pub fn seed(seed: [u8; 64]) {
-    let mut random = Drbg::new(bearssl::sha256);
+    let mut random = Drbg::new(crypto::sha256);
     random.seed(&seed);
     // SAFETY: Radio is one thread, and nobody holds it.
     unsafe { RANDOM = Some(random) };

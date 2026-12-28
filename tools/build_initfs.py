@@ -459,6 +459,7 @@ def main(out, compress=False, skip=(), board=None):
 
     active_apps = [a for a in apps if a.is_dir() and a.name not in skip and
                    (a.name != "wireguard" or board == "play")]
+    files["etc/licenses/services.txt"] = ((ROOT / "services/LICENSES.txt").read_bytes(), 0o100444)
     if speaker_aec_enabled(board, skip):
         files["etc/licenses/speexdsp.txt"] = ((ROOT / "apps/lib/aec/LICENSE-SPEEXDSP").read_bytes(), 0o100444)
     standalone = {"ladybird", "wireguard"}

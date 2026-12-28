@@ -577,11 +577,15 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
         dep_file = dest / (name + ".d")
         fogona_radio = bool(radio_objects) and name == "radio"
         moto_radio = (target == "moto" and name == "radio") or fogona_radio
-        network = []
-        if moto_radio:
-            sys.path.insert(0, str(repo / "services/radio"))
-            from build_ip import flags as ip_flags
-            network = ip_flags(repo, rustc, "--target=" + violet_arch.rust_target(), "-Cpanic=abort", "-Copt-level=z", "-Ccodegen-units=1")
+        libraries = []
+        if name in ("open", "sentinel", "bluetooth", "radio") or (play and name == "gpu"):
+            sys.path.insert(0, str(repo / "services/crypto"))
+            import build_crypto
+            libraries += build_crypto.flags(repo, rustc)
+            if moto_radio:
+                sys.path.insert(0, str(repo / "services/radio"))
+                from build_ip import flags as ip_flags
+                libraries += ip_flags(repo, rustc, *build_crypto.PHONE)
         rustc_cmd = [
             rustc,
             "--edition=2021",
@@ -665,7 +669,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             *(["--cfg", "slot_mark"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "emmc_dma"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "disk_reports_aes"] if target in ("moto", "fogona", "pixel") and name == "storage" else []),
-            *network,
+            *libraries,
             *rust_remap,
             f"--emit=dep-info={dep_file},link",
             crate,
@@ -681,18 +685,6 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             extra_hashes.append(cas.sha256_file(out / "touch-assets.bin"))
         extra_hashes.extend(cas.sha256_file(o) for o in (radio_objects if name == "radio" else ()) )
         extra_hashes.extend(cas.sha256_file(v) for v in modules.values())
-        if name == "open" or (play and name == "gpu"):
-            bear_tar = repo / "build/sel4/downloads/bearssl-0.6.tar.gz"
-            if bear_tar.is_file():
-                extra_hashes.append(cas.sha256_file(bear_tar))
-        elif name in ("bluetooth", "radio"):
-            bear_tar = repo / "build/sel4/downloads/bearssl-0.6.tar.gz"
-            if bear_tar.is_file():
-                extra_hashes.append(cas.sha256_file(bear_tar))
-        if play and name == "gpu":
-            # A linked input that is no Rust module: pinned before a component CAS hit,
-            # alongside the generated public key.
-            extra_hashes.append(cas.sha256_file(repo / "services/radio/build_tls.py"))
         link_script_text = (
             COMPONENT_SCRIPT.replace(".bss (NOLOAD)", ". = 0x02800000; .bss (NOLOAD)")
             + f'\nASSERT(SIZEOF(.bss) <= {(0xc00000 if fogona_radio else 0x400000):#x}, "Radio private RAM exceeded")\n'
@@ -749,40 +741,25 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
                 return name
             run(rustc_cmd, env=env_snapshot)
             dep_paths = list(cas.parse_dep_info(dep_file))
-            tls_objects = []
+            own_objects = []
             if name == "open":
                 shim = dest / "open-sel4.o"
                 shim_d = dest / "open-sel4.d"
                 run(glue(repo / "runtime/open/sel4.rs", shim, shim_d), env={**env_snapshot, **glue_env})
                 dep_paths.extend(cas.parse_dep_info(shim_d))
-                tls_objects.append(shim)
-            if name in ("open", "bluetooth") or (play and name == "gpu"):  # services/radio/bearssl.rs
-                sys.path.insert(0, str(repo / "services/radio"))
-                from build_tls import build as build_crypto
-                tls_objects.append(build_crypto(repo, out, common_mapped)[1])
+                own_objects.append(shim)
             if name == "procmgr":
                 shim = dest / "procmgr-sel4.o"
                 shim_d = dest / "procmgr-sel4.d"
                 run(glue(repo / "system/procmgr/sel4.rs", shim, shim_d), env={**env_snapshot, **glue_env})
                 dep_paths.extend(cas.parse_dep_info(shim_d))
-                tls_objects.append(shim)
-            if name == "radio" and target == "qemu" and radio_backend is None:
-                sys.path.insert(0, str(repo / "services/radio"))
-                from build_tls import build
-                tls_objects = build(repo, out, common_mapped)
+                own_objects.append(shim)
             if name == "radio" and target == "moto":
                 sys.path.insert(0, str(board))
                 from build_supplicant import objects as supplicant_objects
-                sys.path.insert(0, str(repo / "services/radio"))
-                from build_tls import build
-                tls_objects.extend(supplicant_objects(repo, out, common_mapped))
-                tls_objects.extend(build(repo, out, common_mapped))
-                eap_tls = dest / "eap-tls.o"
-                run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",
-                     "-c", board / "eap_tls_bearssl.c", "-o", eap_tls], env=env_snapshot)
-                tls_objects.append(eap_tls)
+                own_objects.extend(supplicant_objects(repo, out, common_mapped))
             if name == "radio":
-                tls_objects.extend(radio_objects)
+                own_objects.extend(radio_objects)
             link_script = script
             if moto_radio:
                 link_script = dest / "radio.ld"
@@ -797,7 +774,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
                 "--start-group",
                 transport,
                 strings,
-                *tls_objects,
+                *own_objects,
                 lib,
                 "--end-group",
                 "-o",
