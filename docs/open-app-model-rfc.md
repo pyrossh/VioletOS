@@ -53,7 +53,6 @@ Run high-performance, fully capable apps in **essentially any language**—inclu
 | `runtime/open/mod.rs` | Open Runtime main event loop (never blocks on I/O; stashes reply caps) |
 | `system/procmgr/procmgr.rs` | Full-DRAM `PagePool`, demand-paged `VmaTable`, ELF32 + `#!` shebang loader, threads |
 | `services/open_contracts.rs` | Generalized raw interfaces for Display, Audio, Radio, and Storage |
-| `apps/examples/music_go/main.go` | PR #13 Music app sketched as a standard Go binary |
 
 ## Why ARM EABI Syscalls (Without Linux)
 

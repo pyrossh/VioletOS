@@ -61,7 +61,6 @@ NOT_HOST_TESTS = (
     "system/package-manager/test_signed_boot.py",  # boots QEMU (make test-packages)
     "services/radio/test_tls.py",  # started below, as a step of its own
     "services/radio/test_handshake.py",  # so is this one
-    "benchmarks/",  # apps that models wrote in benchmark runs, kept as results
 )
 SYSTEM_INCLUDE_PREFIXES = (
     "/Applications/",

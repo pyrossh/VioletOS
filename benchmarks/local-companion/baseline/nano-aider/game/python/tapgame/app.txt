@@ -1,3 +1,0 @@
-name: tapgame
-caps: none
-local: true
