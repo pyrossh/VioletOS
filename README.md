@@ -299,7 +299,7 @@ Useful tools on the Mac:
 - `services/usb-diagnostics/host/moto-wifi-profile` provisions a WPA2 network for the current boot (it asks for the password privately), then `build/moto-package join-wifi` joins it and fetches a UUID over HTTPS.
 - `services/usb-diagnostics/host/moto-relay` hosts the Phone Internet network for [Violet Relay](companion/ios/README.md) on an iPhone.
 
-The [handset README](targets/moto-g-pure/README.md) records the bring-up and each validation. The [handset bring-up log](spikes/sel4-ellis/) covers the first trials, and the [original architecture deck](docs/VioletOS-architecture.pdf) the earlier Linux prototype.
+The [handset README](targets/moto-g-pure/README.md) records the bring-up and each validation. The [original architecture deck](docs/VioletOS-architecture.pdf) covers the earlier Linux prototype.
 
 ## Testing
 
