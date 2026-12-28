@@ -12,7 +12,7 @@ REFUSED = re.compile(
     r"\bfs::rename\(|\b(?:remove_dir_all|canonicalize|set_permissions|read_link|hard_link|symlink|temp_dir|current_dir|"
     r"current_exe|home_dir)\(|\.set_len\(|\bprocess::(?:id\b|Command)|\bCommand::new\(|\bos::unix\b")
 # Not in an app on the phone: the Mac's window.
-MAC = {"mac_host.rs", "build.rs", "os.rs"}
+MAC = {"mac_host.rs", "mac_shim.rs", "build.rs", "os.rs"}
 
 
 def shipped(source):

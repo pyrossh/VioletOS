@@ -38,7 +38,7 @@ On `fogona-full` that is **32 components**, **469 objects** and **614 capability
 
 ### CapDL Bridge (`tools/cap_verify/fogona.cdl`)
 
-`tools/cap_verify/capdl.py` emits a valid AArch64 CapDL (`.cdl`) specification directly from the extracted graph, with 100% referential integrity (all 437 objects declared, all referenced targets valid, zero unresolved `0x0` VAs, and source SHA-256 provenance recorded in the header).
+`tools/cap_verify/capdl.py` emits a valid AArch64 CapDL (`.cdl`) specification directly from the extracted graph, with 100% referential integrity (all 469 objects declared, all referenced targets valid, zero unresolved `0x0` VAs, and source SHA-256 provenance recorded in the header).
 
 ---
 

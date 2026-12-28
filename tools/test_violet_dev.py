@@ -693,5 +693,42 @@ class TestIntegrationWorktree(unittest.TestCase):
             self.assertEqual(status, "")
 
 
+@unittest.skipUnless(sys.platform == "darwin", "apps run natively on a Mac only")
+class MacFoldersTests(unittest.TestCase):
+    """apps/lib/violet/src/mac_shim.rs: an app on the Mac finds the phone's folders in the session's."""
+
+    APP = """
+        use std::fs;
+        fn main() {
+            fs::create_dir_all("/data/notes/old").unwrap();
+            fs::write("/data/notes/one", "first").unwrap();
+            fs::rename("/data/notes/one", "/data/notes/old/one").unwrap();
+            fs::write("/data/gone", "").unwrap();
+            fs::remove_file("/data/gone").unwrap();
+            fs::write("/apps/new", "an app").unwrap();
+            assert_eq!(fs::read_to_string("/data/notes/old/one").unwrap(), "first");
+            assert_eq!(fs::metadata("/apps/new").unwrap().len(), 6);
+            assert_eq!(fs::read_dir("/data/notes").unwrap().count(), 1);
+            // Not the phone's: the Mac's own.
+            assert!(fs::metadata("/database").is_err() && fs::metadata("/usr/bin").unwrap().is_dir());
+        }
+    """
+
+    def test_an_app_has_the_phones_folders(self):
+        rustc = os.environ.get("HOST_RUSTC", "rustc")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "app.rs").write_text(self.APP, encoding="utf-8")
+            subprocess.run([rustc, "--edition=2021", "--crate-type=cdylib", "--crate-name=violet_host_shim", "-Cpanic=abort", "-Dwarnings",
+                            f"-Clink-arg=-Wl,-install_name,{tmp}/libviolet_host_shim.dylib",
+                            str(ROOT / "apps/lib/violet/src/mac_shim.rs"), "-o", str(tmp / "libviolet_host_shim.dylib")], check=True)
+            subprocess.run([rustc, "--edition=2021", str(tmp / "app.rs"), "-L", str(tmp), "-ldylib=violet_host_shim",
+                            "-Clink-arg=-Wl,-needed-lviolet_host_shim", "-o", str(tmp / "app")], check=True)
+            subprocess.run([str(tmp / "app")], check=True,
+                           env={"VIOLET_HOST_DATA": str(tmp / "phone"), "VIOLET_HOST_SESSION": str(tmp / "session")})
+            files = {str(f.relative_to(tmp)): f.read_text() for top in ("phone", "session") for f in (tmp / top).rglob("*") if f.is_file()}
+            self.assertEqual(files, {"phone/data/notes/old/one": "first", "session/apps/new": "an app"})
+
+
 if __name__ == "__main__":
     unittest.main()
