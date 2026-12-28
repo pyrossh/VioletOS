@@ -58,7 +58,7 @@ pub struct Handoff {
     pub wifi_stop_failures: U32,
     pub wifi_events: [WifiEvent; 16],
     rest: U32,
-    /// The loader left the audio DSP's link as `dsp` says (audio_glink.h FgAudioLink).
+    /// The loader left the audio DSP's link as `dsp` says.
     pub dsp_ready: U32,
     after_dsp_ready: U32,
     pub dsp: Dsp,

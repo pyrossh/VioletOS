@@ -18,6 +18,7 @@ mod ota;
 mod pixel;
 mod play_firmware;
 mod play_loader;
+mod play_radio;
 mod policy;
 mod power;
 mod suspend;

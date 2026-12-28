@@ -1,16 +1,19 @@
 //! The first talk with the audio DSP: two queues in the shared memory (GLINK), one channel on them
 //! that takes commands, and the commands which bring the sound's way to the speakers up
-//! (speaker_graph.py). Radio goes on from there (audio_transport.c).
+//! (speaker_graph.py). Radio goes on from there (dsp/mod.rs).
 use super::console::line;
 use super::ext4::le32;
 use super::handoff::DSP_READY;
-use super::machine::{barrier, frequency, get, put, ticks, until};
+use super::machine::{barrier, frequency, put, ticks, until};
+use super::queues::*;
 use super::smem::{locked, Heap, Item};
 use super::smmu::Sound;
 use super::speaker::{self, Pins};
 use super::{codec, payload, wlan};
 
 const DSP: u32 = 2;
+/// Its doorbell for the queues.
+const BELL: u32 = 8;
 // Items of their heap: what this side is and that it is awake, how far the queues are read and
 // written, and the queues.
 const NEWS: u32 = 429;
@@ -19,112 +22,30 @@ const PLACES: u32 = 478;
 const SENT: u32 = 479;
 const RECEIVED: u32 = 480;
 
-// What a message is about.
-const VERSION: u32 = 0;
-const VERSION_TAKEN: u32 = 1;
-const OPEN: u32 = 2;
-const OPENED: u32 = 4;
-/// Room for messages: how long, and a number for it.
-const OFFERS: u32 = 5;
-const DONE: u32 = 6;
-const ASK_OFFER: u32 = 7;
-const OFFER_ANSWER: u32 = 8;
-const DATA: u32 = 9;
-const MORE_DATA: u32 = 12;
-const RING_WHEN_READ: u32 = 13;
-/// And the room is offered again.
-const DONE_AGAIN: u32 = 14;
-const SIGNALS: u32 = 15;
-
 /// The commands' channel by this side's number. The DSP has another for it.
 const COMMANDS: u32 = 1;
 /// What this side has room for, four times.
 const OFFERED: u32 = 2048;
 
-fn ring(bit: u32) {
-    put(0x0f11_1008, 1 << bit);
-}
-
 struct Link {
     heap: Heap,
-    /// Where this side's queue is read and written, and the DSP's.
-    places: usize,
-    send: Item,
+    queues: Queues,
 }
-/// A whole one, which is in the queue until it is `taken`.
-struct Message {
-    what: u32,
-    channel: u32,
-    value: u32,
-    queue: Item,
-    at: u32,
-    bytes: u32,
-}
-impl Message {
-    /// Of what comes after the first two words.
-    fn word(&self, i: u32) -> u32 {
-        get(self.queue.at + ((self.at + 8 + 4 * i) % self.queue.bytes) as usize)
-    }
-    /// The name of a channel that opens is this one. A zero may end it.
-    fn names(&self, name: &str) -> bool {
-        let byte = |i: u32| (self.word(i / 4) >> (8 * (i % 4))) as u8;
-        let (bytes, n) = (self.value & 0xffff, name.len() as u32);
-        (bytes == n || bytes == n + 1 && byte(n) == 0) && name.bytes().zip(0..).all(|(c, i)| byte(i) == c)
-    }
-}
-
 impl Link {
     fn send(&self, what: u32, channel: u32, value: u32, body: &[u32]) -> bool {
-        let (read, written, room) = (get(self.places), get(self.places + 4), self.send.bytes);
-        if (read | written) % 8 != 0 || read >= room || written >= room {
-            return false;
-        }
-        let free = if written < read { read - written } else { room - written + read };
-        let words = 2 + body.len().next_multiple_of(2);
-        // The DSP may still have to ask for a ring.
-        if free < 4 * words as u32 + 16 {
-            return false;
-        }
-        let all = [channel << 16 | what, value].into_iter().chain(body.iter().copied()).chain([0]);
-        let mut at = written;
-        for word in all.take(words) {
-            put(self.send.at + at as usize, word);
-            at = (at + 4) % room;
-        }
-        put(self.places + 4, at);
-        ring(8);
-        true
+        self.queues.send(what, channel, value, body)
     }
-    /// The next one: Ok(None) if it is not there yet, and Err if it makes no sense.
-    fn next(&self) -> Result<Option<Message>, ()> {
+    fn next(&self) -> Result<Option<Message>, Broken> {
         // The DSP makes its queue when it is ready to.
-        let Some(queue) = self.heap.find(RECEIVED).ok().flatten().filter(|q| q.bytes >= 16 && q.bytes % 8 == 0) else { return Ok(None) };
-        let (at, written) = (get(self.places + 8), get(self.places + 12));
-        if (at | written) % 8 != 0 || at >= queue.bytes || written >= queue.bytes || at == written {
-            return Ok(None);
+        let made = self.heap.find(RECEIVED).ok().flatten().filter(|q| q.bytes >= 16 && q.bytes % 8 == 0);
+        let Some(receive) = made else { return Ok(None) };
+        match (Queues { receive, ..self.queues }).next() {
+            Err(Broken::Places) => Ok(None),
+            next => next,
         }
-        let there = (written + queue.bytes - at) % queue.bytes;
-        let word = |i: u32| get(queue.at + ((at + 4 * i) % queue.bytes) as usize);
-        let (first, value) = (word(0), word(1));
-        let what = first & 0xffff;
-        let bytes = match what {
-            OPEN if !(1..=32).contains(&(value & 0xffff)) => return Err(()),
-            OPEN => 8 + (value & 0xffff).next_multiple_of(8),
-            OFFERS if value > 256 => return Err(()),
-            OFFERS => 8 + 8 * value,
-            DATA | MORE_DATA if there < 16 => return Ok(None),
-            DATA | MORE_DATA if word(2) > queue.bytes - 16 => return Err(()),
-            DATA | MORE_DATA => 16 + word(2).next_multiple_of(8),
-            _ => 8,
-        };
-        Ok((bytes <= there).then_some(Message { what, channel: first >> 16, value, queue, at, bytes }))
     }
-    /// Its place in the queue is free.
     fn taken(&self, m: &Message) {
-        put(self.places + 8, (m.at + m.bytes) % m.queue.bytes);
-        if m.what == RING_WHEN_READ {
-            ring(8);
-        }
+        self.queues.taken(m);
     }
     fn offer(&self, number: u32) -> bool {
         self.send(OFFERS, COMMANDS, 1, &[OFFERED, number])
@@ -149,8 +70,8 @@ impl Link {
 
     /// Open the commands' channel: its number there.
     fn connect(&self) -> Option<u32> {
-        put(self.places + 4, 0);
-        put(self.places + 8, 0);
+        put(self.queues.places + 4, 0);
+        put(self.queues.places + 8, 0);
         if !self.send(VERSION, 1, 0, &[]) {
             line("modem: cannot send GLINK version ", 0);
             return None;
@@ -160,7 +81,7 @@ impl Link {
             let m = match self.next() {
                 Ok(None) => return false,
                 Ok(Some(m)) => m,
-                Err(()) => {
+                Err(_) => {
                     failed = true;
                     return true;
                 }
@@ -339,7 +260,7 @@ impl Talk<'_> {
         let m = match link.next() {
             Ok(None) => return false,
             Ok(Some(m)) => m,
-            Err(()) => return true,
+            Err(_) => return true,
         };
         let ours = m.channel == self.channel;
         match m.what {
@@ -486,8 +407,8 @@ impl Talk<'_> {
 
     fn hand_over(&self, receive: Item, sound: u32) {
         let to = &wlan::handoff().dsp;
-        to.places.set(self.link.places as u64);
-        for (to, from) in [(&to.send, self.link.send), (&to.receive, receive)] {
+        to.places.set(self.link.queues.places as u64);
+        for (to, from) in [(&to.send, self.link.queues.send), (&to.receive, receive)] {
             to.at.set(from.at as u64);
             to.bytes.set(from.bytes);
         }
@@ -539,7 +460,9 @@ pub fn start() -> u32 {
     put(news.at + 4, 1); // the last: it counts from now on
     ring(10);
 
-    let link = Link { heap, places: places.at, send };
+    // Its queue to this side is not there yet.
+    let queues = Queues { places: places.at, send, receive: Item { at: 0, bytes: 0 }, bell: BELL };
+    let link = Link { heap, queues };
     let Some(channel) = link.connect() else { return 0 };
     line("adsp: GPR adsp_apps channel open ", channel as u64);
     let mut talk = Talk {

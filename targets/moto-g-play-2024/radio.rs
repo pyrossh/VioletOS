@@ -4,6 +4,9 @@
 mod wlan;
 #[cfg(fogona_wlan)]
 pub use wlan::run;
+#[cfg(fogona_wlan)]
+#[path = "wlan/processors.rs"]
+mod processors;
 
 #[cfg(not(fogona_wlan))]
 #[path = "radio_diagnostic.rs"]

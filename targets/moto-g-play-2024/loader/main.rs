@@ -41,6 +41,8 @@ mod pages;
 mod partitions;
 mod pas;
 mod payload;
+#[path = "../queues.rs"]
+mod queues;
 mod ramdisk;
 #[path = "../../../services/storage/sha256.rs"]
 #[allow(dead_code)]
@@ -53,6 +55,8 @@ mod start;
 mod tables;
 mod touch;
 mod ufs;
+#[path = "../wcd937x.rs"]
+mod wcd937x;
 mod wlan;
 #[path = "../word.rs"]
 mod word;

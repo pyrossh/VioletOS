@@ -393,7 +393,7 @@ int fg_ipa_clock_vote(int enable)
     return st_off == 1u;
 }
 #endif
-#if defined(FOGONA_RADIO) && defined(FOGONA_DAILY_AUDIO)
+#ifdef FOGONA_RADIO
 int fg_headphone_supply(int enable)
 {
     static unsigned sequence = 0x480000;

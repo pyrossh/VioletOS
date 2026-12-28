@@ -2989,10 +2989,8 @@ int fg_driver_rx_ready(void)
 
 void fg_driver_poll(void)
 {
-#ifdef FOGONA_DAILY_AUDIO
-    extern void fg_audio_poll(void);
+    extern void fg_audio_poll(void); /* processors.rs */
     fg_audio_poll();
-#endif
     if (!discovery.running) {
         if (fg_modem_fatal_seen && !(fg_crash_diag.flags & FG_CRASH_FLAG_SMEM611) &&
             fg_smem611_poll_tries < 64u) {

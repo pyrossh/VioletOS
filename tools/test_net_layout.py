@@ -349,16 +349,14 @@ def check_fogona(net, board, end, max_extent):
     # Radio also shares Audio's control page and publishes the accelerometer
     # sample. Keep both pages outside even the largest supported socket map.
     folder = ROOT / "targets/moto-g-play-2024"
-    layout = defines("targets/moto-g-play-2024/wlan/memory.h")
-    controls = ("FG_RADIO_AUDIO_CONTROL_VA", "FG_RADIO_ACCEL_SAMPLE_VA")
-    control_pages = [int(layout[name].rstrip("u"), 16) for name in controls]
+    controls = ("CONTROL", "MOTION")
+    rows = dict(re.findall(r"^const (\w+): usize = (0x[0-9a-f_]+);", (folder / "dsp/mod.rs").read_text(), re.M))
+    control_pages = [int(rows[name].replace("_", ""), 16) for name in controls]
     assert len(set(control_pages)) == len(control_pages), "Radio control pages must be distinct"
     for name, va in zip(controls, control_pages):
         assert va % 4096 == 0, f"{name} must start on a page boundary"
         assert va >= 0x0B000000 + max_extent, f"{name} overlaps the reserved socket range"
         assert board.maps["RADIO", va][1] == 3, f"{name} is not Radio's to write"
-    assert "word(FG_RADIO_AUDIO_CONTROL_VA)" in (folder / "wlan/audio_transport.c").read_text()
-    assert "(uintptr_t)FG_RADIO_ACCEL_SAMPLE_VA" in (folder / "audio_glink.h").read_text()
     loader = (folder / "loader/main.rs").read_text()
     row = f"const NETWORK: Range<u64> = {base >> 16:#x}_{base & 0xffff:04x}..{base + end >> 16:#x}_{base + end & 0xffff:04x};"
     assert row in loader, f"the loader's {row}"

@@ -1,50 +1,15 @@
 //! The sound chip (WCD937x) hangs on two serial buses that belong to the audio DSP: once that has
 //! turned on their clocks, the loader wakes the chip, sets up what notices headphones and the way
-//! of the sound to them (services: audio_transport.c).
+//! of the sound to them (Radio's part: dsp/codec.rs).
 use super::clocks::pin;
 use super::console::line;
-use super::machine::{change, get, put, until, wait_us};
+use super::machine::{change, get, put, wait_us};
+use super::wcd937x::{Chip, ANSWERS};
 
-/// The bus the chip answers on, and the one it hears the sound on.
-const ANSWERS: usize = 0x0a74_0000;
+/// The bus it hears the sound on.
 const HEARS: usize = 0x0a61_0000;
 
-/// Every request has a number from 1 to 14, so that its answer is not taken for another's.
-struct Chip(u32);
 impl Chip {
-    fn next(&mut self) -> u32 {
-        self.0 = self.0 % 14 + 1;
-        self.0
-    }
-    fn send(&mut self, bus: usize, device: u32, register: u32, value: u32) {
-        let id = if device == 15 { 15 } else { self.next() };
-        put(bus + 0x300, value << 24 | device << 20 | id << 16 | register);
-        wait_us(250);
-    }
-    fn read(&mut self, register: u32) -> Option<u32> {
-        let id = self.next();
-        put(ANSWERS + 0x304, 1 << 24 | 1 << 20 | id << 16 | register);
-        let mut value = None;
-        until(2000, || {
-            if get(ANSWERS + 0x30c) & 0x1f_0000 != 0 {
-                let v = get(ANSWERS + 0x318);
-                value = (v >> 8 & 15 == id).then_some(v & 255);
-            }
-            value.is_some()
-        });
-        value
-    }
-    fn change(&mut self, register: u32, mask: u32, value: u32) -> Option<()> {
-        let old = self.read(register)?;
-        let new = old & !mask | value & mask;
-        if old != new {
-            self.send(ANSWERS, 1, register, new);
-            if (self.read(register)? ^ new) & mask != 0 {
-                return None;
-            }
-        }
-        Some(())
-    }
     /// Turn it on, and what tells headphones from nothing.
     fn detector(&mut self) -> Option<()> {
         if self.read(0x3403)? != 10 {

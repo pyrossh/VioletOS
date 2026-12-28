@@ -790,7 +790,7 @@ fn gpu_memory(s: &mut Supervisor) {
 fn start_modem(s: &mut Supervisor, wlan: &Handoff) {
     if s.generation > 1 {
         wlan.ready.set(handoff::LEFT);
-        // The link to the audio DSP is made anew too (audio_glink.h).
+        // The link to the audio DSP is made anew too (dsp/mod.rs).
         wlan.dsp_ready.set(0);
         arrived();
         return;
