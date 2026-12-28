@@ -5,9 +5,10 @@ edition = "2021"
 
 [features]
 default = []
-speaker-aec = []
+speaker-aec = ["dep:aec"]
 
 [dependencies]
+aec = { path = "../../lib/aec", optional = true }
 violet.workspace = true
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -1,13 +1,12 @@
-//! SpeexDSP 160 ms linear cancellation, delay alignment and residual suppression.
+//! What the speaker plays taken out of what the microphone hears: the linear part (apps/lib/aec,
+//! 160 ms), delay alignment and residual suppression.
 //! Each 40 ms mic chunk is paired with the board's post-gain speaker samples.
-use std::alloc::Layout;
 use std::{
     f32::consts::PI,
     time::{Duration, Instant},
 };
 
 const N: usize = 640; // 40 ms @ 16 kHz (= 4 * 160 = 5 * 128 exact)
-const TAIL_SAMPLES: i32 = 2560; // 160 ms (16 ms causal margin + 144 ms room tail)
 const DELAY_HIST_LEN: usize = 4800; // 300 ms @ 16 kHz
 const DELAY_DECIM: usize = 4; // 4 kHz
 const DELAY_HIST_D: usize = DELAY_HIST_LEN / DELAY_DECIM; // 1200
@@ -22,43 +21,6 @@ const FFT_BINS: usize = 129;
 const PF_BANDS: usize = 6;
 const PF_BAND_EDGES: [usize; PF_BANDS + 1] = [2, 8, 19, 38, 64, 96, 126];
 const ENV_LAGS: [isize; 5] = [-3, 0, 2, 5, 8]; // -24, 0, +16, +40, +64 ms @ 8 ms hop
-
-type State = *mut std::ffi::c_void;
-#[link(name = "speexdsp", kind = "static")]
-extern "C" {
-    fn speex_echo_state_init(frame: i32, tail: i32) -> State;
-    fn speex_echo_state_reset(s: State);
-    fn speex_echo_state_destroy(s: State);
-    fn speex_echo_ctl(s: State, cmd: i32, arg: *mut i32) -> i32;
-    fn speex_echo_cancellation(s: State, mic: *const i16, reference: *const i16, out: *mut i16);
-}
-
-/// The memory SpeexDSP asks for (speex.h), zeroed; its size is kept in front of it, for `speex_free`.
-const FRONT: usize = 16;
-
-#[no_mangle]
-extern "C" fn speex_alloc(size: i32) -> *mut u8 {
-    let Ok(layout) = Layout::from_size_align(size.max(0) as usize + FRONT, FRONT) else { return std::ptr::null_mut() };
-    // SAFETY: never empty, and big enough for the size in front.
-    unsafe {
-        let whole = std::alloc::alloc_zeroed(layout);
-        if whole.is_null() {
-            return whole;
-        }
-        whole.cast::<usize>().write(layout.size());
-        whole.add(FRONT)
-    }
-}
-
-/// # Safety
-/// `at` came from `speex_alloc`, or is null.
-#[no_mangle]
-unsafe extern "C" fn speex_free(at: *mut u8) {
-    if !at.is_null() {
-        let whole = at.sub(FRONT);
-        std::alloc::dealloc(whole, Layout::from_size_align_unchecked(whole.cast::<usize>().read(), FRONT));
-    }
-}
 
 #[derive(Clone, Copy, Default)]
 struct Cpx {
@@ -745,7 +707,7 @@ impl DelayAligner {
 }
 
 pub struct Cancel {
-    s: State,
+    linear: aec::Canceller,
     res: CustomRes,
     aligner: DelayAligner,
     last_erle: f32,
@@ -755,23 +717,14 @@ pub struct Cancel {
 
 impl Default for Cancel {
     fn default() -> Self {
-        let s = unsafe { speex_echo_state_init(160, TAIL_SAMPLES) };
-        assert!(!s.is_null());
-        assert_eq!(unsafe { speex_echo_ctl(s, 24, &mut 16000) }, 0);
         Self {
-            s,
+            linear: aec::Canceller::default(),
             res: CustomRes::new(-46.0, -3.0),
             aligner: DelayAligner::default(),
             last_erle: 1.0,
             next: None,
             frames: 0,
         }
-    }
-}
-
-impl Drop for Cancel {
-    fn drop(&mut self) {
-        unsafe { speex_echo_state_destroy(self.s) }
     }
 }
 
@@ -793,7 +746,7 @@ impl Cancel {
             })
             .unwrap_or(0);
         if offset.abs() > 200_000 {
-            unsafe { speex_echo_state_reset(self.s) };
+            self.linear.reset();
             self.res.reset();
             self.aligner.locked = false;
             self.aligner.cand_cnt = 0;
@@ -806,22 +759,20 @@ impl Cancel {
         }
         let mut ref_aligned = [0i16; N];
         if self.aligner.step(&mic_blk, reference, &mut ref_aligned, self.last_erle) {
-            unsafe { speex_echo_state_reset(self.s) };
+            self.linear.reset();
             self.res.reset();
         }
 
-        // 4 x 160-sample linear Speex MDF frames (= 640 samples)
+        // 4 x 160-sample linear frames (= 640 samples)
         let mut lin_blk = [0i16; N];
         let (mut mic_e, mut lin_e) = (1.0f64, 1.0f64);
         for f in 0..4 {
-            let base = f * 160;
-            let mic = &mic_blk[base..base + 160];
-            let far = &ref_aligned[base..base + 160];
-            let lin = &mut lin_blk[base..base + 160];
-            unsafe {
-                speex_echo_cancellation(self.s, mic.as_ptr(), far.as_ptr(), lin.as_mut_ptr());
-            }
-            for j in 0..160 {
+            let base = f * aec::FRAME;
+            let mic: &[i16; aec::FRAME] = mic_blk[base..][..aec::FRAME].try_into().unwrap();
+            let far = ref_aligned[base..][..aec::FRAME].try_into().unwrap();
+            let lin = self.linear.process(mic, far);
+            lin_blk[base..][..aec::FRAME].copy_from_slice(&lin);
+            for j in 0..aec::FRAME {
                 mic_e += (mic[j] as f64).powi(2);
                 lin_e += (lin[j] as f64).powi(2);
             }

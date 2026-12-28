@@ -460,7 +460,7 @@ def main(out, compress=False, skip=(), board=None):
     active_apps = [a for a in apps if a.is_dir() and a.name not in skip and
                    (a.name != "wireguard" or board == "play")]
     if speaker_aec_enabled(board, skip):
-        files["etc/licenses/speexdsp.txt"] = ((ROOT / "apps/open/agent/vendor/speexdsp/COPYING").read_bytes(), 0o100444)
+        files["etc/licenses/speexdsp.txt"] = ((ROOT / "apps/lib/aec/LICENSE-SPEEXDSP").read_bytes(), 0o100444)
     standalone = {"ladybird", "wireguard"}
     crates = [a for a in active_apps if (a / "Cargo.toml").exists() and a.name not in standalone]
 

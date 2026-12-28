@@ -1,0 +1,5 @@
+[package]
+name = "aec"
+version = "0.1.0"
+edition = "2021"
+description = "Takes what the speaker plays out of what the microphone hears"
