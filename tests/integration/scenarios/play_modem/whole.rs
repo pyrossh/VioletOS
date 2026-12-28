@@ -1,12 +1,13 @@
 //! The whole driver in a phone: from the start of the modem to its end.
 use super::modem::network::{State, Wanted};
-use super::outside::{exchange::OPEN, NETWORKS, PACKETS, SEED, SPENT};
-use super::phone::chip::{beacon, key_packet, OWN};
+use super::outside::{exchange::STATION, NETWORKS, PACKETS, SEED, SPENT};
+use super::phone::chip::{beacon, OWN};
 use super::phone::network::{Card, ACCESS, CARD, CONNECTIONS, DEVICE};
 use super::phone::*;
 use super::scan::passive_scan::AccessPoint;
 use super::wifi::State as Link;
 use super::{handoff, hex, machine};
+use crate::radio::handshake::{access_point::RSN, authenticator::Authenticator};
 
 const HOME: [u8; 6] = [0x10, 0x20, 0x30, 0x40, 0x50, 1];
 const CAFE: [u8; 6] = [0x10, 0x20, 0x30, 0x40, 0x50, 2];
@@ -14,7 +15,7 @@ const SOMEBODY: [u8; 6] = [6, 5, 4, 3, 2, 1];
 const EVERYBODY: [u8; 6] = [0xff; 6];
 
 fn networks() {
-    CHIP.with_borrow_mut(|chip| chip.air = vec![beacon(HOME, "Home", 36, true), beacon(CAFE, "Cafe", 6, false)]);
+    CHIP.with_borrow_mut(|chip| (chip.air, chip.secret) = (vec![beacon(HOME, "Home", 36, true), beacon(CAFE, "Cafe", 6, false)], [7; 32]));
 }
 fn network(name: &str) -> AccessPoint {
     let found = NETWORKS.with_borrow(|all| all.aps[..all.ap_count].iter().find(|ap| &ap.ssid[..ap.ssid_len] == name.as_bytes()).copied());
@@ -93,8 +94,8 @@ fn the_phone_looks_for_networks_and_joins_one_with_a_password() {
     // keys, and that anything may go. Then it may stay.
     until("it stays", || CHIP.with_borrow(|chip| chip.commands.last().unwrap().0 == 0x1c005));
     assert_eq!(commands(), [0x5003, 0x6001, 0x7008, 0x7008, 0x6005, 0x5005, 0x5009, 0x5009, 0x6004, 0x1c005]);
-    let (name, secret, theirs, ours) = OPEN.with_borrow(|open| open.clone().unwrap());
-    assert_eq!((&name[..], secret, &theirs[..2], &ours[..2]), (&b"Home"[..], [7; 32], &[48u8, 20][..], &[48u8, 20][..]));
+    let keys = |what: fn(&Authenticator) -> bool| CHIP.with_borrow(|chip| what(chip.agree.as_ref().unwrap()));
+    assert!(keys(|agree| agree.done && agree.elements == RSN), "both have the keys");
     assert_eq!((page().wifi.eapol_ok.get(), page().wifi.keepalive_interval.get()), (1, 30));
 
     // A packet goes: the frame has the network's addresses, and is marked for encryption.
@@ -123,8 +124,12 @@ fn the_phone_looks_for_networks_and_joins_one_with_a_password() {
     assert_eq!((take(), page().wifi.rx_wpa2_rejected.get()), (None, 1));
 
     // The access point has a new key for everybody.
-    CHIP.with_borrow_mut(|chip| chip.arrive(OWN, HOME, 0x888e, &key_packet(5, 0x1382)));
-    until("a new key", || page().wifi.gtk_install_seen.get() == 1);
+    CHIP.with_borrow_mut(|chip| {
+        let agree = chip.agree.as_mut().unwrap();
+        (agree.group, agree.done) = ((2, [0xcc; 16]), false);
+        chip.key_packet(Authenticator::new_group);
+    });
+    until("a new key", || page().wifi.gtk_install_seen.get() == 1 && keys(|agree| agree.done));
     assert_eq!((commands(), page().wifi_rekeys.get(), driver.state()), (vec![0x5009], 1, Link::Up));
 
     // The phone looks around while it has a network, and then leaves it.
@@ -132,8 +137,9 @@ fn the_phone_looks_for_networks_and_joins_one_with_a_password() {
     assert_eq!((commands(), driver.state(), network("Cafe").bssid), (vec![0x3001], Link::Up, CAFE));
     until("it is gone", || driver.leave());
     assert_eq!((commands(), driver.state()), (vec![0x5007, 0x6002, 0x5006], Link::Joins));
-    assert!(OPEN.with_borrow(|open| open.is_none()));
+    assert!(STATION.with_borrow(|station| station.is_none()));
     assert!(driver.leave() && !driver.send(&packet));
+    CHIP.with_borrow_mut(|chip| chip.secret = [8; 32]);
     assert!(driver.join(&home, &[8; 32]));
     until("a link again", || driver.state() == Link::Up);
 }
@@ -141,7 +147,7 @@ fn the_phone_looks_for_networks_and_joins_one_with_a_password() {
 #[test]
 fn a_network_without_a_password_needs_no_keys() {
     joined("Cafe");
-    assert!(OPEN.with_borrow(|open| open.is_none()));
+    assert!(STATION.with_borrow(|station| station.is_none()));
     assert_eq!(page().wifi.eapol_ok.get(), 0);
     assert!(driver().send(&[&SOMEBODY[..], &OWN, &[8, 0], &[1; 40]].concat()));
     CHIP.with_borrow_mut(|chip| chip.arrive(OWN, SOMEBODY, 0x0800, b"hello, it is all in the clear"));
@@ -212,7 +218,7 @@ fn a_link_ends_in_many_ways() {
     assert!(driver().join(&network("Home"), &[7; 32]));
     for _ in 0..3 {
         turns(100);
-        CHIP.with_borrow_mut(|chip| chip.arrive(OWN, HOME, 0x888e, &key_packet(1, 0x008a)));
+        CHIP.with_borrow_mut(|chip| chip.key_packet(Authenticator::first));
     }
     until("wrong", || driver().state() != Link::Joins);
     assert_eq!(driver().state(), Link::WrongKey);

@@ -58,9 +58,9 @@ NOT_HOST_TESTS = (
     "targets/qemu/",  # boot QEMU; their own make targets run them (test-system, test-open, ...)
     "targets/moto-g-pure/test_boot.py",  # boots the handset image in QEMU (make test-moto-ui, test-moto-diagnostics)
     "services/radio/test_ip_live.py",  # Radio's network on the Internet, through libslirp (make test-moto-ip-live)
-    "targets/moto-g-pure/test_supplicant.py",  # needs hostap's sources, a download (make test-wpa)
     "system/package-manager/test_signed_boot.py",  # boots QEMU (make test-packages)
-    "services/radio/test_tls.py",  # started below, as its own step
+    "services/radio/test_tls.py",  # started below, as a step of its own
+    "services/radio/test_handshake.py",  # so is this one
     "benchmarks/",  # apps that models wrote in benchmark runs, kept as results
 )
 SYSTEM_INCLUDE_PREFIXES = (
@@ -1298,8 +1298,12 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     # The cryptography itself (services/crypto) and, on it, Radio's TLS client against OpenSSL.
     add_rustc_test(dag, cas, rustc_bin, cc_bin, "crypto", REPO / "services/crypto/lib.rs", REPO / "build/tests/crypto",
                    extra_flags=lambda: build_crypto.libraries(REPO, rustc_bin, "-O"), deps=["prep:crypto"], priority=5)
-    dag.add("py:radio_tls", lambda: run_cmd([py, "services/radio/test_tls.py"], env={"HOST_RUSTC": os.path.abspath(rustc_bin)}),
-            deps=["prep:crypto"], priority=3)
+    for name in ("tls", "handshake"):
+        dag.add(f"py:radio_{name}", lambda name=name: run_cmd([py, f"services/radio/test_{name}.py"], env={"HOST_RUSTC": os.path.abspath(rustc_bin)}),
+                deps=["prep:crypto"], priority=3)
+    for name, source in (("radio_handshake", "services/radio/handshake/tests/host.rs"), ("wifi_pmf", "targets/moto-g-pure/test_pmf.rs")):
+        add_rustc_test(dag, cas, rustc_bin, cc_bin, name, REPO / source, REPO / "build/tests" / name,
+                       extra_flags=lambda: build_crypto.flags(REPO, rustc_bin, "-O"), deps=["prep:crypto"], priority=5)
 
     # --- Long-tail / high-priority tests started immediately at t=0 ---
     add_rustc_test(
@@ -1480,7 +1484,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("tcb_host", "runtime/open/tests/tcb_host.rs", "build/tests/tcbsplit/tcb_host", [], [], None, 12),
         ("broker_host", "runtime/open/tests/broker_host.rs", "build/tests/tcbsplit/broker_host", ["-A", "non_upper_case_globals"], [], None, 12),
         ("elf_host", "runtime/open/tests/elf_host.rs", "build/tests/elf/host", [], [], None, 15),
-        ("wifi_pmf", "targets/moto-g-pure/test_pmf.rs", "build/tests/wifi-pmf", [], [], None, 15),
         ("hci_host", "runtime/open/tests/hci_host.rs", "build/tests/bt-wifi/hci_host", [], [], None, 15),
         ("sae", "targets/moto-g-pure/test_sae.rs", "build/tests/bt-wifi/sae", [], [], None, 15),
         ("appstore_reconcile", "runtime/open/tests/appstore_reconcile_host.rs", "build/tests/appstore_reconcile", [], [], None, 15),

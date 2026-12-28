@@ -2,7 +2,6 @@
 //! with an access point, the RSN element sent to it, the protected-frame
 //! checks (in pmf.rs), and Radio's driver (wlan_axi.rs) against a register
 //! model of the firmware. No firmware bundle needed: `make test-unit` runs it.
-//! `make test-wpa` runs it again on hostap's AES, the handset's cipher.
 #![allow(dead_code)]
 mod passive_scan;
 mod pmf;
@@ -131,7 +130,7 @@ fn rsn_element_matches_what_was_agreed() {
     let (_, plain) = element(&format!("{PSK} 0000"));
     assert_eq!(plain, station::RSN);
     assert_eq!(plain, hex("3014 0100 000fac04 0100 000fac04 0100 000fac02 0000"));
-    // The same elements as test_supplicant.py's independent authenticator expects.
+    // The same elements as services/radio/test_handshake.py's access point expects.
     let (_, capable) = element(&format!("{TRANSITION} 8000"));
     assert_eq!(capable, hex("301a 0100 000fac04 0100 000fac04 0100 000fac02 8000 0000 000fac06"));
     let (_, required) = element(&format!("{PSK} c000"));
@@ -521,7 +520,7 @@ fn a_link_in_doubt_ends_only_when_what_is_sent_brings_nothing_back() {
 }
 
 #[test]
-fn a_key_frame_in_the_clear_does_not_reach_hostap_on_a_protected_link() {
+fn a_key_frame_in_the_clear_is_not_heard_on_a_protected_link() {
     let clear = key_frame(&STATION, &AP, false);
     let encrypted = key_frame(&STATION, &AP, true);
     // The first handshake's frames come in the clear: delivered.
@@ -545,8 +544,8 @@ fn a_key_frame_in_the_clear_does_not_reach_hostap_on_a_protected_link() {
         assert_eq!(axi.poll_data(&mut [0u8; 1536], &mut key), Ok((0, 6)));
         assert_eq!(key[..6], encrypted[30..36]);
     }
-    // Without 802.11w nothing changes: hostap sees both (and since this
-    // change ends the link only when it decides to: test_supplicant.py).
+    // Without 802.11w both are heard (and what is in one says whether the
+    // link ends: services/radio/test_handshake.py).
     let mut axi = joined(0);
     radio_io::with(|m| m.receive_packet(&clear));
     assert_eq!(poll(&mut axi), Ok((0, 6)));

@@ -1,33 +1,23 @@
-//! The supplicant calls back synchronously on Radio's sole thread.
-use super::{passive_scan::AccessPoint, radio_io, station, wlan_axi::Axi};
+//! Radio's Wi-Fi link: its keys, and the network on it.
+use super::handshake::access_point::{self, Step};
+use super::handshake::{Heard, Station};
+use super::keys::{self, Driver};
+use super::{passive_scan::AccessPoint, radio_io, wlan_axi::Axi};
 use crate::protocol::*;
 use core::slice;
 
-extern "C" {
-    fn station_wpa_open(
-        ctx: *mut core::ffi::c_void,
-        mac: *const u8,
-        ap: *const u8,
-        ssid: *const u8,
-        ssid_len: usize,
-        beacon: *const u8,
-        beacon_len: usize,
-        assoc: *const u8,
-        assoc_len: usize,
-        pmk: *const u8,
-        akm: i32,
-        mfp: i32,
-        pmkid: *const u8,
-        pmksa: i32,
-        ap_rsnxe: *const u8,
-        ap_rsnxe_len: usize,
-        own_rsnxe: *const u8,
-        own_rsnxe_len: usize,
-    ) -> i32;
-    fn station_wpa_transition_disable() -> u8;
-    fn station_wpa_rx(frame: *const u8, n: usize) -> i32;
-    fn station_wpa_close();
-    fn station_wpa_poll();
+/// The joined access point's keys, and the phone's own as an access point. Radio is one thread, and
+/// neither is used while the driver works for it.
+static mut STATION: Option<Station> = None;
+static mut HOST: access_point::AccessPoint = access_point::AccessPoint::IDLE;
+fn joined() -> &'static mut Option<Station> {
+    unsafe { &mut *core::ptr::addr_of_mut!(STATION) }
+}
+fn host() -> &'static mut access_point::AccessPoint {
+    unsafe { &mut *core::ptr::addr_of_mut!(HOST) }
+}
+fn driver(axi: &mut Axi) -> Driver<'_> {
+    Driver { axi, random: |out| unsafe { radio_random(out.as_mut_ptr(), out.len()) == 0 } }
 }
 
 #[no_mangle]
@@ -43,57 +33,6 @@ pub(super) unsafe extern "C" fn radio_random(out: *mut u8, n: usize) -> i32 {
         chunk.copy_from_slice(&block[..chunk.len()]);
     }
     0
-}
-
-#[no_mangle]
-unsafe extern "C" fn radio_send_eapol(ctx: *mut Axi, p: *const u8, n: usize) -> i32 {
-    if (*ctx).transmit_eapol(slice::from_raw_parts(p, n)).is_ok() {
-        0
-    } else {
-        -1
-    }
-}
-#[no_mangle]
-unsafe extern "C" fn radio_set_ccmp(
-    ctx: *mut Axi,
-    pair: i32,
-    id: i32,
-    key: *const u8,
-    seq: *const u8,
-    n: usize,
-) -> i32 {
-    if key.is_null() || n > 8 || (n != 0 && seq.is_null()) || !(0..4).contains(&id) {
-        return -1;
-    }
-    let counter = if n == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(seq, n)
-    };
-    if (*ctx)
-        .install_ccmp(pair != 0, id as u8, slice::from_raw_parts(key, 16), counter)
-        .is_ok()
-    {
-        0
-    } else {
-        -1
-    }
-}
-
-/// The integrity group key (IGTK) from the handshake or a group rekey, with
-/// its 6-byte packet number. Only a link that negotiated management frame
-/// protection takes one.
-#[no_mangle]
-unsafe extern "C" fn radio_set_igtk(ctx: *mut Axi, id: i32, key: *const u8, ipn: *const u8) -> i32 {
-    if key.is_null() || ipn.is_null() || !(4..=5).contains(&id) {
-        return -1;
-    }
-    let (key, ipn) = (slice::from_raw_parts(key, 16), slice::from_raw_parts(ipn, 6));
-    if (*ctx).install_igtk(id as u8, key, ipn).is_ok() {
-        0
-    } else {
-        -1
-    }
 }
 
 /// A network's key from an app (SSID, its length, PMK), kept for this boot only.
@@ -135,94 +74,17 @@ pub fn authorize(axi: &mut Axi, ap: &AccessPoint) -> Result<(), u32> {
             return Err(50);
         }
     }
-    let akm = if ap.akm == 6 { 6 } else { 2 };
-    let result = handshake(axi, ap, &profile.data, akm, None, false);
-    for byte in &mut profile.data {
-        unsafe {
-            core::ptr::write_volatile(byte, 0);
-        }
-    }
+    let link = AccessPoint { akm: if ap.akm == 6 { 6 } else { 2 }, ..*ap };
+    let result = keys::agree(&mut driver(axi), &link, &profile.data, joined());
+    crypto::wipe(&mut profile.data);
     result
 }
 
-/// The 4-way handshake after SAE (with its PMKID) or 802.1X (the PMK from
-/// the EAP method), on the link `ap` describes (its `akm` and `mfp` as
-/// join.rs chose them). Answers the Transition Disable bits message 3 carried.
-pub fn authorize_with(axi: &mut Axi, ap: &AccessPoint, pmk: &[u8; 32], pmkid: Option<&[u8; 16]>) -> Result<u8, u32> {
-    handshake(axi, ap, pmk, ap.akm, pmkid, true)?;
-    Ok(unsafe { station_wpa_transition_disable() })
-}
-
-fn handshake(axi: &mut Axi, ap: &AccessPoint, pmk: &[u8; 32], akm: u8, pmkid: Option<&[u8; 16]>, pmksa: bool) -> Result<(), u32> {
-    let mac = axi.station;
-    // The same element as in the association request (station::request).
-    let mut rsn = [0; station::RSN_MAX];
-    let rsn_len = station::rsne(ap, &mut rsn);
-    // The access point's RSN Extension element from its beacon, whatever the
-    // key management: message 3 carries it whenever the beacon does, and
-    // hostap refuses a message 3 that differs from what it was given (an
-    // access point without one is as before). Ours exists only on an SAE
-    // link by hash-to-element (station::rsnxe, as in the association).
-    let own = station::rsnxe(ap);
-    let ap_x = &ap.rsnxe[..ap.rsnxe_len];
-    let own_x: &[u8] = own.as_ref().map_or(&[], |x| &x[..]);
-    let rc = unsafe {
-        station_wpa_open(
-            (axi as *mut Axi).cast(),
-            mac.as_ptr(),
-            ap.bssid.as_ptr(),
-            ap.ssid.as_ptr(),
-            ap.ssid_len,
-            ap.rsne.as_ptr(),
-            ap.rsne_len,
-            rsn.as_ptr(),
-            rsn_len,
-            pmk.as_ptr(),
-            i32::from(akm),
-            i32::from(ap.mfp),
-            pmkid.map_or(core::ptr::null(), |p| p.as_ptr()),
-            i32::from(pmksa),
-            ap_x.as_ptr(),
-            ap_x.len(),
-            own_x.as_ptr(),
-            own_x.len(),
-        )
-    };
-    radio_io::trace(4, u32::from(rc == 0));
-    if rc != 0 {
-        return Err(JOIN_HANDSHAKE_TIMEOUT);
-    }
-    let start = radio_io::now();
-    let mut frame = [0; 1536];
-    // EAPOL frames from the access point. With a wrong key it never sends
-    // message 3: it keeps repeating message 1 after our message 2. Only that
-    // (message 1 at least three times) is reported as JOIN_AUTH, which makes
-    // the Wi-Fi app ask for the password again; silence or one lost frame is
-    // JOIN_HANDSHAKE_TIMEOUT. Neither costs a saved key.
-    let mut received = 0u32;
-    let result = (|| {
-        while !radio_io::expired(start, 8000) {
-            unsafe { station_wpa_poll() };
-            let n = axi.receive_eapol(&mut frame)?;
-            if n != 0 {
-                received += 1;
-                let result = unsafe { station_wpa_rx(frame.as_ptr(), n) };
-                radio_io::trace(4, 0x10000 | ((result as u32 & 0xff) << 8) | u32::from(frame[6]));
-                match result {
-                    1 => return Ok(()),
-                    -1 | -2 => return Err(JOIN_AUTH),
-                    _ => {}
-                }
-            }
-        }
-        Err(if received >= 3 { JOIN_AUTH } else { JOIN_HANDSHAKE_TIMEOUT })
-    })();
-    if result.is_err() {
-        unsafe { station_wpa_close() };
-        // Keys this handshake may already have installed are of no more use.
-        axi.leave();
-    }
-    result
+/// The 4-way handshake after SAE or 802.1X, which made `pmk`, on the link `ap` describes (its `akm` and
+/// `mfp` as join.rs chose them). Answers the Transition Disable bits the third packet had.
+pub fn authorize_with(axi: &mut Axi, ap: &AccessPoint, pmk: &[u8; 32]) -> Result<u8, u32> {
+    keys::agree(&mut driver(axi), ap, pmk, joined())?;
+    Ok(joined().as_ref().map_or(0, Station::disable))
 }
 
 extern "C" {
@@ -239,33 +101,29 @@ pub unsafe fn close_net() {
     LINK_ERROR = false;
     TX_FAILURES = 0;
 }
-extern "C" {
-    fn ap_wpa_start(radio: *mut core::ffi::c_void, aa: *const u8, spa: *const u8, pmk: *const u8) -> i32;
-    fn ap_wpa_rx(frame: *const u8, n: usize) -> i32;
-    fn ap_wpa_poll() -> i32;
-    fn ap_wpa_done() -> i32;
-    fn ap_wpa_report() -> u32;
-}
 pub fn handshake_report() -> u32 {
-    unsafe { ap_wpa_report() }
+    host().report()
 }
 /// Drive the access point's 4-way handshake with the associated phone.
 /// A failed handshake waits for the phone to associate again.
-pub fn authenticator_step(axi: &mut Axi, pmk: &[u8; 32], eapol: &[u8]) -> Result<(), u32> {
-    unsafe {
-        if core::mem::take(&mut axi.new_client) {
-            let (aa, spa) = (axi.ap.bssid, axi.peer_address());
-            ap_wpa_start((axi as *mut Axi).cast(), aa.as_ptr(), spa.as_ptr(), pmk.as_ptr());
-        }
-        let rc = if eapol.is_empty() { ap_wpa_poll() } else { ap_wpa_rx(eapol.as_ptr(), eapol.len()) };
-        if rc < 0 {
-            axi.client_state = 0;
-        }
+pub fn authenticator_step(axi: &mut Axi, pmk: &[u8; 32], eapol: &mut [u8]) -> Result<(), u32> {
+    let now = radio_io::now();
+    if core::mem::take(&mut axi.new_client) {
+        let (own, phone) = (axi.ap.bssid, axi.peer_address());
+        host().start(&own, &phone, pmk, now, &mut driver(axi));
+    }
+    let good = if eapol.is_empty() {
+        host().poll(now, unsafe { ticks_per_ms } * 1000, &mut driver(axi))
+    } else {
+        host().hear(eapol, now, &mut driver(axi))
+    };
+    if !good {
+        axi.client_state = 0;
     }
     Ok(())
 }
 pub fn authenticated() -> bool {
-    unsafe { ap_wpa_done() != 0 }
+    host().step == Step::Done
 }
 /// Read the provisioned pairwise master key for `ssid` from the supervisor.
 pub fn profile_key(ssid: &[u8]) -> Option<[u8; 32]> {
@@ -342,13 +200,12 @@ unsafe extern "C" fn radio_l2_recv(p: *mut u8, n: usize) -> i32 {
             size as i32
         }
         Ok((_, size)) if (*DEVICE).ap_mode => {
-            ap_wpa_rx(key.as_ptr(), size);
+            host().hear(&mut key[..size], radio_io::now(), &mut driver(&mut *DEVICE));
             0
         }
-        // A key frame after the handshake. Only hostap deciding that the
-        // link must go (-1) ends it. A frame it merely rejects (-2: replayed
-        // counter, bad MIC, malformed) can be anybody's and is dropped.
-        Ok((_, size)) if station_wpa_rx(key.as_ptr(), size) != -1 => 0,
+        // A key frame after the handshake. Only if the handshake says that the link must go does it. A
+        // frame it merely refuses (sent again, signed wrong, malformed) can be anybody's and is dropped.
+        Ok((_, size)) if joined().as_mut().is_some_and(|station| station.hear(&mut key[..size], &mut driver(&mut *DEVICE)) != Heard::GaveUp) => 0,
         _ => {
             LINK_ERROR = true;
             -1
@@ -371,7 +228,6 @@ pub fn tick_clock() {
 }
 extern "C" {
     fn station_net_phone_time(out: *mut u32) -> i32;
-    static ticks_per_ms: u32;
 }
 /// Ask the phone's relay for the time. Returns true when it answered.
 pub unsafe fn phone_time() -> bool {
@@ -407,7 +263,7 @@ pub unsafe fn join_ip(dev: *mut Axi) -> bool {
 }
 pub unsafe fn close() {
     station_net_close();
-    station_wpa_close();
+    *joined() = None;
     if !DEVICE.is_null() {
         (*DEVICE).leave();
     }
@@ -416,7 +272,6 @@ pub unsafe fn close() {
     TX_FAILURES = 0;
 }
 pub unsafe fn poll() -> bool {
-    station_wpa_poll();
     station_net_poll();
     !LINK_ERROR
 }

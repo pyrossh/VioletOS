@@ -85,7 +85,7 @@ def build(out, skip_apps=False):
     # The services, with this phone's drivers.
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
     packages.components(
-        REPO, out, cc, common, incs, rustc, target="pixel",
+        REPO, out, cc, incs, rustc, target="pixel",
         storage_backend=HERE / "ramdisk.rs", touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
         radio_backend=HERE / "radio.rs", audio_backend=HERE / "audio.rs",
     )

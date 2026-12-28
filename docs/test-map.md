@@ -160,7 +160,7 @@ Main's app-drawn lock was replaced by the trusted UI's when the branches merged;
 
 ## Kept as they were
 
-These came before the waves, or are host-only, and stay as separate local targets outside the loop: `test-emulator`, `test-isolation`, `test-audio`, `test-open`, `test-memory`, `test-ladybird`, `test-wifi-app`, `test-open-apps`, `test-shield`, `test-shield-unit`, the handset targets, and from wave 1 the host-only `test-radio-tls` (`make test-unit` runs it too now), `test-storage-long`, `test-wpa`, `test-sae`.
+These came before the waves, or are host-only, and stay as separate local targets outside the loop: `test-emulator`, `test-isolation`, `test-audio`, `test-open`, `test-memory`, `test-ladybird`, `test-wifi-app`, `test-open-apps`, `test-shield`, `test-shield-unit`, the handset targets, and from wave 1 the host-only `test-radio-tls` (`make test-unit` runs it too now), `test-storage-long`, `test-sae`. `test-wpa` is gone: `services/radio/test_handshake.py` took its place, in `make test-unit`.
 
 `test-packages` and `test-packages-floor` (wave 1, QEMU: a patched, unsigned or foreign-signed Radio must not boot; one below the rollback floor must not boot) are boot-path tests, each with its own staged catalog and image build. They stay local targets **outside the loop**: folding them into test_system.py would add an image build each. What the loop does cover: the refusals themselves, decided by `system/package-manager/verify.rs`, which `make test-unit` tests with the phone's cryptography (`test_verify.sh`). What it does not: that supervisor.rs's `valid_package` calls the verifier when it starts a component, acts on its answer and passes the floor. Run `make test-packages test-packages-floor` after changing supervisor.rs's package path.
 

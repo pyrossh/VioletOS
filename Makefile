@@ -207,15 +207,12 @@ build/moto-debug build/moto-package: $(USB_TOOL)
 MOTO_WIFI_STOCK ?= build/xt2163dl/S3RHS32.20-42-13-2-3-2/stock/wifi
 HOST_RUSTC ?= $(or $(shell command -v rustc),build/rust-aarch64/rustup/toolchains/1.100.0-aarch64-apple-darwin/bin/rustc)
 test-moto-radio: moto
-	HOST_RUSTC="$(HOST_RUSTC)" $(PYTHON) targets/moto-g-pure/test_supplicant.py
 	"$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_history.rs -o build/sel4/moto-aarch64/test-history
 	build/sel4/moto-aarch64/test-history
-	VIOLET_TEST_WIFI_BUNDLE="$(abspath build/sel4/moto-aarch64/wifi-firmware.bin)" VIOLET_TEST_WLAN_IMAGE="$(abspath $(MOTO_WIFI_STOCK)/WIFI_RAM_CODE_soc1_0_1_1.bin)" "$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_radio.rs -o build/sel4/moto-aarch64/test-radio
+	VIOLET_TEST_WIFI_BUNDLE="$(abspath build/sel4/moto-aarch64/wifi-firmware.bin)" VIOLET_TEST_WLAN_IMAGE="$(abspath $(MOTO_WIFI_STOCK)/WIFI_RAM_CODE_soc1_0_1_1.bin)" "$(HOST_RUSTC)" --edition=2021 --test targets/moto-g-pure/test_radio.rs $$(HOST_RUSTC="$(HOST_RUSTC)" $(PYTHON) services/crypto/build_crypto.py) -o build/sel4/moto-aarch64/test-radio
 	build/sel4/moto-aarch64/test-radio
 
-# The handset's WPA2 client (hostap plus targets/moto-g-pure/supplicant.c)
-# against an independent authenticator, with and without 802.11w. Local, not
-# in CI: it needs hostap's sources (kept by `make moto`, or fetched here).
+# hostap, which phones do not have: some tests compare with it.
 HOSTAP := wpa_supplicant-2.11
 HOSTAP_SHA256 := 912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a
 build/sel4/$(HOSTAP)/src/rsn_supp/wpa.c:
@@ -223,10 +220,6 @@ build/sel4/$(HOSTAP)/src/rsn_supp/wpa.c:
 	curl -fL https://w1.fi/releases/$(HOSTAP).tar.gz -o build/sel4/downloads/$(HOSTAP).tar.gz
 	echo "$(HOSTAP_SHA256)  build/sel4/downloads/$(HOSTAP).tar.gz" | shasum -a 256 -c - || { rm -f build/sel4/downloads/$(HOSTAP).tar.gz; exit 1; }
 	tar -xzf build/sel4/downloads/$(HOSTAP).tar.gz -C build/sel4
-
-.PHONY: test-wpa
-test-wpa: build/sel4/$(HOSTAP)/src/rsn_supp/wpa.c
-	HOST_RUSTC="$(HOST_RUSTC)" python3 targets/moto-g-pure/test_supplicant.py
 
 # WPA3-Personal SAE (targets/moto-g-pure/sae.rs) against hostap's own SAE on
 # OpenSSL 3 as the access point, anti-clogging tokens included (local, not CI;

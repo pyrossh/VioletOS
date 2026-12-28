@@ -347,6 +347,6 @@ fn came(frames: &mut Frames, keys: &mut Keys, frame: &Frame, link: Link, open: b
     let bytes = frame.bytes - head - 8;
     if !open && to == link.own && from == link.access_point && (4..=packet.len()).contains(&bytes) {
         frame.load(head + 8, &mut packet[..bytes]);
-        keys.hear(&packet[..bytes]);
+        keys.hear(&mut packet[..bytes]);
     }
 }

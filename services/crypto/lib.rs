@@ -44,6 +44,11 @@ pub fn aes128(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
     out
 }
 
+/// Overwrites what nobody should find later.
+pub fn wipe(bytes: &mut [u8]) {
+    zeroize::Zeroize::zeroize(bytes);
+}
+
 /// Whether two are the same, in a time that says nothing of where they differ.
 pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && core::hint::black_box(a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b))) == 0

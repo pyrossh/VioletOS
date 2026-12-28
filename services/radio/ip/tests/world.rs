@@ -422,6 +422,11 @@ impl Outside for Air {
         if self.gone.get() {
             return None;
         }
+        // Whoever waits for a frame lets time pass.
+        if self.passes.get() && self.frames.borrow().is_empty() {
+            self.clock.set(self.clock.get().wrapping_add(1));
+            self.internet.borrow_mut().send(false);
+        }
         if self.answers.get() {
             let packets = std::mem::take(&mut self.internet.borrow_mut().back);
             self.frames.borrow_mut().extend(packets.iter().map(|packet| frame(PHONE_MAC, ROUTER_MAC, 0x800, packet)));
@@ -429,12 +434,6 @@ impl Outside for Air {
         let Some(frame) = self.frames.borrow_mut().pop_front() else { return Some(0) };
         to[..frame.len()].copy_from_slice(&frame);
         Some(frame.len())
-    }
-    fn keys(&self) {
-        if self.passes.get() {
-            self.clock.set(self.clock.get().wrapping_add(1));
-            self.internet.borrow_mut().send(false);
-        }
     }
     fn cell_ready(&self) -> bool {
         self.cell_ready.get()

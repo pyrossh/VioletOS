@@ -19,7 +19,9 @@
 //! at once, as the standard has it.
 //!
 //! No hardware access and no allocation: Radio calls this with received frames
-//! and sends what it returns. AES is hostap's on the handset.
+//! and sends what it returns.
+use crypto::cipher::{cmac, Aes128};
+use crypto::{same, wipe};
 
 /// Longest frame `Link` asks Radio to send (an SA Query: 24 + 8 + 4 + 8).
 pub const REPLY: usize = 64;
@@ -38,187 +40,28 @@ const PLAIN: usize = 128;
 const QUERY_RETRY: u32 = 200;
 const QUERY_LIMIT: u32 = 1000;
 
-// `violet_hostap_aes` lets a host test run on the handset's cipher (make test-wpa).
-#[cfg(any(not(test), violet_hostap_aes))]
-mod cipher {
-    use core::ffi::c_void;
-    extern "C" {
-        fn aes_encrypt_init(key: *const u8, len: usize) -> *mut c_void;
-        fn aes_encrypt(ctx: *mut c_void, plain: *const u8, crypt: *mut u8) -> i32;
-        fn aes_encrypt_deinit(ctx: *mut c_void);
-        fn omac1_aes_128_vector(key: *const u8, parts: usize, part: *const *const u8, len: *const usize, mac: *mut u8) -> i32;
-    }
-    /// hostap's AES-CMAC (RFC 4493) of the concatenation of up to three parts.
-    pub fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> Option<[u8; 16]> {
-        let (mut part, mut len, mut mac) = ([core::ptr::null(); 3], [0; 3], [0; 16]);
-        let mut n = 0;
-        // hostap reads the first byte of every part it is given: none may be empty.
-        for p in parts.iter().filter(|p| !p.is_empty()) {
-            (part[n], len[n]) = (p.as_ptr(), p.len());
-            n += 1;
-        }
-        let rc = unsafe { omac1_aes_128_vector(key.as_ptr(), n, part.as_ptr(), len.as_ptr(), mac.as_mut_ptr()) };
-        (rc == 0).then_some(mac)
-    }
-    /// hostap's AES-128 key schedule (freed, and wiped by Radio's allocator, on drop).
-    pub struct Aes(*mut c_void);
-    impl Aes {
-        pub fn new(key: &[u8; 16]) -> Option<Self> {
-            let ctx = unsafe { aes_encrypt_init(key.as_ptr(), 16) };
-            (!ctx.is_null()).then_some(Self(ctx))
-        }
-        pub fn block(&self, b: &mut [u8; 16]) {
-            unsafe { aes_encrypt(self.0, b.as_ptr(), b.as_mut_ptr()) };
-        }
-    }
-    impl Drop for Aes {
-        fn drop(&mut self) {
-            unsafe { aes_encrypt_deinit(self.0) }
-        }
-    }
-}
-
-/// Host tests carry their own AES-128 (checked against FIPS-197 below).
-#[cfg(all(test, not(violet_hostap_aes)))]
-mod cipher {
-    pub struct Aes([[u8; 16]; 11], [u8; 256]);
-    thread_local! {
-        /// Set: no key schedule can be made, as when hostap's arena is full.
-        pub static EXHAUSTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-    }
-    fn sbox() -> [u8; 256] {
-        let mut s = [0u8; 256];
-        let (mut p, mut q) = (1u8, 1u8);
-        loop {
-            p = p ^ (p << 1) ^ if p & 0x80 != 0 { 0x1b } else { 0 };
-            q ^= q << 1;
-            q ^= q << 2;
-            q ^= q << 4;
-            if q & 0x80 != 0 {
-                q ^= 0x09;
-            }
-            s[p as usize] = 0x63 ^ q ^ q.rotate_left(1) ^ q.rotate_left(2) ^ q.rotate_left(3) ^ q.rotate_left(4);
-            if p == 1 {
-                break;
-            }
-        }
-        s[0] = 0x63;
-        s
-    }
-    fn double(b: u8) -> u8 {
-        (b << 1) ^ if b & 0x80 != 0 { 0x1b } else { 0 }
-    }
-    impl Aes {
-        pub fn new(key: &[u8; 16]) -> Option<Self> {
-            if EXHAUSTED.with(|e| e.get()) {
-                return None;
-            }
-            let s = sbox();
-            let mut keys = [[0u8; 16]; 11];
-            keys[0] = *key;
-            let mut rcon = 1u8;
-            for r in 1..11 {
-                let prev = keys[r - 1];
-                let mut word = [s[prev[13] as usize] ^ rcon, s[prev[14] as usize], s[prev[15] as usize], s[prev[12] as usize]];
-                rcon = double(rcon);
-                for i in 0..16 {
-                    word[i % 4] ^= prev[i];
-                    keys[r][i] = word[i % 4];
-                }
-            }
-            Some(Self(keys, s))
-        }
-        pub fn block(&self, b: &mut [u8; 16]) {
-            let xor = |b: &mut [u8; 16], k: &[u8; 16]| b.iter_mut().zip(k).for_each(|(b, k)| *b ^= k);
-            xor(b, &self.0[0]);
-            for round in 1..11 {
-                let mut t = [0u8; 16];
-                for i in 0..16 {
-                    // SubBytes and ShiftRows: row r of column c comes from column c + r.
-                    t[i] = self.1[b[(i + 4 * (i % 4)) % 16] as usize];
-                }
-                if round != 10 {
-                    for c in t.chunks_exact_mut(4) {
-                        let all = c[0] ^ c[1] ^ c[2] ^ c[3];
-                        let first = c[0];
-                        for i in 0..4 {
-                            let next = if i == 3 { first } else { c[i + 1] };
-                            c[i] ^= all ^ double(c[i] ^ next);
-                        }
-                    }
-                }
-                *b = t;
-                xor(b, &self.0[round]);
-            }
-        }
-    }
-    /// AES-CMAC (RFC 4493) of the concatenation of `parts`: the host tests' stand-in for hostap's.
-    pub fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> Option<[u8; 16]> {
-        let aes = &Aes::new(key)?;
-        fn double(b: &mut [u8; 16]) {
-            let carry = b[0] >> 7;
-            for i in 0..15 {
-                b[i] = b[i] << 1 | b[i + 1] >> 7;
-            }
-            b[15] = b[15] << 1 ^ carry * 0x87;
-        }
-        let mut k = [0u8; 16];
-        aes.block(&mut k);
-        double(&mut k); // K1
-        let mut x = [0u8; 16];
-        let mut n = 0;
-        // A full block is encrypted only once another byte follows it, so the
-        // last block (full or not) is still open at the end.
-        for part in parts {
-            for &byte in part.iter() {
-                if n == 16 {
-                    aes.block(&mut x);
-                    n = 0;
-                }
-                x[n] ^= byte;
-                n += 1;
-            }
-        }
-        if n != 16 {
-            x[n] ^= 0x80;
-            double(&mut k); // K2
-        }
-        for i in 0..16 {
-            x[i] ^= k[i];
-        }
-        aes.block(&mut x);
-        Some(x)
-    }
-}
-use cipher::{cmac, Aes};
-
-/// Compare without stopping at the first difference.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
-}
-
 /// AES-CCM with an 8-byte tag and a 2-byte length (RFC 3610; CCMP-128's
 /// parameters). Transforms `data` in place and returns the tag of the plaintext.
 /// `aad` is 1 to 30 bytes.
 #[inline(never)]
-fn ccm(aes: &Aes, nonce: &[u8; 13], aad: &[u8], data: &mut [u8], decrypt: bool) -> [u8; 8] {
+fn ccm(aes: &Aes128, nonce: &[u8; 13], aad: &[u8], data: &mut [u8], decrypt: bool) -> [u8; 8] {
     let mut x = [0u8; 16];
     x[0] = 0x59;
     x[1..14].copy_from_slice(nonce);
     x[14] = (data.len() >> 8) as u8;
     x[15] = data.len() as u8;
-    aes.block(&mut x);
+    aes.encrypt(&mut x);
     x[1] ^= aad.len() as u8;
     let mut n = 2;
     for &byte in aad {
         if n == 16 {
-            aes.block(&mut x);
+            aes.encrypt(&mut x);
             n = 0;
         }
         x[n] ^= byte;
         n += 1;
     }
-    aes.block(&mut x);
+    aes.encrypt(&mut x);
     let mut counter = [0u8; 16];
     counter[0] = 1;
     counter[1..14].copy_from_slice(nonce);
@@ -226,7 +69,7 @@ fn ccm(aes: &Aes, nonce: &[u8; 13], aad: &[u8], data: &mut [u8], decrypt: bool) 
         let mut s = counter;
         s[14] = ((i + 1) >> 8) as u8;
         s[15] = (i + 1) as u8;
-        aes.block(&mut s);
+        aes.encrypt(&mut s);
         for (k, b) in chunk.iter_mut().enumerate() {
             if decrypt {
                 *b ^= s[k];
@@ -236,9 +79,9 @@ fn ccm(aes: &Aes, nonce: &[u8; 13], aad: &[u8], data: &mut [u8], decrypt: bool) 
                 *b ^= s[k];
             }
         }
-        aes.block(&mut x);
+        aes.encrypt(&mut x);
     }
-    aes.block(&mut counter);
+    aes.encrypt(&mut counter);
     let mut tag = [0u8; 8];
     for i in 0..8 {
         tag[i] = x[i] ^ counter[i];
@@ -330,10 +173,8 @@ impl Link {
     /// whether the association now starting negotiated management frame protection.
     #[inline(never)]
     pub fn reset(&mut self, active: bool) {
-        for byte in self.tk.iter_mut().chain(self.igtk.iter_mut().flatten()) {
-            // Not optimised away, although the keys are not read again.
-            unsafe { core::ptr::write_volatile(byte, 0) };
-        }
+        wipe(&mut self.tk);
+        self.igtk.iter_mut().for_each(|key| wipe(key));
         let (id, ends) = (self.query_id, self.timeout_ends);
         *self = Self::new();
         self.active = active;
@@ -530,9 +371,7 @@ impl Link {
         if 32 + n + 8 > REPLY {
             return Verdict::Ignore;
         }
-        let Some(aes) = Aes::new(&self.tk) else {
-            return Verdict::Ignore;
-        };
+        let aes = Aes128::new(&self.tk);
         self.tx_pn += 1;
         let pn = self.tx_pn.to_le_bytes();
         out.fill(0);
@@ -567,7 +406,7 @@ impl Link {
         if pn <= self.rx_pn {
             return None;
         }
-        let aes = Aes::new(&self.tk)?;
+        let aes = Aes128::new(&self.tk);
         plain[..n].copy_from_slice(&body[..n]);
         let (aad, nonce) = ccmp_inputs(frame, pn, true);
         let tag = ccm(&aes, &nonce, &aad, &mut plain[..n], true);
@@ -601,9 +440,7 @@ impl Link {
         aad[0] = frame[0];
         aad[1] = frame[1] & !0x38;
         aad[2..].copy_from_slice(&frame[4..22]);
-        let Some(mic) = cmac(&self.igtk[slot], &[&aad, &frame[24..at + 10], &[0; 8]]) else {
-            return false;
-        };
+        let mic = cmac(&self.igtk[slot], &[&aad, &frame[24..at + 10], &[0; 8]]);
         if !same(&mic[..8], &mme[10..]) {
             return false;
         }
@@ -658,7 +495,7 @@ pub mod access_point {
         f.extend_from_slice(&ipn.to_le_bytes()[..6]);
         let mut aad = vec![f[0], f[1] & !0x38];
         aad.extend_from_slice(&f[4..22]);
-        let mic = cmac(igtk, &[&aad, &f[24..], &[0; 8]]).unwrap();
+        let mic = cmac(igtk, &[&aad, &f[24..], &[0; 8]]);
         f.extend_from_slice(&mic[..8]);
         f
     }
@@ -670,7 +507,7 @@ pub mod access_point {
         out.extend_from_slice(&[p[0], p[1], 0, 0x20, p[2], p[3], p[4], p[5]]);
         let mut body = f[24..].to_vec();
         let (aad, nonce) = ccmp_inputs(&out, pn, true);
-        let tag = ccm(&Aes::new(tk).unwrap(), &nonce, &aad, &mut body, false);
+        let tag = ccm(&Aes128::new(tk), &nonce, &aad, &mut body, false);
         out.extend_from_slice(&body);
         out.extend_from_slice(&tag);
         out
@@ -690,37 +527,8 @@ mod tests {
     }
 
     #[test]
-    fn test_aes_matches_fips_197() {
-        // FIPS-197 appendix C.1.
-        let aes = Aes::new(&key("000102030405060708090a0b0c0d0e0f")).unwrap();
-        let mut block = key("00112233445566778899aabbccddeeff");
-        aes.block(&mut block);
-        assert_eq!(block.to_vec(), hex("69c4e0d86a7b0430d8cdb78070b4c55a"));
-    }
-
-    #[test]
-    fn cmac_matches_rfc_4493() {
-        let aes = key("2b7e151628aed2a6abf7158809cf4f3c");
-        let m = hex("6bc1bee22e409f96e93d7e117393172a ae2d8a571e03ac9c9eb76fac45af8e51
-                     30c81c46a35ce411e5fbc1191a0a52ef f69f2445df4f9b17ad2b417be66c3710");
-        for (len, mac) in [
-            (0, "bb1d6929e95937287fa37d129b756746"),
-            (16, "070a16b46b4d4144f79bdd9dd04a287c"),
-            (40, "dfa66747de9ae63030ca32611497c827"),
-            (64, "51f0bebf7e3b9d92fc49741779363cfe"),
-        ] {
-            assert_eq!(cmac(&aes, &[&m[..len]]).unwrap().to_vec(), hex(mac), "{len} bytes");
-            // The same message in pieces, split inside and at block boundaries.
-            for cut in [0, 1, 16, 17, 32] {
-                let cut = cut.min(len);
-                assert_eq!(cmac(&aes, &[&m[..cut], &[], &m[cut..len]]).unwrap().to_vec(), hex(mac));
-            }
-        }
-    }
-
-    #[test]
     fn ccm_matches_rfc_3610_packet_vector_1() {
-        let aes = Aes::new(&key("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf")).unwrap();
+        let aes = Aes128::new(&key("c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"));
         let nonce: [u8; 13] = hex("00000003020100a0a1a2a3a4a5").try_into().unwrap();
         let packet: Vec<u8> = (0..31).collect();
         let mut data = packet[8..].to_vec();
@@ -735,7 +543,7 @@ mod tests {
     fn ccmp_matches_the_ieee_802_11_test_vector() {
         // The CCMP-128 data MPDU example of IEEE 802.11's annex of test vectors
         // (from 802.11i-2004 Annex H), with its published ciphertext and MIC.
-        let aes = Aes::new(&key("c97c1f67ce371185514a8a19f2bdd52f")).unwrap();
+        let aes = Aes128::new(&key("c97c1f67ce371185514a8a19f2bdd52f"));
         let header = hex("0848c32c 0fd2e128a57c 5030f1844408 abaea5b8fcba 8033");
         let mut data = hex("f8ba1a55d02f85ae967bb62fb6cda8eb7e78a050");
         let (aad, nonce) = ccmp_inputs(&header, 0xb5039776e70c, false);
@@ -797,8 +605,7 @@ mod tests {
         // vectors (IEEE 802.11-08/1368, H.6.6.1; IEEE Std 802.11-2012 M.9.1):
         // the IGTK above, IPN 4, key ID 4, a broadcast Deauthentication with
         // reason 2 from 02:00:00:00:00:00, MIC 48 df bf a7 b8 27 88 72.
-        // test_supplicant.py recomputes it with hostap's omac1_aes_128 and with
-        // a separate Python AES-CMAC.
+        // services/radio/test_handshake.py works it out with nothing of ours.
         let wire = hex("c0000000 ffffffffffff 020000000000 020000000000 0900 0200
                         4c10 0400 040000000000 48dfbfa7b8278872");
         let mut link = link();
@@ -814,8 +621,8 @@ mod tests {
 
     #[test]
     fn protected_sa_query_matches_an_independent_ccm() {
-        // The expected frame comes from hostap's aes_ccm_ae with the AAD and
-        // nonce built separately in test_supplicant.py (which checks it again):
+        // The expected frame comes from services/radio/test_handshake.py, which has
+        // CCM, its nonce and the rest of its own:
         // an SA Query response under the TK above with packet number 1.
         let mut link = link();
         let mut reply = [0; REPLY];
@@ -856,7 +663,7 @@ mod tests {
         let pn = little_48(&[reply[24], reply[25], reply[28], reply[29], reply[30], reply[31]]);
         let mut body = reply[32..41].to_vec();
         let (aad, nonce) = ccmp_inputs(&reply[..24], pn, true);
-        let tag = ccm(&Aes::new(&key(TK)).unwrap(), &nonce, &aad, &mut body, true);
+        let tag = ccm(&Aes128::new(&key(TK)), &nonce, &aad, &mut body, true);
         assert_eq!((&body[..], &tag[..]), (&declined[..], &reply[41..49]));
     }
 
@@ -911,7 +718,7 @@ mod tests {
                 // The query is a protected action frame that decrypts to an SA Query request.
                 let mut seen = reply[..44].to_vec();
                 assert_eq!((seen[0], seen[1], &seen[4..10], &seen[10..16]), (0xd0, 0x40, &AP[..], &STA[..]));
-                let aes = Aes::new(&key(TK)).unwrap();
+                let aes = Aes128::new(&key(TK));
                 let (aad, nonce) = ccmp_inputs(&seen, 1, true);
                 let tag = ccm(&aes, &nonce, &aad, &mut seen[32..36], true);
                 assert_eq!(tag.to_vec(), seen[36..44].to_vec());
@@ -1054,27 +861,6 @@ mod tests {
         assert_eq!(ticks(&mut link, 6100, 9000).1, Some((Verdict::Disconnect, 6100)));
     }
 
-    #[cfg(not(violet_hostap_aes))]
-    #[test]
-    fn without_a_cipher_nothing_is_trusted_and_nothing_is_left_pending() {
-        let mut reply = [0; REPLY];
-        let mut link = strict();
-        let unicast = ccmp_protect(&frame(0xc0, &AP, &STA, &[3, 0]), &key(TK), 9);
-        let broadcast = bip_protect(frame(0xc0, &AP, &[0xff; 6], &[3, 0]), &key(IGTK), 4, 4);
-        cipher::EXHAUSTED.with(|e| e.set(true));
-        // Authentic frames cannot be checked: they do not end the link.
-        assert_eq!(link.receive(&unicast, &STA, &AP, 0, &mut reply), Verdict::Ignore);
-        assert_eq!(link.receive(&broadcast, &STA, &AP, 0, &mut reply), Verdict::Ignore);
-        // A query cannot be built: none is started, so none can time out.
-        assert_eq!(link.receive(&frame(0xc0, &AP, &STA, &[7, 0]), &STA, &AP, 0, &mut reply), Verdict::Ignore);
-        assert!(!link.pending());
-        assert_eq!(ticks(&mut link, 0, 5000), (0, None));
-        cipher::EXHAUSTED.with(|e| e.set(false));
-        // With the cipher back the same frames count, packet numbers untouched.
-        assert_eq!(link.receive(&unicast, &STA, &AP, 0, &mut reply), Verdict::Disconnect);
-        assert_eq!(link.receive(&broadcast, &STA, &AP, 0, &mut reply), Verdict::Disconnect);
-    }
-
     #[test]
     fn authentic_deauthentication_ends_the_link() {
         let mut reply = [0; REPLY];
@@ -1165,7 +951,7 @@ mod tests {
         assert_eq!(link.receive(&request, &STA, &AP, 0, &mut reply), Verdict::Send(44));
         let mut body = reply[32..36].to_vec();
         let (aad, nonce) = ccmp_inputs(&reply[..24], 1, true);
-        let tag = ccm(&Aes::new(&key(TK)).unwrap(), &nonce, &aad, &mut body, true);
+        let tag = ccm(&Aes128::new(&key(TK)), &nonce, &aad, &mut body, true);
         assert_eq!((body, tag.to_vec()), (vec![8, 1, 0x55, 0xaa], reply[36..44].to_vec()));
         // Truncated frames of every length are handled without a panic.
         for n in 0..request.len() {

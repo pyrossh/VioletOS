@@ -1,71 +1,43 @@
-//! The exchange of keys with an access point: hostap's supplicant (targets/moto-g-pure/supplicant.c).
-use core::ffi::c_void;
-use core::ptr::{null, without_provenance_mut};
+//! The exchange of keys with an access point (services/radio/handshake), whose packets and keys go through
+//! the driver's `Mail`.
+use super::super::super::handshake::{Link, Station};
+pub use super::super::super::handshake::{Begin, Heard, Way};
+use super::{random, DRIVER};
 
-/// What both sides said of themselves, and the secret that both know.
-pub struct Begin<'a> {
-    pub own: &'a [u8; 6],
-    pub access_point: &'a [u8; 6],
-    pub name: &'a [u8],
-    /// What the access point said that it can do, and what the phone then wished.
-    pub theirs: &'a [u8],
-    pub ours: &'a [u8],
-    pub secret: &'a [u8; 32],
-    /// What it said behind that.
-    pub more: &'a [u8],
-}
-#[derive(Clone, Copy, PartialEq)]
-pub enum Heard {
-    /// There are keys.
-    Done,
-    Nothing,
-    /// Anybody could have sent this. It does not count.
-    Refused,
-    GaveUp,
-}
+static mut STATION: Option<Station> = None;
 
-extern "C" {
-    fn station_wpa_open(
-        context: *mut c_void, own: *const u8, access_point: *const u8, name: *const u8, name_bytes: usize,
-        theirs: *const u8, their_bytes: usize, ours: *const u8, our_bytes: usize, secret: *const u8,
-        way: i32, protects: i32, earlier: *const u8, earlier_known: i32,
-        more: *const u8, more_bytes: usize, our_more: *const u8, our_more_bytes: usize,
-    ) -> i32;
-    fn station_wpa_rx(packet: *const u8, bytes: usize) -> i32;
-    fn station_wpa_poll();
-    fn station_wpa_close();
+/// Radio is one thread, and the driver does not come back here from `Driver`: one user at a time.
+fn station() -> &'static mut Option<Station> {
+    unsafe { &mut *&raw mut STATION }
 }
-/// WPA2 with a password.
-const PASSWORD: i32 = 2;
-/// It gives this back with whatever it sends, and takes a null for no network at all.
-const CONTEXT: *mut c_void = without_provenance_mut(1);
-
-pub fn open(begin: &Begin) -> bool {
-    let Begin { own, access_point, name, theirs, ours, secret, more } = begin;
-    // SAFETY: it reads all of it before it returns.
-    let result = unsafe {
-        station_wpa_open(
-            CONTEXT, own.as_ptr(), access_point.as_ptr(), name.as_ptr(), name.len(),
-            theirs.as_ptr(), theirs.len(), ours.as_ptr(), ours.len(), secret.as_ptr(),
-            PASSWORD, 0, null(), 0,
-            more.as_ptr(), more.len(), null(), 0,
-        )
-    };
-    result == 0
-}
-/// A packet from the access point.
-pub fn hear(packet: &[u8]) -> Heard {
-    match unsafe { station_wpa_rx(packet.as_ptr(), packet.len()) } {
-        1 => Heard::Done,
-        -2 => Heard::Refused,
-        -1 => Heard::GaveUp,
-        _ => Heard::Nothing,
+struct Driver;
+impl Link for Driver {
+    fn random(&mut self, out: &mut [u8]) -> bool {
+        random(out)
+    }
+    fn send(&mut self, packet: &[u8]) -> bool {
+        DRIVER.mail().borrow_mut().send(packet)
+    }
+    fn pairwise(&mut self, key: &[u8; 16]) -> bool {
+        DRIVER.mail().borrow_mut().key(0, false, &[], key)
+    }
+    fn group(&mut self, number: u8, key: &[u8; 16], from: &[u8; 6]) -> bool {
+        DRIVER.mail().borrow_mut().key(number, true, from, key)
+    }
+    /// Nothing here protects frames of management.
+    fn integrity(&mut self, _: u8, _: &[u8; 16], _: &[u8; 6]) -> bool {
+        false
     }
 }
-/// It has times of its own.
-pub fn poll() {
-    unsafe { station_wpa_poll() }
+
+pub fn open(begin: &Begin) -> bool {
+    *station() = Station::new(begin);
+    station().is_some()
+}
+/// A packet from the access point.
+pub fn hear(packet: &mut [u8]) -> Heard {
+    station().as_mut().map_or(Heard::GaveUp, |station| station.hear(packet, &mut Driver))
 }
 pub fn close() {
-    unsafe { station_wpa_close() }
+    *station() = None;
 }

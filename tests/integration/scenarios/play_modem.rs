@@ -43,8 +43,8 @@ mod packets;
 mod whole;
 mod wireless;
 
-/// What the driver asks of code that is not its own: the network stack takes packets, and an
-/// exchange of keys goes as hostap's does.
+/// What the driver asks of code that is not its own: the network stack takes packets, and
+/// services/radio/handshake exchanges keys.
 mod outside {
     use super::scan::Results;
     use std::cell::{Cell, RefCell};
@@ -81,58 +81,43 @@ mod outside {
             NETWORKS.with_borrow(|all| all.ap_count as u8)
         }
     }
+    /// As wlan/outside/exchange.rs, for a phone on each thread.
     pub mod exchange {
-        use super::super::phone::{chip::key_packet, driver};
+        use super::super::phone::driver;
+        pub use crate::radio::handshake::{Begin, Heard, Way};
+        use crate::radio::handshake::{Link, Station};
         use std::cell::RefCell;
 
-        pub struct Begin<'a> {
-            pub own: &'a [u8; 6],
-            pub access_point: &'a [u8; 6],
-            pub name: &'a [u8],
-            pub theirs: &'a [u8],
-            pub ours: &'a [u8],
-            pub secret: &'a [u8; 32],
-            pub more: &'a [u8],
-        }
-        #[derive(Clone, Copy, PartialEq)]
-        pub enum Heard {
-            Done,
-            Nothing,
-            Refused,
-            GaveUp,
-        }
-        /// The network's name and secret, what the access point said of keys, and what the phone
-        /// answered. None: there is no exchange.
-        pub type Open = (Vec<u8>, [u8; 32], Vec<u8>, Vec<u8>);
-        thread_local!(pub static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) });
-
-        pub fn open(b: &Begin) -> bool {
-            OPEN.set(Some((b.name.to_vec(), *b.secret, b.theirs.to_vec(), b.ours.to_vec())));
-            true
-        }
-        pub fn hear(packet: &[u8]) -> Heard {
-            let send = |about: u16| assert!(driver().mail().borrow_mut().send(&key_packet(2, about)));
-            let key = |number, to_all, from: &[u8], key| assert!(driver().mail().borrow_mut().key(number, to_all, from, &[key; 16]));
-            match packet[5..7] {
-                [0, 0x8a] => send(0x010a),
-                [0x13, 0xca] => {
-                    send(0x030a);
-                    key(0, false, &[], 0xaa);
-                    key(1, true, &[9, 0, 0, 0, 0, 0], 0xbb);
-                    return Heard::Done;
-                }
-                // Another key for everybody.
-                [0x13, 0x82] => {
-                    send(0x0302);
-                    key(2, true, &[], 0xcc);
-                }
-                _ => return Heard::Refused,
+        thread_local!(pub static STATION: RefCell<Option<Station>> = const { RefCell::new(None) });
+        struct Driver;
+        impl Link for Driver {
+            fn random(&mut self, out: &mut [u8]) -> bool {
+                out.fill(0x33);
+                true
             }
-            Heard::Nothing
+            fn send(&mut self, packet: &[u8]) -> bool {
+                driver().mail().borrow_mut().send(packet)
+            }
+            fn pairwise(&mut self, key: &[u8; 16]) -> bool {
+                driver().mail().borrow_mut().key(0, false, &[], key)
+            }
+            fn group(&mut self, number: u8, key: &[u8; 16], from: &[u8; 6]) -> bool {
+                driver().mail().borrow_mut().key(number, true, from, key)
+            }
+            fn integrity(&mut self, _: u8, _: &[u8; 16], _: &[u8; 6]) -> bool {
+                false
+            }
         }
-        pub fn poll() {}
+
+        pub fn open(begin: &Begin) -> bool {
+            STATION.set(Station::new(begin));
+            STATION.with_borrow(|station| station.is_some())
+        }
+        pub fn hear(packet: &mut [u8]) -> Heard {
+            STATION.with_borrow_mut(|station| station.as_mut().map_or(Heard::GaveUp, |station| station.hear(packet, &mut Driver)))
+        }
         pub fn close() {
-            OPEN.set(None);
+            STATION.set(None);
         }
     }
 }

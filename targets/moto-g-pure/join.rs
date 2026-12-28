@@ -102,7 +102,7 @@ pub trait Env {
     fn eap_slot(&mut self) -> &mut Option<eap::Eap>;
     /// The 4-way handshake on the associated link: the Transition Disable
     /// bits message 3 carried, or a JOIN_* reason (wpa.rs on the handset).
-    fn handshake(&mut self, axi: &mut Axi, link: &AccessPoint, pmk: &[u8; 32], pmkid: Option<&[u8; 16]>) -> Result<u8, u32>;
+    fn handshake(&mut self, axi: &mut Axi, link: &AccessPoint, pmk: &[u8; 32]) -> Result<u8, u32>;
     /// The WPA2-Personal handshake on the associated link with the network's
     /// PSK, as radio.rs's own WPA2 path runs it (wpa.rs `authorize`).
     fn psk_handshake(&mut self, axi: &mut Axi, link: &AccessPoint) -> Result<(), u32>;
@@ -199,7 +199,7 @@ fn psk_join(axi: &mut Axi, link: &AccessPoint, env: &mut dyn Env) -> Result<Join
 pub struct Joined {
     pub link: AccessPoint,
     pub aid: u16,
-    /// Transition Disable bits from message 3 (sae.rs TRANSITION_DISABLE_SAE).
+    /// Transition Disable bits from message 3 (1: WPA3 instead of a password's WPA2).
     pub transition_disable: u8,
 }
 
@@ -214,15 +214,15 @@ fn wipe(b: &mut [u8]) {
 pub fn run(axi: &mut Axi, link: &AccessPoint, method: Method, credential: &Credential, env: &mut dyn Env) -> Result<Joined, u32> {
     match method {
         Method::Sae { h2e } => {
-            let (aid, mut pmk, pmkid) = sae_associate(axi, link, credential.password, h2e, env)?;
-            let result = env.handshake(axi, link, &pmk, Some(&pmkid));
+            let (aid, mut pmk) = sae_associate(axi, link, credential.password, h2e, env)?;
+            let result = env.handshake(axi, link, &pmk);
             wipe(&mut pmk);
             Ok(Joined { link: *link, aid, transition_disable: result? })
         }
         Method::Eap => {
             let aid = axi.associate(link)?;
             let mut pmk = eap_authenticate(axi, credential, env)?;
-            let result = env.handshake(axi, link, &pmk, None);
+            let result = env.handshake(axi, link, &pmk);
             wipe(&mut pmk);
             Ok(Joined { link: *link, aid, transition_disable: result? })
         }
@@ -241,8 +241,8 @@ pub const SAE_RETRANSMIT_MS: u32 = 400;
 /// The exchange gives up after this, leaving the grant's rest to association.
 pub const SAE_BUDGET_MS: u32 = 2800;
 
-/// SAE then association: the association ID, the PMK and the PMKID.
-pub fn sae_associate(axi: &mut Axi, link: &AccessPoint, password: &[u8], h2e: bool, env: &mut dyn Env) -> Result<(u16, [u8; 32], [u8; 16]), u32> {
+/// SAE then association: the association ID and the PMK.
+pub fn sae_associate(axi: &mut Axi, link: &AccessPoint, password: &[u8], h2e: bool, env: &mut dyn Env) -> Result<(u16, [u8; 32]), u32> {
     let (station, bssid) = (axi.station, link.bssid);
     // The password element first: hunting-and-pecking takes a while and
     // must not eat into the channel grant.
@@ -258,7 +258,7 @@ pub fn sae_associate(axi: &mut Axi, link: &AccessPoint, password: &[u8], h2e: bo
     let exchange = sae::Sae::new(&pwe, h2e, &mut |b: &mut [u8; 32]| env.random(b));
     wipe(&mut pwe);
     let mut s = exchange.ok_or(JOIN_HANDSHAKE_TIMEOUT)?;
-    let mut keys = None;
+    let mut key = None;
     let mut committed = false;
     let aid = axi.associate_with(link, SAE_GRANT_MS, &mut |axi: &mut Axi| {
         let mut body = [0u8; sae::BODY_MAX];
@@ -290,7 +290,7 @@ pub fn sae_associate(axi: &mut Axi, link: &AccessPoint, password: &[u8], h2e: bo
                     sent = now();
                 }
                 sae::Step::Done => {
-                    keys = s.pmk().map(|(pmk, pmkid)| (*pmk, *pmkid));
+                    key = s.pmk().map(|(pmk, _)| *pmk);
                     return Ok(());
                 }
                 // The access point refused (or never answered). With its commit
@@ -305,8 +305,7 @@ pub fn sae_associate(axi: &mut Axi, link: &AccessPoint, password: &[u8], h2e: bo
         }
     })?;
     drop(s);
-    let (pmk, pmkid) = keys.ok_or(JOIN_AUTH)?;
-    Ok((aid, pmk, pmkid))
+    Ok((aid, key.ok_or(JOIN_AUTH)?))
 }
 
 // ---------------------------------------------------------------- 802.1X

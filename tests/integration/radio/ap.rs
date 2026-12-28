@@ -16,14 +16,18 @@
 //!   services/radio/tls/tests, fragmenting and reassembling as hostapd does. A
 //!   client certificate it does not trust gets a fatal unknown_ca alert and
 //!   then EAP-Failure, as FreeRADIUS answers.
+//! - The 4-way handshake after any of these, or with a password's key (WPA2),
+//!   which it starts by itself.
 //!
 //! `Many` puts several access points on the air, each answering frames to
 //! its own address.
 //!
 //! It keeps the keys it derived (the SAE PMK and PMKID, the EAP MSK) for the
 //! test to compare with what the station hands to its 4-way handshake.
+use super::handshake::{authenticator::Authenticator, Way};
 use super::{sae, tls_server};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 // IEEE 802.11-2020 Annex J.10 (as hostap's common_module_tests.c carries it).
@@ -117,6 +121,13 @@ impl Server {
     }
 }
 
+/// The key a WPA2 network's password makes.
+pub const PSK: [u8; 32] = [0x50; 32];
+thread_local! {
+    /// What an access point said of itself last (`beacon`), by its address: the RSN element and its extension.
+    static SAID: RefCell<HashMap<[u8; 6], [Vec<u8>; 2]>> = RefCell::default();
+}
+
 pub struct Ap {
     pub bssid: [u8; 6],
     pub station: [u8; 6],
@@ -128,7 +139,15 @@ pub struct Ap {
     pub sae_frames: Vec<Vec<u8>>,
     pub pmk: Option<[u8; 32]>,
     pub pmkid: Option<[u8; 16]>,
-    pub log: Vec<String>,
+    /// WPA2's key, and the 4-way handshake once there is a secret for it: how often it began (four times at
+    /// most), and what is still to be sent. `quiet`: it never begins.
+    pub psk: [u8; 32],
+    pub agree: Option<Authenticator>,
+    /// More for the handshake's third packet.
+    pub extra: Vec<u8>,
+    pub quiet: bool,
+    begun: u8,
+    unasked: Vec<Vec<u8>>,
 }
 
 impl Ap {
@@ -142,7 +161,12 @@ impl Ap {
             sae_frames: Vec::new(),
             pmk: None,
             pmkid: None,
-            log: Vec::new(),
+            psk: PSK,
+            agree: None,
+            extra: Vec::new(),
+            quiet: false,
+            begun: 0,
+            unasked: Vec::new(),
         }))
     }
 
@@ -168,10 +192,43 @@ impl Ap {
             }
             0x00 => {
                 self.association = Some(frame[28..].to_vec());
+                (self.agree, self.begun) = (None, 0);
+                if self.server.is_none() {
+                    let secret = if self.way().0 == Way::Sae { self.pmk } else { Some(self.psk) };
+                    self.agree(secret.expect("SAE is over"));
+                }
                 vec![self.frame(0x10, &[0x11, 0, 0, 0, 3, 0xc0])]
             }
             other => panic!("the station sent management frame {other:#x}"),
         }
+    }
+
+    /// The way the station chose, and whether management frames are protected: both can.
+    fn way(&self) -> (Way, bool) {
+        let mut rest = &self.association.as_ref().unwrap()[..];
+        while rest[0] != 48 {
+            rest = &rest[2 + usize::from(rest[1])..];
+        }
+        (Way::new(rest[19]).unwrap(), rest[20] & 0x80 != 0)
+    }
+    /// The 4-way handshake begins.
+    fn agree(&mut self, secret: [u8; 32]) {
+        let (way, protects) = self.way();
+        let [rsn, more] = SAID.with(|said| said.borrow()[&self.bssid].clone());
+        let mut agree = Authenticator::new(way, self.bssid, self.station, secret, &rsn, &more, protects);
+        agree.extra = self.extra.clone();
+        self.agree = Some(agree);
+        self.first();
+    }
+    fn first(&mut self) {
+        if !self.quiet && self.begun < 4 {
+            self.begun += 1;
+            let packet = self.agree.as_mut().unwrap().first();
+            self.unasked.push(self.ethernet(&packet));
+        }
+    }
+    fn ethernet(&self, packet: &[u8]) -> Vec<u8> {
+        [&self.station[..], &self.bssid, &[0x88, 0x8e], packet].concat()
     }
 
     fn sae_frame(&mut self, body: &[u8]) -> Vec<Vec<u8>> {
@@ -267,6 +324,16 @@ impl Ap {
         assert_eq!(&ethernet[..6], &self.bssid);
         assert_eq!(&ethernet[6..12], &self.station);
         let body = &ethernet[14..];
+        if body[1] == 3 {
+            let agree = self.agree.as_mut().expect("the station answers a handshake");
+            if let Some(packet) = agree.hear(body) {
+                self.unasked.push(self.ethernet(&packet));
+            } else if !agree.done {
+                // As if the second packet had not come.
+                self.first();
+            }
+            return self.unasked();
+        }
         let Some(server) = self.server.as_mut() else { return Vec::new() };
         let packets = match body[1] {
             1 => {
@@ -276,17 +343,17 @@ impl Ap {
             0 => server.response(&body[4..4 + usize::from(u16::from_be_bytes([body[2], body[3]]))]),
             _ => Vec::new(),
         };
-        let mut out = Vec::new();
         for p in packets {
-            let mut e = Vec::new();
-            e.extend_from_slice(&self.station);
-            e.extend_from_slice(&self.bssid);
-            e.extend_from_slice(&[0x88, 0x8e, 2, 0]);
-            e.extend_from_slice(&(p.len() as u16).to_be_bytes());
-            e.extend_from_slice(&p);
-            out.push(e);
+            let e = [&[2, 0][..], &(p.len() as u16).to_be_bytes(), &p].concat();
+            self.unasked.push(self.ethernet(&e));
         }
-        out
+        if let Some(msk) = self.server.as_ref().and_then(|server| server.msk).filter(|_| self.agree.is_none()) {
+            self.agree(msk[..32].try_into().unwrap());
+        }
+        self.unasked()
+    }
+    fn unasked(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.unasked)
     }
 }
 
@@ -471,6 +538,9 @@ impl super::radio_io::Air for Many {
         let to = self.0.iter().find(|ap| ap.borrow().bssid[..] == ethernet[..6]);
         to.map_or(Vec::new(), |ap| ap.borrow_mut().eapol(ethernet))
     }
+    fn unasked(&mut self) -> Vec<Vec<u8>> {
+        self.0.iter().flat_map(|ap| ap.borrow_mut().unasked()).collect()
+    }
 }
 
 impl super::radio_io::Air for Plug {
@@ -479,6 +549,9 @@ impl super::radio_io::Air for Plug {
     }
     fn eapol(&mut self, ethernet: &[u8]) -> Vec<Vec<u8>> {
         self.0.borrow_mut().eapol(ethernet)
+    }
+    fn unasked(&mut self) -> Vec<Vec<u8>> {
+        self.0.borrow_mut().unasked()
     }
 }
 
@@ -494,8 +567,10 @@ pub fn beacon(bssid: [u8; 6], ssid: &[u8], channel: u8, rsn_tail: &[u8], extra: 
     f.extend_from_slice(ssid);
     f.extend_from_slice(&[1, 3, 0x8c, 0x98, 0xb0, 3, 1, channel]);
     let body = [&[1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4][..], rsn_tail].concat();
-    f.extend_from_slice(&[48, body.len() as u8]);
-    f.extend_from_slice(&body);
+    let rsn = [&[48, body.len() as u8][..], &body].concat();
+    f.extend_from_slice(&rsn);
     f.extend_from_slice(extra);
+    let more = if extra.first() == Some(&244) { extra[..2 + usize::from(extra[1])].to_vec() } else { Vec::new() };
+    SAID.with(|said| said.borrow_mut().insert(bssid, [rsn, more]));
     f
 }

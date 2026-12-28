@@ -1,4 +1,5 @@
-//! AES-128 and AES-256: a block, and the two modes of TLS 1.2: GCM and CBC.
+//! AES-128 and AES-256: a block, the two modes of TLS 1.2 (GCM and CBC), and with AES-128 also CMAC and
+//! the wrapping of keys.
 use crate::hash::{equal, hmac_hidden, less};
 use crate::{same, Hash};
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
@@ -128,4 +129,88 @@ impl Gcm {
         }
         good
     }
+}
+
+/// AES-128 with one key, for who has more than one block. `crypto::aes128` is for one.
+pub struct Aes128(aes::Aes128);
+impl Aes128 {
+    pub fn new(key: &[u8; 16]) -> Self {
+        Self(aes::Aes128::new(key.into()))
+    }
+    pub fn encrypt(&self, block: &mut Block) {
+        self.0.encrypt_block(block.into());
+    }
+}
+
+/// AES-CMAC (RFC 4493) of `pieces`, one behind the other.
+pub fn cmac(key: &[u8; 16], pieces: &[&[u8]]) -> Block {
+    fn double(block: Block) -> Block {
+        let number = u128::from_be_bytes(block);
+        (number << 1 ^ 0x87 * (number >> 127)).to_be_bytes()
+    }
+    let aes = Aes128::new(key);
+    let mut last = [0; 16];
+    aes.encrypt(&mut last);
+    last = double(last);
+    let (mut sum, mut filled) = ([0; 16], 0);
+    for &byte in pieces.iter().copied().flatten() {
+        // The last block is different, so a full one waits until there is more.
+        if filled == 16 {
+            aes.encrypt(&mut sum);
+            filled = 0;
+        }
+        sum[filled] ^= byte;
+        filled += 1;
+    }
+    if filled < 16 {
+        sum[filled] ^= 0x80;
+        last = double(last);
+    }
+    sum.iter_mut().zip(last).for_each(|(byte, last)| *byte ^= last);
+    aes.encrypt(&mut sum);
+    sum
+}
+
+/// What a wrapped key starts with, once it is open.
+const WRAPPED: [u8; 8] = [0xa6; 8];
+
+/// Wraps a key (RFC 3394) in its place: `data` is room for 8 bytes and then the key, in pieces of 8 bytes.
+pub fn wrap(key: &[u8; 16], data: &mut [u8]) {
+    let aes = Aes128::new(key);
+    let mut step = 0u64;
+    let (first, pieces) = data.as_chunks_mut::<8>().0.split_first_mut().expect("room for 8 bytes");
+    *first = WRAPPED;
+    for _ in 0..6 {
+        for piece in pieces.iter_mut() {
+            step += 1;
+            let mut block = [0; 16];
+            block[..8].copy_from_slice(first);
+            block[8..].copy_from_slice(piece);
+            aes.encrypt(&mut block);
+            *first = (u64::from_be_bytes(block[..8].try_into().unwrap()) ^ step).to_be_bytes();
+            piece.copy_from_slice(&block[8..]);
+        }
+    }
+}
+/// The key that is wrapped in `data`, opened in its place, if it was wrapped with `key`.
+pub fn unwrap<'a>(key: &[u8; 16], data: &'a mut [u8]) -> Option<&'a mut [u8]> {
+    if data.len() < 16 || data.len() % 8 != 0 {
+        return None;
+    }
+    let aes = aes::Aes128::new(key.into());
+    let (first, rest) = data.split_first_chunk_mut::<8>()?;
+    let pieces = rest.as_chunks_mut::<8>().0;
+    let mut step = 6 * pieces.len() as u64;
+    for _ in 0..6 {
+        for piece in pieces.iter_mut().rev() {
+            let mut block = [0; 16];
+            block[..8].copy_from_slice(&(u64::from_be_bytes(*first) ^ step).to_be_bytes());
+            block[8..].copy_from_slice(piece);
+            aes.decrypt_block((&mut block).into());
+            first.copy_from_slice(&block[..8]);
+            piece.copy_from_slice(&block[8..]);
+            step -= 1;
+        }
+    }
+    same(first, &WRAPPED).then_some(rest)
 }

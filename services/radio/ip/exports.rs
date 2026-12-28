@@ -3,9 +3,11 @@
 use super::super::tls::{self, https};
 use super::cellular::Bearer;
 use super::clat::Clat;
+use super::clock::Clock;
 use super::page::Page;
 use super::streams::{Lent, Line, CONNECTIONS};
 use super::{Memory, Net, Outside};
+use crate::protocol::{ticks, ticks_per_ms};
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 use smoltcp::iface::SocketStorage;
@@ -30,8 +32,6 @@ extern "C" {
     fn radio_l2_send(frame: *const u8, bytes: usize) -> i32;
     fn radio_l2_recv(frame: *mut u8, bytes: usize) -> i32;
     fn radio_random(out: *mut u8, bytes: usize) -> i32;
-    fn radio_monotonic_ms() -> u32;
-    fn station_wpa_poll();
     fn radio_unix_time() -> u32;
     #[cfg(fogona_wide_sockets)]
     fn radio_l3_ready() -> i32;
@@ -41,7 +41,8 @@ extern "C" {
 struct Radio;
 impl Outside for Radio {
     fn now(&self) -> u32 {
-        unsafe { radio_monotonic_ms() }
+        static mut CLOCK: Clock = Clock::NEW;
+        unsafe { (*addr_of_mut!(CLOCK)).at(ticks(), ticks_per_ms) }
     }
     fn random(&self, bytes: &mut [u8]) {
         // Numbers others could guess are worse than none.
@@ -52,9 +53,6 @@ impl Outside for Radio {
     }
     fn wifi_receive(&self, frame: &mut [u8]) -> Option<usize> {
         usize::try_from(unsafe { radio_l2_recv(frame.as_mut_ptr(), frame.len()) }).ok()
-    }
-    fn keys(&self) {
-        unsafe { station_wpa_poll() }
     }
     #[cfg(fogona_wide_sockets)]
     fn cell_ready(&self) -> bool {

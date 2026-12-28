@@ -16,6 +16,8 @@ pub mod cellular;
 pub mod clat;
 pub mod client;
 pub mod dhcp;
+#[cfg(any(target_os = "none", live, test))]
+pub mod clock;
 #[cfg(any(target_os = "none", live))]
 pub mod exports;
 pub mod links;
@@ -47,8 +49,6 @@ pub trait Outside {
     fn wifi_send(&self, frame: &[u8]) -> bool;
     /// The next frame: how long it is, 0 for none. None: the network is lost.
     fn wifi_receive(&self, frame: &mut [u8]) -> Option<usize>;
-    /// Let the supplicant look after its keys.
-    fn keys(&self);
     /// The modem takes a packet.
     fn cell_ready(&self) -> bool;
     fn cell_send(&self, mux: u8, packet: &[u8]) -> bool;
@@ -330,8 +330,6 @@ impl Net {
         if !self.links.wifi.attached {
             return;
         }
-        // Whoever waits in here (client.rs) keeps the keys in order too.
-        self.links.outside.keys();
         let mut frame = [0; LONGEST];
         while self.links.wifi.frames < FRAMES {
             let bytes = match self.links.outside.wifi_receive(&mut frame) {

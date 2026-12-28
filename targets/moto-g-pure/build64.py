@@ -234,7 +234,7 @@ def build(out, stock_path, probe_stage=None):
     os.environ["VIOLET_FIRMWARE_RS"] = str(out / "firmware.rs")
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
     only = os.environ.get("VIOLET_COMPONENT_ONLY")
-    packages.components(REPO, out, cc, common, incs, rustc, only, selected, HERE / "emmc.rs", "moto")
+    packages.components(REPO, out, cc, incs, rustc, only, selected, HERE / "emmc.rs", "moto")
     if only:
         return out
 

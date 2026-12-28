@@ -20,3 +20,7 @@ mod ip;
 #[cfg(fogona_wlan)]
 #[path = "../../services/radio/tls/mod.rs"]
 mod tls;
+/// Agreeing on keys with an access point.
+#[cfg(fogona_wlan)]
+#[path = "../../services/radio/handshake/mod.rs"]
+mod handshake;

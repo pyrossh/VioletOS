@@ -26,7 +26,8 @@ fn https_over_wifi() {
     // Nothing comes: five seconds, no more.
     let began = world.air.now();
     assert_eq!(world.net.read(&mut room), None);
-    assert!((5000..5010).contains(&world.air.now().wrapping_sub(began)));
+    // The wait counts from the last look at the clock.
+    assert!((4999..5010).contains(&world.air.now().wrapping_sub(began)));
     assert!(world.internet().peer(SERVER).received[5..] == bytes);
     // Its end is an end.
     world.internet().peer(SERVER).ends = true;

@@ -1,7 +1,7 @@
 //! The Security Manager's cryptographic functions (Bluetooth Core v5.4,
-//! Vol 3 Part H 2.2): AES-CMAC (RFC 4493), f4, f5, f6, g2, h6
+//! Vol 3 Part H 2.2): f4, f5, f6, g2, h6
 //! and ah, and P-256 key pairs and Diffie-Hellman, over the constant-time
-//! AES-128 and P-256 of services/crypto.
+//! AES-128, its CMAC and P-256 of services/crypto.
 //!
 //! Every value here is in the order the specification writes it: most
 //! significant byte first. SMP PDUs carry them least significant byte first;
@@ -9,60 +9,7 @@
 
 /// e(key, block): one AES-128 block.
 pub use ::crypto::aes128 as aes;
-
-fn double(b: &[u8; 16]) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    let mut carry = 0u8;
-    for i in (0..16).rev() {
-        out[i] = b[i] << 1 | carry;
-        carry = b[i] >> 7;
-    }
-    // Constant time: the reduction is applied by mask, not by branch.
-    out[15] ^= 0x87 & 0u8.wrapping_sub(carry);
-    out
-}
-
-/// AES-CMAC (RFC 4493) of the concatenation of `parts`.
-pub fn cmac(key: &[u8; 16], parts: &[&[u8]]) -> [u8; 16] {
-    let k1 = double(&aes(key, &[0; 16]));
-    let k2 = double(&k1);
-    let len: usize = parts.iter().map(|p| p.len()).sum();
-    let blocks = if len == 0 { 1 } else { (len + 15) / 16 };
-    let mut x = [0u8; 16];
-    let mut block = [0u8; 16];
-    let mut fill = 0usize;
-    let mut bytes = parts.iter().flat_map(|p| p.iter().copied());
-    for n in 0..blocks {
-        fill = 0;
-        block = [0; 16];
-        while fill < 16 {
-            match bytes.next() {
-                Some(b) => {
-                    block[fill] = b;
-                    fill += 1;
-                }
-                None => break,
-            }
-        }
-        if n + 1 < blocks {
-            for i in 0..16 {
-                x[i] ^= block[i];
-            }
-            x = aes(key, &x);
-        }
-    }
-    // The last block: whole (K1), or padded with 10..0 (K2).
-    let sub = if fill == 16 {
-        k1
-    } else {
-        block[fill] = 0x80;
-        k2
-    };
-    for i in 0..16 {
-        x[i] ^= block[i] ^ sub[i];
-    }
-    aes(key, &x)
-}
+pub use ::crypto::cipher::cmac;
 
 /// f4(U, V, X, Z): the LE Secure Connections confirm value.
 pub fn f4(u: &[u8; 32], v: &[u8; 32], x: &[u8; 16], z: u8) -> [u8; 16] {

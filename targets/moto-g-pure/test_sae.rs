@@ -260,25 +260,6 @@ fn a_network_known_to_take_sae_never_falls_back_to_psk() {
 }
 
 #[test]
-fn transition_disable_is_found_in_the_key_data() {
-    use sae::{transition_disable, TRANSITION_DISABLE_SAE};
-    // An RSN element, the GTK KDE, Transition Disable, then padding.
-    let mut kd = vec![48, 2, 1, 0];
-    kd.extend_from_slice(&[0xdd, 6, 0, 15, 172, 1, 1, 0]);
-    kd.extend_from_slice(&[0xdd, 5, 0x50, 0x6f, 0x9a, 0x20, TRANSITION_DISABLE_SAE]);
-    kd.extend_from_slice(&[0xdd, 0, 0]);
-    assert_eq!(transition_disable(&kd), Some(TRANSITION_DISABLE_SAE));
-    // None without it, after padding, or in a truncated KDE.
-    assert_eq!(transition_disable(&kd[..12]), None);
-    let mut padded = kd[..12].to_vec();
-    padded.extend_from_slice(&[0xdd, 0, 0xdd, 5, 0x50, 0x6f, 0x9a, 0x20, 1]);
-    assert_eq!(transition_disable(&padded), None);
-    assert_eq!(transition_disable(&kd[..18]), None);
-    assert_eq!(transition_disable(&[0xdd, 5, 0x50, 0x6f, 0x9a, 0x21, 1]), None, "another KDE");
-    assert_eq!(transition_disable(&[0xdd, 5, 0, 15, 172, 32, 1]), None, "IEEE's OUI is not the WFA's");
-}
-
-#[test]
 fn a_rejected_groups_element_from_the_access_point_does_not_salt_the_keys() {
     let (sta, ap) = ([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]);
     let pwe = sae::pwe_from_pt(&sae::pt(b"violet", b"correct horse", None).unwrap(), &sta, &ap).unwrap();

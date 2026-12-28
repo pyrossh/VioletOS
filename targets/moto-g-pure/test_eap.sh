@@ -26,7 +26,7 @@ fi
 HOSTAP="${HOSTAP_SRC:-build/sel4/wpa_supplicant-2.11}/src"
 OPENSSL_PREFIX="${OPENSSL_PREFIX:-$(brew --prefix openssl@3 2>/dev/null || echo /opt/homebrew/opt/openssl@3)}"
 OPENSSL="$OPENSSL_PREFIX/bin/openssl"
-[[ -f "$HOSTAP/eap_server/eap_server.c" ]] || { echo "test_eap.sh: build a Moto G Pure image first (hostap's source is in build/sel4)" >&2; exit 2; }
+[[ -f "$HOSTAP/eap_server/eap_server.c" ]] || { echo "test_eap.sh: run make test-sae first (it downloads hostap's source)" >&2; exit 2; }
 ref="$out/hostap"; mkdir -p "$ref/obj"
 
 # hostap's EAP server and what it stands on.

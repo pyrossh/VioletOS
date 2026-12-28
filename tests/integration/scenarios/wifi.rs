@@ -11,7 +11,7 @@ use crate::radio::credential::{self, Credential};
 use crate::radio::join::{self, Env, Method};
 use crate::radio::passive_scan::{AccessPoint, Results};
 use crate::radio::wlan_axi::Axi;
-use crate::radio::{eap, radio_io, tls};
+use crate::radio::{eap, handshake, keys, radio_io, tls};
 use crate::world::serve_through_runtime;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -41,19 +41,18 @@ fn scanned(bssid: [u8; 6], rsn: &[u8], extra: &[u8]) -> AccessPoint {
 }
 
 /// What join.rs gets from Radio: scripted random numbers, memory for TLS,
-/// the clock, and a stand-in for hostap's 4-way handshake that records the
-/// keys it was handed.
+/// the clock, and the 4-way handshake (keys.rs), with the keys it was handed.
 struct TestEnv {
     randoms: VecDeque<[u8; 32]>,
     counter: u8,
     tls: Box<tls::Buffers>,
     unix: u64,
     eap: Option<eap::Eap>,
-    handed: Option<([u8; 32], Option<[u8; 16]>, AccessPoint)>,
-    transition_disable: u8,
-    /// WPA2 handshakes run (the links), and what they answer.
+    handed: Option<([u8; 32], AccessPoint)>,
+    station: Option<handshake::Station>,
+    /// WPA2 handshakes run (the links), and the key for them.
     psk: Vec<AccessPoint>,
-    psk_result: Result<(), u32>,
+    psk_key: [u8; 32],
     /// The channels tried, as Radio records them.
     tried: Vec<u32>,
 }
@@ -68,9 +67,9 @@ impl TestEnv {
             unix: now,
             eap: None,
             handed: None,
-            transition_disable: 0,
+            station: None,
             psk: Vec::new(),
-            psk_result: Ok(()),
+            psk_key: ap::PSK,
             tried: Vec::new(),
         }
     }
@@ -100,17 +99,36 @@ impl Env for TestEnv {
     fn eap_slot(&mut self) -> &mut Option<eap::Eap> {
         &mut self.eap
     }
-    fn handshake(&mut self, _: &mut Axi, link: &AccessPoint, pmk: &[u8; 32], pmkid: Option<&[u8; 16]>) -> Result<u8, u32> {
-        self.handed = Some((*pmk, pmkid.copied(), *link));
-        Ok(self.transition_disable)
+    fn handshake(&mut self, axi: &mut Axi, link: &AccessPoint, pmk: &[u8; 32]) -> Result<u8, u32> {
+        self.handed = Some((*pmk, *link));
+        keys::agree(&mut driver(axi), link, pmk, &mut self.station)?;
+        Ok(self.station.as_ref().unwrap().disable())
     }
-    fn psk_handshake(&mut self, _: &mut Axi, link: &AccessPoint) -> Result<(), u32> {
+    fn psk_handshake(&mut self, axi: &mut Axi, link: &AccessPoint) -> Result<(), u32> {
         self.psk.push(*link);
-        self.psk_result
+        keys::agree(&mut driver(axi), link, &self.psk_key, &mut self.station)
     }
     fn tried(&mut self, channels: u32) {
         self.tried.push(channels);
     }
+}
+
+fn driver(axi: &mut Axi) -> keys::Driver<'_> {
+    fn random(out: &mut [u8]) -> bool {
+        out.fill(0x11);
+        true
+    }
+    keys::Driver { axi, random }
+}
+/// The access point has the station's last word, and the firmware has the keys the two agreed on.
+fn agreed(ap: &Rc<RefCell<Ap>>, axi: &Axi) {
+    let ap = ap.borrow();
+    let agree = ap.agree.as_ref().expect("a handshake");
+    assert!(agree.done && axi.link_keyed());
+    // By whether it is the pairwise key: its number, and the key.
+    let keys = radio_io::with(|m| m.commands.iter().filter(|c| c.len() == 128 && c[36] == 7).map(|c| (c[65], c[76], c[80..96].to_vec())).collect::<Vec<_>>());
+    let last = &keys[keys.len() - 2..];
+    assert_eq!(last, [(1, 0, agree.traffic().unwrap().to_vec()), (0, agree.group.0, agree.group.1.to_vec())]);
 }
 
 /// The register model with `ap` on the air, and the station started on it.
@@ -156,6 +174,7 @@ fn wpa3_joins_with_the_annex_j10_exchange() {
     // annex's.
     let mut link = scanned(BSSID, SAE_ONLY, &[]);
     link.bssid = ap::J10_AP;
+    beacon(ap::J10_AP, SSID, 6, SAE_ONLY, &[]);
     let air = Ap::new(ap::J10_AP, ap::J10_STA, ap::Sae::Vector, None);
     let mut axi = on_air(&air, ap::J10_STA);
     let record = {
@@ -173,10 +192,10 @@ fn wpa3_joins_with_the_annex_j10_exchange() {
     env.randoms.push_back(hex(ap::J10_MASK).try_into().unwrap());
     let joined = join::run(&mut axi, &planned, method, &c, &mut env).expect("joined");
     assert_eq!(joined.aid, 3);
-    let (pmk, pmkid, handed) = env.handed.unwrap();
+    let (pmk, handed) = env.handed.unwrap();
     assert_eq!(pmk.to_vec(), hex(ap::J10_PMK), "the PMK is the annex's");
-    assert_eq!(pmkid.unwrap().to_vec(), hex(ap::J10_PMKID), "and so is the PMKID");
     assert_eq!(air.borrow().pmk, Some(pmk), "the access point accepted the station's confirm");
+    agreed(&air, &axi);
     assert_eq!(handed.akm, 8);
     // Association: SAE in the RSN element with management frame protection
     // capable and required (the access point requires it).
@@ -197,8 +216,8 @@ fn wpa3_with_hash_to_element_and_an_anti_clogging_token() {
         assert_eq!(method, Method::Sae { h2e: true });
         let mut env = TestEnv::new();
         join::run(&mut axi, &planned, method, &c, &mut env).expect("joined");
-        let (pmk, pmkid, _) = env.handed.unwrap();
-        assert_eq!((Some(pmk), pmkid), (air.borrow().pmk, air.borrow().pmkid));
+        assert_eq!(Some(env.handed.unwrap().0), air.borrow().pmk);
+        agreed(&air, &axi);
         // The token was asked for and sent back (three SAE frames), and the
         // association request says the station used hash-to-element.
         assert_eq!(air.borrow().sae_frames.len(), 3);
@@ -321,6 +340,7 @@ fn transition_mode_falls_back_to_wpa2_on_the_same_access_point() {
         let j = join::secure(&mut axi, &r.aps[..r.ap_count], &r.aps[0], &c, true, &mut env).expect("joined with WPA2");
         assert_eq!((j.link.akm, j.link.mfp, j.transition_disable), (2, 0, 0), "the link the scan agreed for WPA2");
         assert_eq!(env.psk.len(), 1);
+        agreed(&air, &axi);
         assert!(env.handed.is_none(), "no SAE key");
         assert!(!air.borrow().sae_frames.is_empty(), "SAE was tried first");
         assert_eq!(sent_rsn(&air).0, 2, "associated for PSK");
@@ -339,7 +359,7 @@ fn transition_mode_falls_back_to_wpa2_on_the_same_access_point() {
     let air = Ap::new(BSSID, STATION, peer(b"other horse"), None);
     let mut axi = on_air(&air, STATION);
     let mut env = TestEnv::new();
-    env.psk_result = Err(JOIN_AUTH);
+    env.psk_key[0] ^= 1;
     assert_eq!(join::secure(&mut axi, &r.aps[..r.ap_count], &r.aps[0], &c, true, &mut env).err(), Some(JOIN_AUTH));
     // A WPA2-only access point with the name is joined with the PSK straight away.
     let r = scan_of(&[(BSSID, 6, PSK_ONLY)]);
@@ -348,6 +368,42 @@ fn transition_mode_falls_back_to_wpa2_on_the_same_access_point() {
     let mut env = TestEnv::new();
     join::secure(&mut axi, &r.aps[..r.ap_count], &r.aps[0], &c, true, &mut env).expect("joined");
     assert!(air.borrow().sae_frames.is_empty() && env.psk.len() == 1);
+}
+
+/// What the 4-way handshake tells of a join that fails, and of one that does not.
+#[test]
+fn a_wrong_password_silence_and_a_changed_beacon_are_told_apart() {
+    let join = |change: &dyn Fn(&mut Ap, &mut AccessPoint, &mut TestEnv)| {
+        let mut link = scanned(BSSID, PSK_ONLY, &[]);
+        let air = Ap::new(BSSID, STATION, ap::Sae::Silent, None);
+        let mut axi = on_air(&air, STATION);
+        let mut env = TestEnv::new();
+        change(&mut air.borrow_mut(), &mut link, &mut env);
+        axi.associate(&link).unwrap();
+        let result = env.psk_handshake(&mut axi, &link);
+        assert_eq!((axi.link_keyed(), env.station.is_some()), (result.is_ok(), result.is_ok()));
+        result
+    };
+    assert_eq!(join(&|_, _, _| ()), Ok(()));
+    assert_eq!(join(&|_, _, env| env.psk_key[31] ^= 1), Err(JOIN_AUTH));
+    assert_eq!(join(&|air, _, _| air.quiet = true), Err(JOIN_HANDSHAKE_TIMEOUT));
+    // Somebody else's beacon promised less than the access point says: its last byte says no protection.
+    assert_eq!(join(&|_, link, _| link.rsne[link.rsne_len - 1] ^= 1), Err(JOIN_AUTH));
+}
+
+#[test]
+fn a_network_can_say_that_its_wpa2_password_is_over() {
+    let record = sae_credential(b"correct horse", 0);
+    let c = credential::parse(&record).unwrap();
+    for (extra, disable) in [(vec![], 0), (vec![0xdd, 5, 0x50, 0x6f, 0x9a, 0x20, 1], 1)] {
+        let r = scan_of(&[(BSSID, 6, TRANSITION)]);
+        let air = Ap::new(BSSID, STATION, peer(b"correct horse"), None);
+        air.borrow_mut().extra = extra;
+        let mut axi = on_air(&air, STATION);
+        let joined = join::secure(&mut axi, &r.aps[..r.ap_count], &r.aps[0], &c, true, &mut TestEnv::new()).expect("joined");
+        assert_eq!(joined.transition_disable, disable);
+        agreed(&air, &axi);
+    }
 }
 
 #[test]
@@ -493,10 +549,12 @@ fn peap_mschapv2_joins_and_hands_over_the_servers_key() {
         let mut env = TestEnv::new();
         enterprise_join(&air, &Enterprise::peap(), &mut env).expect("joined");
         let server = air.borrow();
+        let server_agreed = server.agree.as_ref().unwrap().done;
         let server = server.server.as_ref().unwrap();
-        let (pmk, pmkid, link) = env.handed.unwrap();
+        let (pmk, link) = env.handed.unwrap();
         assert_eq!(pmk[..], server.msk.unwrap()[..32], "the PMK is the MSK's first half, as the server derived it");
-        assert_eq!((pmkid, link.akm), (None, 5));
+        assert_eq!(link.akm, 5);
+        assert!(server_agreed);
         // The account went only inside the tunnel.
         assert_eq!(server.outer, b"anonymous@violet.test");
         assert_eq!(server.inner, b"rose@violet.test");
@@ -537,7 +595,7 @@ fn eap_tls_joins_with_a_client_certificate() {
     let air = radius(eap::TYPE_TLS, 1000);
     let mut env = TestEnv::new();
     enterprise_join(&air, &Enterprise::tls(), &mut env).expect("joined");
-    let (pmk, _, _) = env.handed.unwrap();
+    let (pmk, _) = env.handed.unwrap();
     assert_eq!(pmk[..], air.borrow().server.as_ref().unwrap().msk.unwrap()[..32]);
     assert_eq!(air.borrow().server.as_ref().unwrap().outer, b"rose@violet.test");
     // A client certificate from an authority the server does not trust.

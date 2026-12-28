@@ -111,9 +111,15 @@ extern "C" fn came(index: c_int, files: *mut c_void) -> c_int {
 }
 
 // The rest of Radio, as exports.rs calls it.
-#[no_mangle]
-extern "C" fn radio_monotonic_ms() -> u32 {
-    (nanoseconds() / 1_000_000) as u32
+mod protocol {
+    pub fn ticks() -> u32 {
+        (super::nanoseconds() / 1000) as u32
+    }
+    #[allow(non_upper_case_globals)]
+    pub static ticks_per_ms: u32 = 1000;
+}
+fn milliseconds() -> i64 {
+    nanoseconds() / 1_000_000
 }
 #[no_mangle]
 extern "C" fn radio_unix_time() -> u32 {
@@ -124,8 +130,6 @@ extern "C" fn radio_random(out: *mut u8, bytes: usize) -> i32 {
     unsafe { arc4random_buf(out, bytes) };
     0
 }
-#[no_mangle]
-extern "C" fn station_wpa_poll() {}
 #[no_mangle]
 extern "C" fn radio_l2_send(frame: *const u8, bytes: usize) -> i32 {
     unsafe { slirp_input(SLIRP, frame, bytes as c_int) };
@@ -162,11 +166,11 @@ fn main() {
         SLIRP = slirp_new(&config, &calls, null_mut());
         assert!(!SLIRP.is_null());
         assert!(station_net_join([2, 0, 0, 0, 0, 1].as_ptr()) != 0, "no address");
-        println!("Radio has an address after {} ms", radio_monotonic_ms());
+        println!("Radio has an address after {} ms", milliseconds());
         let good = station_net_uuid(uuid.as_mut_ptr()) != 0;
         station_net_close();
         slirp_cleanup(SLIRP);
         assert!(good, "no answer over HTTPS");
     }
-    println!("HTTPS: UUID {} after {} ms", std::str::from_utf8(&uuid).unwrap(), radio_monotonic_ms());
+    println!("HTTPS: UUID {} after {} ms", std::str::from_utf8(&uuid).unwrap(), milliseconds());
 }

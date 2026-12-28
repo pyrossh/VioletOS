@@ -3,10 +3,7 @@
 //! SAE, EAP and its TLS client, the credential record and join.rs),
 //! unchanged, against the firmware's register model (test_radio_bus.rs, the
 //! same one test_pmf.rs drives) with a software access point plugged into it
-//! (ap.rs). Only hostap's 4-way handshake is not here: on the handset it
-//! takes the PMK join.rs hands over (`Env::handshake`), and these tests check
-//! that PMK against the access point's own; `make test-wpa` runs hostap's
-//! handshake with the same key managements.
+//! (ap.rs).
 #[path = "../../../targets/moto-g-pure/passive_scan.rs"]
 pub mod passive_scan;
 #[path = "../../../targets/moto-g-pure/pmf.rs"]
@@ -25,6 +22,10 @@ pub mod wlan_axi;
 pub mod credential;
 #[path = "../../../targets/moto-g-pure/join.rs"]
 pub mod join;
+#[path = "../../../targets/moto-g-pure/keys.rs"]
+pub mod keys;
+#[path = "../../../services/radio/handshake/mod.rs"]
+pub mod handshake;
 /// The firmware's registers, rings and DMA, and its answers.
 #[path = "../../../targets/moto-g-pure/test_radio_bus.rs"]
 pub mod radio_io;

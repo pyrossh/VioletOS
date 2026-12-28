@@ -21,8 +21,8 @@ pub use identity::Identity;
 
 use certificate::{PublicKey, SIGNS, TAKES_KEYS};
 use core::mem::take;
-use core::sync::atomic::{compiler_fence, Ordering};
 use crypto::cipher::{Aes, Gcm};
+pub use crypto::wipe;
 use crypto::{same, Curve, Hash, Hasher, Key, RsaPublic};
 use record::{Cipher, Direction, Queue, HEAD, SEALED};
 use secret::{expand, Random};
@@ -171,12 +171,6 @@ pub fn curve_number(curve: Curve) -> u8 {
 }
 pub fn curve_of(number: &[u8]) -> Option<Curve> {
     [Curve::P256, Curve::P384].into_iter().find(|&curve| number == [0, curve_number(curve)])
-}
-
-/// Writes over what was secret, also where nobody reads it again.
-pub fn wipe(bytes: &mut [u8]) {
-    bytes.iter_mut().for_each(|byte| unsafe { core::ptr::write_volatile(byte, 0) });
-    compiler_fence(Ordering::SeqCst);
 }
 
 /// Everything said in the handshake so far, hashed both ways a suite may ask for.

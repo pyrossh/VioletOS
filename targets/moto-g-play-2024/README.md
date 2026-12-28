@@ -373,7 +373,7 @@ the access point. In later runs, the WPA2 exchange completed, the firmware
 acknowledged both key installs, DHCP issued an IPv4 lease, and the router
 replied to ARP over the WLAN link. The packet test passed twice, including
 an image rebuilt from the checked-in probe using the existing VioletOS
-station parser and hostap supplicant.
+station parser and the hostap supplicant it had then.
 
 The build with WLAN firmware adds the Settings scan and WPA2 join path. The loader snapshots modem EFS, stages the signed image, and installs the
 WLAN DMA mapping. The supervisor requests authentication and releases the

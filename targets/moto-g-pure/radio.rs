@@ -23,6 +23,10 @@ mod wmt;
 #[path = "bt.rs"]
 mod bt;
 mod wpa;
+mod keys;
+/// Agreeing on keys, as a station and as an access point.
+#[path = "../../services/radio/handshake/mod.rs"]
+mod handshake;
 // WPA3-Personal and 802.1X (join.rs), with the credential Settings uploads.
 mod credential;
 mod eap;
@@ -67,9 +71,8 @@ impl join::Env for RadioEnv {
         axi: &mut wlan_axi::Axi,
         link: &passive_scan::AccessPoint,
         pmk: &[u8; 32],
-        pmkid: Option<&[u8; 16]>,
     ) -> Result<u8, u32> {
-        wpa::authorize_with(axi, link, pmk, pmkid)
+        wpa::authorize_with(axi, link, pmk)
     }
     fn psk_handshake(&mut self, axi: &mut wlan_axi::Axi, link: &passive_scan::AccessPoint) -> Result<(), u32> {
         wpa::authorize(axi, link)
@@ -166,7 +169,7 @@ pub fn run() -> ! {
     let mut join_target = None;
     // The join request came right after its credential (WIFI_SECRET).
     let mut with_credential = false;
-    // The supplicant retains its device context for group rekeys across IPC calls.
+    // wpa.rs keeps the device for new group keys, across IPC calls.
     static mut DEVICE: wlan_axi::Axi = wlan_axi::Axi::new();
     let dev = core::ptr::addr_of_mut!(DEVICE);
     let mut connected = 0u32;
@@ -1006,7 +1009,7 @@ fn relay_step(dev: *mut wlan_axi::Axi) -> bool {
         for _ in 0..8 {
             let Ok((_, eapol)) = axi.ap_poll(&mut frame, &mut key) else { break };
             if relay.wpa2 && axi.client_state == 2 {
-                let _ = wpa::authenticator_step(axi, &relay.pmk, &key[..eapol]);
+                let _ = wpa::authenticator_step(axi, &relay.pmk, &mut key[..eapol]);
             }
             if eapol == 0 {
                 break;

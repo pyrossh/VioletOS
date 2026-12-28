@@ -495,8 +495,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     rustc = find_rustc("aarch64-unknown-none")
     os.environ["RUSTC"] = rustc
 
-    module("violet_kernel_build", REPO / "kernel/sel4/build.py").fetch_shared(radio=wlan_firmware is not None)
-
     kernel = build_kernel(out, timeout_sec=timeout_sec, cores=cores)
     qemu64 = module("qemu64_image_build", REPO / "targets/qemu64/build.py")
     packages = module("violet_package_build", REPO / "image/packages/build.py")
@@ -533,18 +531,12 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         raise ValueError("--wlan-firmware, --audio-firmware, --speaker-acdb and --speaker-profile go together")
     if audio_bench and not daily_audio:
         raise ValueError("--audio-bench requires the daily audio image")
-    radio_objects = []
     meter_enabled = bool(os.environ.get("VIOLET_METER_DIR"))
-    if wlan_firmware is not None:
-        sys.path.insert(0, str(REPO / "targets/moto-g-pure"))
-        from build_supplicant import objects as supplicant_objects
-        radio_objects.extend(supplicant_objects(REPO, out, common))
-
     packages.components(
-        REPO, out, cc, common, incs, rustc,
+        REPO, out, cc, incs, rustc,
         storage_backend=HERE / "storage.rs", target="fogona",
         touch_backend=HERE / "touch.rs", power_backend=HERE / "power.rs",
-        radio_backend=HERE / "radio.rs", radio_objects=radio_objects,
+        radio_backend=HERE / "radio.rs", wlan=wlan_firmware is not None,
         audio_backend=HERE / "audio.rs" if daily_audio else None,
         camera_backend=HERE / "camera.rs",
         fingerprint_backend=HERE / "fingerprint.rs" if fp_service else None,

@@ -197,3 +197,38 @@ fn rsa_signs_checks_and_encrypts() {
         assert!(RsaPublic::new(modulus, exponent).is_none());
     }
 }
+
+#[test]
+fn cmac_of_rfc_4493() {
+    let key = hex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
+    let message = hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710");
+    for (size, wanted) in [
+        (0, "bb1d6929e95937287fa37d129b756746"),
+        (16, "070a16b46b4d4144f79bdd9dd04a287c"),
+        (40, "dfa66747de9ae63030ca32611497c827"),
+        (64, "51f0bebf7e3b9d92fc49741779363cfe"),
+    ] {
+        for cut in 0..=size {
+            assert_eq!(text(&cipher::cmac(&key, &[&message[..cut], &[], &message[cut..size]])), wanted);
+        }
+    }
+}
+
+#[test]
+fn a_wrapped_key_of_rfc_3394() {
+    let key = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+    let inside = hex("00112233445566778899aabbccddeeff");
+    let mut data = vec![0; 8];
+    data.extend(&inside);
+    cipher::wrap(&key, &mut data);
+    assert_eq!(text(&data), "1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5");
+    for at in 0..data.len() {
+        let mut changed = data.clone();
+        changed[at] ^= 1;
+        assert!(cipher::unwrap(&key, &mut changed).is_none());
+    }
+    for size in [0, 8, 20] {
+        assert!(cipher::unwrap(&key, &mut data.clone()[..size]).is_none());
+    }
+    assert_eq!(cipher::unwrap(&key, &mut data).unwrap(), inside);
+}

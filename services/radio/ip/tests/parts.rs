@@ -1,10 +1,24 @@
 //! The parts that stand alone: pieces of packets, and IPv4 over IPv6 as RFC 6052 and 7915 have it.
 use super::ip::clat::{source_in, Clat, Incoming, Prefix, OWN};
+use super::ip::clock::Clock;
 use super::ip::packet::{in_pieces, packet, v4, v6, Pieces, LONGEST};
 use super::world::{datagram, pattern};
 
 const NET: [u8; 16] = [0x20, 1, 0xd, 0xb8, 0, 0x64, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5];
 const KNOWN: Prefix = Prefix { bits: 96, bytes: [0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+
+#[test]
+fn milliseconds_go_on_when_the_counter_starts_anew() {
+    // 13 MHz: the counter has 330 seconds.
+    let mut clock = Clock::NEW;
+    let begin = clock.at(5_000_000, 13_000);
+    for ms in (0..1_000_000u64).step_by(77) {
+        assert!(u64::from(clock.at((5_000_000 + ms * 13_000 + 12_345) as u32, 13_000) - begin).abs_diff(ms) <= 1, "{ms}");
+    }
+    // A counter whose speed is not known yet.
+    clock = Clock::NEW;
+    assert_eq!(clock.at(7, 0), 7);
+}
 
 #[test]
 fn addresses_behind_a_translator() {

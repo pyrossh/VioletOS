@@ -47,6 +47,8 @@ pub struct Model {
 pub trait Air {
     fn management(&mut self, frame: &[u8]) -> Vec<Vec<u8>>;
     fn eapol(&mut self, ethernet: &[u8]) -> Vec<Vec<u8>>;
+    /// EAPOL frames it sends of itself, after its answers to a management frame.
+    fn unasked(&mut self) -> Vec<Vec<u8>>;
 }
 thread_local! {static STATE:RefCell<Model>=RefCell::new(Model::default());}
 pub fn reset() {
@@ -139,6 +141,9 @@ impl Model {
             let replies = self.air.as_mut().unwrap().management(&bytes[32..]);
             for frame in replies {
                 self.receive_management(&frame);
+            }
+            for frame in self.air.as_mut().unwrap().unasked() {
+                self.receive_ethernet(&frame);
             }
         } else if bytes[5] == 0x90 && self.air.is_some() && bytes.get(44..46) == Some(&[0x88, 0x8e]) {
             let replies = self.air.as_mut().unwrap().eapol(&bytes[32..]);

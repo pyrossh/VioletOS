@@ -276,7 +276,7 @@ def package_image(data, skip_bss_at=None):
     return code[5], image
 
 
-def components(repo, out, cc, common, incs, rustc, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, radio_objects=(), audio_backend=None, camera_backend=None, fingerprint_backend=None, gpu_backend=None):
+def components(repo, out, cc, incs, rustc, only=None, selected=None, storage_backend=None, target="qemu", touch_backend=None, power_backend=None, radio_backend=None, wlan=False, audio_backend=None, camera_backend=None, fingerprint_backend=None, gpu_backend=None):
     coherent_shot = os.environ.get("VIOLET_USB_COHERENT_SHOT") == "1"
     if coherent_shot and (os.environ.get("VIOLET_RELEASE") != "0" or target != "fogona"):
         raise SystemExit("Coherent USB screenshots require a private Fogona development image")
@@ -335,7 +335,6 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
 
     repo_res = repo.resolve()
     out_res = out.resolve()
-    c_remap = cas.c_remap_flags(repo_res, out_res)
     cc_path = Path(cc)
     cc_ver = cas.tool_version(cc_path, "--version")
     ld_path = cc_path.with_name("ld.lld")
@@ -351,8 +350,6 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
         if rustc_sys:
             s = s.replace(str(rustc_sys), "/violet-rust")
         return s
-
-    common_mapped = list(common) + c_remap
 
     def run(args, env=None):
         subprocess.run([str(a) for a in args], check=True, cwd=out, env=env)
@@ -575,7 +572,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
         elf = dest / (name + ".elf")
         vpk = dest / (name + ".vpk")
         dep_file = dest / (name + ".d")
-        fogona_radio = bool(radio_objects) and name == "radio"
+        fogona_radio = wlan and name == "radio"
         moto_radio = (target == "moto" and name == "radio") or fogona_radio
         libraries = []
         if name in ("open", "sentinel", "bluetooth", "radio") or (play and name == "gpu"):
@@ -627,7 +624,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             *(["--cfg", "fogona_power"] if target == "fogona" and name == "power" else []),
             *(["--cfg", "fogona_usb_status"] if target == "fogona" and name == "open" else []),
             *(["--cfg", "usb_coherent_shot"] if coherent_shot and name == "open" else []),
-            *(["--cfg", "fogona_wlan"] if radio_objects and name in ("radio", "launcher") else []),
+            *(["--cfg", "fogona_wlan"] if wlan and name in ("radio", "launcher") else []),
             *(["--cfg", "moto_touch_assets"] if target == "moto" and name == "touch" else []),
             *(["--cfg", "moto_board"] if target=="moto" and name in ("power", "open", "launcher", "display", "procmgr", "files", "storage", "touch") else []),
             *(["--cfg", "fogona_board"] if target=="fogona" and name in ("open", "procmgr", "files", "storage", "display", "touch") else []),
@@ -683,7 +680,6 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
         extra_hashes = []
         if target == "moto" and name == "touch":
             extra_hashes.append(cas.sha256_file(out / "touch-assets.bin"))
-        extra_hashes.extend(cas.sha256_file(o) for o in (radio_objects if name == "radio" else ()) )
         extra_hashes.extend(cas.sha256_file(v) for v in modules.values())
         link_script_text = (
             COMPONENT_SCRIPT.replace(".bss (NOLOAD)", ". = 0x02800000; .bss (NOLOAD)")
@@ -705,7 +701,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             "cc_ver": cc_ver,
             "ld_ver": ld_ver,
             "flags": [_norm_tok(x) for x in rustc_cmd if not str(x).startswith("--emit=dep-info=")],
-            "common": [_norm_tok(x) for x in common_mapped + incs],
+            "common": [_norm_tok(x) for x in incs],
             "crate": crate_norm,
             "ld": link_script_text,
             "env": env_kv,
@@ -754,12 +750,6 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
                 run(glue(repo / "system/procmgr/sel4.rs", shim, shim_d), env={**env_snapshot, **glue_env})
                 dep_paths.extend(cas.parse_dep_info(shim_d))
                 own_objects.append(shim)
-            if name == "radio" and target == "moto":
-                sys.path.insert(0, str(board))
-                from build_supplicant import objects as supplicant_objects
-                own_objects.extend(supplicant_objects(repo, out, common_mapped))
-            if name == "radio":
-                own_objects.extend(radio_objects)
             link_script = script
             if moto_radio:
                 link_script = dest / "radio.ld"

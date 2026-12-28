@@ -1,7 +1,7 @@
-//! The keys of a network. Outside code (hostap's) agrees on them with the access point, in
-//! packets that this passes to and fro, and Wi-Fi's program gets them. Then anything may go.
+//! The keys of a network. Outside code (services/radio/handshake) agrees on them with the access
+//! point, in packets that this passes to and fro, and Wi-Fi's program gets them. Then anything may go.
 use super::super::machine::{frequency, ticks};
-use super::super::outside::exchange::{self, Heard};
+use super::super::outside::exchange::{self, Heard, Way};
 use super::super::report::{count, event, note, page, Event};
 use super::frames::{self, Frames, Link};
 use super::rings::{Rings, To};
@@ -9,13 +9,7 @@ use super::station::Station;
 use super::{commands, Address};
 use core::cell::RefCell;
 
-/// Nobody finds this in the memory any more.
-pub fn wipe(bytes: &mut [u8]) {
-    for byte in bytes {
-        // SAFETY: it is a place of its own. The compiler must not leave this out.
-        unsafe { (byte as *mut u8).write_volatile(0) }
-    }
-}
+pub use crypto::wipe;
 
 /// A key: which of the four, whether for frames to all, and with which frame it begins.
 struct Key {
@@ -150,18 +144,20 @@ impl Keys {
                 return;
             }
             let runs = exchange::open(&exchange::Begin {
+                way: Way::Password,
                 own: &link.own,
                 access_point: &link.access_point,
-                name: &ap.ssid[..ap.ssid_len],
-                theirs: &ap.rsne[..ap.rsne_len],
-                ours: station.wish.get(),
                 secret: &self.secret,
-                more: &ap.rsnxe[..ap.rsnxe_len],
+                theirs: &ap.rsne[..ap.rsne_len],
+                their_more: &ap.rsnxe[..ap.rsnxe_len],
+                ours: station.wish.get(),
+                our_more: &[],
+                protects: false,
             });
             wipe(&mut self.secret);
             self.exchange = if runs { Exchange::Runs } else { Exchange::Failed };
             self.due = ticks() + 8 * frequency();
-            note("wlan WPA2: supplicant initialized ", runs as u64);
+            note("wlan WPA2: key exchange begins ", runs as u64);
         }
         if self.exchange == Exchange::Runs && ticks() >= self.due {
             self.exchange = Exchange::Failed;
@@ -170,9 +166,6 @@ impl Keys {
             }
             note("wlan WPA2: key exchange timed out ", 1);
             return;
-        }
-        if !ap.open {
-            exchange::poll();
         }
         self.pass(link, rings, frames, &mut mail.borrow_mut());
         let has_keys = self.given >= 2 && mail.borrow().waiting == 0 && self.installed == self.given;
@@ -207,7 +200,7 @@ impl Keys {
         }
     }
     /// A packet of the exchange from the access point.
-    pub fn hear(&mut self, packet: &[u8]) {
+    pub fn hear(&mut self, packet: &mut [u8]) {
         let heard = exchange::hear(packet);
         if self.exchange == Exchange::Runs {
             if heard == Heard::GaveUp && !core::mem::replace(&mut self.refused, true) {

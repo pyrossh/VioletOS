@@ -1,6 +1,7 @@
 //! Wi-Fi's own program with its radio, and the access points around it.
 use super::machine::load;
 use super::{get, put, store, unwords, words};
+use crate::radio::handshake::{access_point::RSN, authenticator::Authenticator, Way};
 use std::collections::VecDeque;
 
 const MEMORY: usize = 0xc660_0000;
@@ -27,17 +28,8 @@ fn address(at: [u8; 6]) -> [u32; 2] {
 pub fn beacon(at: [u8; 6], name: &str, channel: u8, secure: bool) -> Vec<u8> {
     let head = [&[0x80, 0, 0, 0][..], &[255; 6], &at, &at, &[0; 10], &[100, 0, if secure { 0x11 } else { 1 }, 0]].concat();
     let rates = [1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 3, 1, channel];
-    let keys: &[u8] = &[48, 20, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0];
-    [&head[..], &[0, name.len() as u8], name.as_bytes(), &rates, if secure { keys } else { &[] }].concat()
+    [&head[..], &[0, name.len() as u8], name.as_bytes(), &rates, if secure { &RSN } else { &[] }].concat()
 }
-/// A packet of the exchange of keys: what it is about is in two of its bytes.
-pub fn key_packet(from: u8, about: u16) -> Vec<u8> {
-    let mut all = vec![2, 3, 0, 95, 2];
-    all.extend(about.to_be_bytes());
-    all.resize(99, from);
-    all
-}
-
 #[derive(Default)]
 pub struct Chip {
     read: [u32; 12],
@@ -61,6 +53,9 @@ pub struct Chip {
     peer: [u8; 6],
     secure: bool,
     keys: u32,
+    /// What the password makes, and the exchange of keys.
+    pub secret: [u8; 32],
+    pub agree: Option<Authenticator>,
     /// The packets that Radio sent, each as a frame.
     pub sent: Vec<Vec<u8>>,
     arrives: Vec<([u32; 4], Vec<u8>)>,
@@ -102,6 +97,11 @@ impl Chip {
         // What it says of the frame: whole, one piece, and with which keys it came.
         let how = if encrypted { [1 << 31, 6 << 28 | 1 << 13] } else { [1 << 31 | 1 << 24, 7 << 28] };
         self.arrives.push(([how[0], how[1], 1 << 8, 3 << 14], frame));
+    }
+    /// A packet of the exchange of keys comes from the access point.
+    pub fn key_packet(&mut self, which: fn(&mut Authenticator) -> Vec<u8>) {
+        let packet = which(self.agree.as_mut().unwrap());
+        self.arrive(OWN, self.peer, 0x888e, &packet);
     }
     /// The next one comes as if somebody without the keys had sent it.
     pub fn arrive_in_clear(&mut self, to: [u8; 6], from: [u8; 6], kind: u16, data: &[u8]) {
@@ -201,7 +201,12 @@ impl Chip {
                 self.frame(&answer);
             }
             // The phone is in: now the access point begins with the keys.
-            0x5005 if self.secure && !self.silent => self.arrive(OWN, self.peer, 0x888e, &key_packet(1, 0x008a)),
+            0x5005 if self.secure => {
+                self.agree = Some(Authenticator::new(Way::Password, self.peer, OWN, self.secret, &RSN, &[], false));
+                if !self.silent {
+                    self.key_packet(Authenticator::first);
+                }
+            }
             0x5009 => {
                 self.keys += 1;
                 self.happened(0x5003, &[part(42, &[0, word(3), word(4), word(5), word(6), 0])]);
@@ -230,8 +235,10 @@ impl Chip {
                 let how = if self.deaf { 2 } else { 0 };
                 self.say(1, PACKETS, &[7, how, 1, 0, number as u8, (number >> 8) as u8]);
                 // The phone's half of the keys: the other half comes back.
-                if !self.silent && frame[30..32] == [0x88, 0x8e] && frame[37..39] == [1, 0x0a] {
-                    self.arrive(OWN, self.peer, 0x888e, &key_packet(3, 0x13ca));
+                if !self.silent && frame[30..32] == [0x88, 0x8e] {
+                    if let Some(answer) = self.agree.as_mut().unwrap().hear(&frame[32..]) {
+                        self.arrive(OWN, self.peer, 0x888e, &answer);
+                    }
                 }
                 self.sent.push(frame);
             }

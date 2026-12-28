@@ -422,7 +422,7 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
                     qemu64.build(root / "qemu-out")
                 with self.assertRaisesRegex(SystemExit, "VIOLET_SHIELD_KEY"):
-                    packages.components(fake_repo, root / "pkg-out", "clang", [], [], "rustc")
+                    packages.components(fake_repo, root / "pkg-out", "clang", [], "rustc")
 
     def test_release_refuses_other_dev_only_env_flags_while_dev_keeps_them(self) -> None:
         packages = self._load("violet_packages_env_guardrails", self.PACKAGES_BUILD)

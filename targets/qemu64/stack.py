@@ -123,7 +123,7 @@ def build(out):
         os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
 
         from concurrent.futures import ThreadPoolExecutor
-        packages.components(REPO, out, cc, common, incs, rustc, only, None, None, "qemu")
+        packages.components(REPO, out, cc, incs, rustc, only, None, None, "qemu")
         if package_alone:
             return out
 
