@@ -38,7 +38,9 @@ pub struct Key {
 
 impl Key {
     /// `down` is the key's level and `count` the board's press counter (0 where
-    /// it has none), which catches a press that came and went between samples.
+    /// it has none), which catches a press that came and went between samples. `now_ns` is when
+    /// the sample was asked for, not when its answer was looked at: had the phone been held up in
+    /// between, a short press would count as a long one.
     pub fn update(&mut self, down: bool, count: u32, now_ns: u64, screen_on: bool) -> Option<Press> {
         let first = !self.seen;
         let delta = if self.seen { count.wrapping_sub(self.count) } else { 0 };
@@ -134,6 +136,18 @@ mod tests {
     use super::*;
 
     const MS: u64 = 1_000_000;
+
+    /// The phone is held up for half a second just as the key is pressed (going to sleep does it),
+    /// so the second sample, asked for at 80 ms, is looked at only at 600 ms.
+    #[test]
+    fn a_short_press_stays_short_when_its_answer_waits() {
+        let mut k = Key::default();
+        let samples = [(false, 0, 0), (true, 1, 40), (true, 1, 80), (false, 1, 601), (false, 1, 900)];
+        for (down, count, asked) in samples {
+            assert_eq!(k.update(down, count, asked * MS, true), None, "{asked}");
+        }
+        assert_eq!(k.update(false, 1, 922 * MS, true), Some(Press::Short));
+    }
 
     #[test]
     fn short_press_acts_after_double_window_while_on() {

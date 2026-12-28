@@ -35,7 +35,7 @@ impl Runtime {
     /// a later pass (`super::key_answer`), so the loop serves apps while
     /// Power, behind the other services on its core, gets to it.
     pub fn power_tick(&mut self, now: u64) {
-        if let Some(key) = super::key_answer() {
+        if let Some((key, asked)) = super::key_answer() {
             self.power.quiet = key.op != OK;
             if key.op != OK {
                 return;
@@ -47,7 +47,7 @@ impl Runtime {
             {
                 down |= unsafe { (0x0950_0000 as *const u32).add(57).read_volatile() } == 1;
             }
-            match self.power.key.update(down, key.arg, now, !self.power.asleep) {
+            match self.power.key.update(down, key.arg, asked, !self.power.asleep) {
                 Some(Press::Short) if self.power.asleep => self.screen_on(),
                 // (9 Dec, the owner: "to close the agent you should just need to press the button again
                 // once: while the agent is on you can't put the phone out until you close the agent

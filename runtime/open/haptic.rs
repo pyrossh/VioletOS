@@ -297,7 +297,7 @@ mod lane {
             return false;
         }
         // Power's answer is a reading of the key: `power_tick` takes it as its own.
-        unsafe { *core::ptr::addr_of_mut!(super::super::KEY_TICKET) = Some(r.value) };
+        unsafe { *core::ptr::addr_of_mut!(super::super::KEY_TICKET) = Some((r.value, sys::now_ns())) };
         true
     }
 }

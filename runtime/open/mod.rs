@@ -464,9 +464,10 @@ pub fn request_with(op: u32, key: u32, value: u32, arg: u32) -> Message {
 
 // The power key's question to Power, out on Runtime's lane (power.rs
 // `power_tick`): its ticket while Power has not answered, then the answer
-// until the next pass takes it. The serve loop is the only thread.
-static mut KEY_TICKET: Option<u32> = None;
-static mut KEY_ANSWER: Option<Message> = None;
+// until the next pass takes it, each with when the question went out. The
+// serve loop is the only thread.
+static mut KEY_TICKET: Option<(u32, u64)> = None;
+static mut KEY_ANSWER: Option<(Message, u64)> = None;
 
 /// Ask Power for the power key without waiting (the ticket is kept).
 fn key_ask() -> Result<(), u32> {
@@ -475,30 +476,31 @@ fn key_ask() -> Result<(), u32> {
     if r.op != OK {
         return Err(r.op);
     }
-    unsafe { KEY_TICKET = Some(r.value) };
+    unsafe { KEY_TICKET = Some((r.value, sys::now_ns())) };
     Ok(())
 }
 /// Whether the question is still out.
 fn key_pending() -> bool {
     unsafe { (*core::ptr::addr_of!(KEY_TICKET)).is_some() }
 }
-/// The answer, once Power gave it (asked once a pass: no waiting).
-fn key_answer() -> Option<Message> {
+/// The answer, once Power gave it (asked once a pass: no waiting), and when it was asked for: it
+/// may have been there for a while, if this process was held up.
+fn key_answer() -> Option<(Message, u64)> {
     if let Some(a) = unsafe { (*core::ptr::addr_of_mut!(KEY_ANSWER)).take() } {
         return Some(a);
     }
-    let ticket = unsafe { *core::ptr::addr_of!(KEY_TICKET) }?;
+    let (ticket, asked) = unsafe { *core::ptr::addr_of!(KEY_TICKET) }?;
     let p = Message::new(POLL, 0, ticket).call(sys::SLOT_RUNTIME);
     if p.op == BUSY {
         return None;
     }
     unsafe { KEY_TICKET = None };
-    Some(p)
+    Some((p, asked))
 }
 /// Wait for the question still out, if any, and keep its answer for the
 /// next pass: before any other request takes Power's lane.
 fn key_settle() {
-    let Some(ticket) = (unsafe { (*core::ptr::addr_of_mut!(KEY_TICKET)).take() }) else { return };
+    let Some((ticket, asked)) = (unsafe { (*core::ptr::addr_of_mut!(KEY_TICKET)).take() }) else { return };
     let p = loop {
         let p = Message::new(POLL, 0, ticket).call(sys::SLOT_RUNTIME);
         if p.op != BUSY {
@@ -506,7 +508,7 @@ fn key_settle() {
         }
         sys::pause();
     };
-    unsafe { KEY_ANSWER = Some(p) };
+    unsafe { KEY_ANSWER = Some((p, asked)) };
 }
 
 fn badge(app: usize, thread: usize) -> u32 {
