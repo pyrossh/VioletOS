@@ -289,7 +289,8 @@ def main(use_window=False):
                         time.sleep(0.001)
                     assert got == want, f"slot {slot} round {round_}: {len(got)} bytes"
             elapsed = time.monotonic() - began
-            assert elapsed < 3, f"31 slots took {elapsed:.1f} s beside a connect that does not answer"
+            # Well under a second alone; over three beside the other unit tests on a busy machine.
+            assert elapsed < 10, f"31 slots took {elapsed:.1f} s beside a connect that does not answer"
             assert app.state(0) == net_relay.CONNECTING
             assert bytes(relay.mem[HOLE:HOLE_END]) == b"\xa5" * (HOLE_END - HOLE), "the relay wrote into the Bluetooth pages"
 

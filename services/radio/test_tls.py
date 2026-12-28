@@ -170,14 +170,17 @@ def fetch(chain, key, ciphers, *words, answer=None, client=None, curve=None):
     return result.returncode, result.stdout, seen
 
 
-def material(*options):
-    """The key material (RFC 5705) that OpenSSL's own server and the client get for the same purpose."""
+def material(*options, extended=True):
+    """The key material (RFC 5705) that OpenSSL's own server and the client get for the same purpose, with or without
+    the extended master secret (`s_server -no_ems` is newer than the OpenSSL that Ubuntu 24.04 has; the setting is not)."""
+    config = PKI / f"server-{extended}.cnf"
+    config.write_text("openssl_conf=a\n[a]\nssl_conf=b\n[b]\nsystem_default=c\n[c]\nOptions=" + ("" if extended else "-") + "ExtendedMasterSecret\n")
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     listener.close()
     server = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-naccept", "1", "-tls1_2", "-cert", PKI / "rsa.pem", "-key", PKI / "rsa.key",
                                "-keymatexport", "client EAP encryption", "-keymatexportlen", "64", *options],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(os.environ, OPENSSL_CONF=str(config)))
     said = ""
     while "ACCEPT" not in said:
         line = server.stdout.readline()
@@ -194,7 +197,8 @@ def material(*options):
     said += server.communicate("Q\n", timeout=10)[0]
     ours = client.communicate(timeout=10)[0].split("\n")[0]
     theirs = re.search(r"Keying material: ([0-9A-F]+)", said)
-    return ours, theirs and theirs[1]
+    session = sh("openssl", "sess_id", "-noout", "-text", input=said[said.index("-----BEGIN SSL"):].encode())
+    return ours, theirs and theirs[1], b"Extended master secret: yes" in session
 
 
 def main():
@@ -259,10 +263,10 @@ def main():
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda job: job(), jobs))
     # LibreSSL's server is told in other words, and takes no extended master secret.
-    exports = () if libre() else ((), ("-no_ems",), ("-cipher", "AES256-GCM-SHA384"))
-    for options in exports:
-        ours, theirs = material(*options)
-        check(f"key material {options}", (len(ours), ours), (128, theirs))
+    exports = () if libre() else (((), True), ((), False), (("-cipher", "AES256-GCM-SHA384"), True))
+    for options, extended in exports:
+        ours, theirs, secret = material(*options, extended=extended)
+        check(f"key material {options}, extended {extended}", (len(ours), ours, secret), (128, theirs, extended))
     if failed:
         sys.exit("Radio's TLS client: FAILED")
     print(f"Radio's TLS client: {len(jobs) + len(exports)} connections to OpenSSL as they should be")

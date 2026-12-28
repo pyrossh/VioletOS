@@ -37,8 +37,9 @@ class Sel4(unittest.TestCase):
             (work / "sel4/sel4_arch").mkdir(parents=True)
             (work / "sel4/sel4_arch/syscalls.h").write_text((HERE / "traced.h").read_text())
             numbers = sel4_numbers.write(cc, incs, work / "sel4_numbers.rs")
-            # libsel4's IPC buffer pointer is a plain variable here, as in our programs.
-            subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-D__thread=", "-DNDEBUG", "-I", str(work), *map(str, incs),
+            # libsel4's IPC buffer pointer is a plain variable here, as in our programs. Ubuntu's cc guards the
+            # stack unasked, with a symbol that rustc's link lacks.
+            subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-fno-stack-protector", "-D__thread=", "-DNDEBUG", "-I", str(work), *map(str, incs),
                             "-c", str(HERE / "stubs.c"), "-o", str(work / "stubs.o")], check=True)
             subprocess.run([os.environ.get("RUSTC") or "rustc", "--edition=2021", "--test", "--cfg", "sel4_traced", "-Copt-level=1", str(HERE / "sel4_test.rs"),
                             "-Clink-arg=" + str(work / "stubs.o"), "-o", str(work / "test")],
