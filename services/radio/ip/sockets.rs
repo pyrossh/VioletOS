@@ -3,12 +3,12 @@
 //! Nothing here waits. A connect is resolved, made, and handed through the other phone's relay
 //! if that is the way, one step a pass and each with a deadline, so that a name nobody answers
 //! for or a computer that is not there delays no other slot, nor the rest of Radio.
-use super::links::{Links, Way};
+use super::links::{random, Links, Way};
 use super::names::{is_number, Answer, Names, Want};
 use super::packet::{u16_at, v4, v6, Datagram, MAX_DATAGRAM};
 use super::page::{self, Page, NAME, SLOTS};
 use super::streams::{Refused, Role, Streams, PARKED_EACH, PORTS};
-use super::{clat, dhcp};
+use super::{clat, dhcp, Outside};
 use smoltcp::socket::tcp::State;
 use smoltcp::wire::IpAddress;
 
@@ -310,7 +310,7 @@ impl Sockets {
             }
             page::CMD_UDP if online == 2 => return Err(NO_NETWORK),
             page::CMD_UDP => {
-                let port = if port == 0 { self.free_port(parts.links) } else { port };
+                let port = if port == 0 { self.free_port(parts.links.outside).ok_or(NO_NETWORK)? } else { port };
                 let taken = port == dhcp::CLIENT_PORT || self.has_port(port) || parts.links.tunnel.outer.is_some_and(|outer| outer.port == port);
                 if taken {
                     return Err(PORT_TAKEN);
@@ -501,11 +501,11 @@ impl Sockets {
     pub fn has_port(&self, port: u16) -> bool {
         self.slots.iter().any(|slot| slot.udp == Some(port))
     }
-    /// A port no slot has for its datagrams.
-    pub fn free_port(&self, links: &Links) -> u16 {
+    /// A port no slot has for its datagrams, if there is a number to choose it by.
+    pub fn free_port(&self, outside: &dyn Outside) -> Option<u16> {
         let span = PORTS.end() - PORTS.start() + 1;
-        let first = links.random() as u16 % span;
-        (0..span).map(|step| PORTS.start() + (first + step) % span).find(|port| !self.has_port(*port)).unwrap_or(*PORTS.start())
+        let first = random(outside)? as u16 % span;
+        (0..span).map(|step| PORTS.start() + (first + step) % span).find(|port| !self.has_port(*port))
     }
     /// A datagram for a slot: into its ring, or nowhere if the app does not read. False: no
     /// slot has its port.

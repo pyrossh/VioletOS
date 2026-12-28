@@ -92,15 +92,21 @@ fn frame_out(outside: &dyn Outside, tunnel: &Tunnel, held: &mut Option<Held>, ke
     }
 }
 
+/// A number nobody can guess, if there is one now.
+pub fn random(outside: &dyn Outside) -> Option<u32> {
+    let mut bytes = [0; 4];
+    outside.random(&mut bytes).then(|| u32::from_ne_bytes(bytes))
+}
+
 impl Links {
     pub fn new(outside: &'static dyn Outside, ethernet: Ethernet, cell: Cellular, tunnel: Tunnel, room: &'static mut Room) -> Self {
         let wifi = Wifi { attached: false, hosting: false, leased: false, lost: false, ethernet, dhcp: dhcp::Client::new(), epoch: 0, frames: 0 };
         Self { outside, now: 0, wifi, cell, tunnel, number: 0, held: None, room }
     }
-    pub fn random(&self) -> u32 {
-        let mut bytes = [0; 4];
-        self.outside.random(&mut bytes);
-        u32::from_ne_bytes(bytes)
+    /// What the numbers of a connection or a network come from.
+    pub fn seed(&self) -> Option<u64> {
+        let mut bytes = [0; 8];
+        self.outside.random(&mut bytes).then(|| u64::from_ne_bytes(bytes))
     }
 
     // ---- Wi-Fi ----
@@ -115,11 +121,15 @@ impl Links {
     /// A network is there: the phone's own, or one it asks for an address.
     pub fn enter(&mut self, mac: [u8; 6], hosting: bool) {
         self.leave();
-        self.number = self.random();
         self.wifi.ethernet.begin(mac);
         (self.wifi.attached, self.wifi.hosting) = (true, hosting);
+        let Some(seed) = self.seed() else {
+            self.wifi.lost = true; // As if it had gone: Radio joins again.
+            return;
+        };
+        self.number = seed as u32;
         if !hosting {
-            self.wifi.dhcp.start(self.now, self.random());
+            self.wifi.dhcp.start(self.now, (seed >> 32) as u32);
         }
     }
     /// Work on Ethernet's own packets with a way out for them.
@@ -164,9 +174,9 @@ impl Links {
         if self.wifi.hosting {
             return;
         }
-        let (before, fresh) = (self.wifi.joined(), self.random());
+        let (before, outside) = (self.wifi.joined(), self.outside);
         let mut message = [0; dhcp::MESSAGE];
-        let to = self.wifi.dhcp.poll(self.wifi.ethernet.mac, self.now, fresh, &mut message);
+        let to = self.wifi.dhcp.poll(self.wifi.ethernet.mac, self.now, || random(outside), &mut message);
         if self.wifi.joined() != before {
             self.wifi.epoch += 1;
         }

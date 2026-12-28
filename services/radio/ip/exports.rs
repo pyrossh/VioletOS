@@ -44,9 +44,8 @@ impl Outside for Radio {
         static mut CLOCK: Clock = Clock::NEW;
         unsafe { (*addr_of_mut!(CLOCK)).at(ticks(), ticks_per_ms) }
     }
-    fn random(&self, bytes: &mut [u8]) {
-        // Numbers others could guess are worse than none.
-        assert!(unsafe { radio_random(bytes.as_mut_ptr(), bytes.len()) } == 0);
+    fn random(&self, bytes: &mut [u8]) -> bool {
+        unsafe { radio_random(bytes.as_mut_ptr(), bytes.len()) == 0 }
     }
     fn wifi_send(&self, frame: &[u8]) -> bool {
         unsafe { radio_l2_send(frame.as_ptr(), frame.len()) == 0 }

@@ -495,3 +495,53 @@ fn a_full_driver_loses_nothing() {
     world.step(1000);
     assert!(world.air.refused.get() < 32);
 }
+
+#[test]
+fn without_random_numbers_nothing_begins_and_nothing_ends() {
+    // The Moto G Pure's come from a chip that may have none: Radio once stopped there, and with it
+    // the phone started again.
+    for board in BOTH {
+        let mut world = World::new(board);
+        world.air.dry.set(true);
+        // A phone that has just started looks after its sockets before it has a network. It gets
+        // none without them, and one as soon as they are back.
+        world.step(3);
+        world.air.passes.set(true);
+        assert!(!world.net.join(PHONE_MAC));
+        world.air.passes.set(false);
+        world.air.dry.set(false);
+        world.join();
+
+        // An open connection goes on. No other begins, no name is asked for, and only a port of
+        // the app's own choice can be had.
+        world.name("later.example", Say::Four(SERVER + 1));
+        world.connect(2, SERVER, 80);
+        world.step(5);
+        assert_eq!(world.state(2), OPEN);
+        world.air.dry.set(true);
+        world.connect(3, SERVER + 2, 80);
+        world.command(4, page::CMD_CONNECT, 0, 80, "later.example");
+        world.command(0, page::CMD_UDP, 0, 0, "");
+        world.command(1, page::CMD_UDP, 0, 5353, "");
+        assert_eq!(world.send(2, b"still here"), 10);
+        world.step(5);
+        assert_eq!((world.failed(0), world.state(1)), (Some(101), OPEN));
+        assert_eq!(world.internet().peer(SERVER).received, b"still here");
+        assert!(world.failed(3).is_some());
+        assert_eq!(world.state(4), CONNECTING);
+        // The name's turn comes when there are numbers again.
+        world.air.dry.set(false);
+        world.connect(3, SERVER + 2, 80);
+        world.wait(1100);
+        world.step(5);
+        assert_eq!((world.state(3), world.state(4)), (OPEN, OPEN));
+        // Without them for long it fails, as one nobody answers for, and nobody was asked.
+        world.air.dry.set(true);
+        world.command(5, page::CMD_CONNECT, 0, 80, "never.example");
+        world.wait(4900);
+        assert_eq!(world.state(5), CONNECTING);
+        world.wait(200);
+        assert_eq!(world.failed(5), Some(2));
+        assert!(!world.internet().unanswered.iter().any(|(_, to, _)| [ROUTER, 0x0a00_0002].map(v4).contains(to)));
+    }
+}

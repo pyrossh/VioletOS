@@ -230,8 +230,8 @@ impl Tunnel {
     }
 
     /// Take the app's commands and follow the Wi-Fi network. `wifi`: the phone's address on it,
-    /// while sockets go that way; `online`: there is some network. `port` gives a free port.
-    pub fn poll(&mut self, wifi: Option<u32>, online: bool, now: i64, port: impl FnOnce() -> u16) {
+    /// while sockets go that way; `online`: there is some network. `port` gives a free port, if it can now.
+    pub fn poll(&mut self, wifi: Option<u32>, online: bool, now: i64, port: impl FnOnce() -> Option<u16>) {
         if self.page.is_none() {
             return;
         }
@@ -264,7 +264,7 @@ impl Tunnel {
             self.empty();
         }
     }
-    fn command(&mut self, wifi: Option<u32>, online: bool, now: i64, port: impl FnOnce() -> u16) {
+    fn command(&mut self, wifi: Option<u32>, online: bool, now: i64, port: impl FnOnce() -> Option<u16>) {
         (self.locked, self.config, self.outer) = (true, None, None);
         self.epoch += 1;
         // The app reads and writes no packet until the command is done.
@@ -291,7 +291,7 @@ impl Tunnel {
         }
     }
     /// The VPN goes over Wi-Fi, from the address the phone has there.
-    fn follow(&mut self, wifi: Option<u32>, online: bool, port: impl FnOnce() -> u16) {
+    fn follow(&mut self, wifi: Option<u32>, online: bool, port: impl FnOnce() -> Option<u16>) {
         let Some(config) = self.config else { return };
         if self.outer.is_some_and(|outer| Some(outer.ip) != wifi) {
             self.outer = None;
@@ -301,7 +301,9 @@ impl Tunnel {
         }
         match wifi {
             Some(ip) if self.outer.is_none() && ip != config.local => {
-                self.outer = Some(Outer { ip, port: port() });
+                // Without a port it stays locked, and the next pass asks again.
+                let Some(port) = port() else { return };
+                self.outer = Some(Outer { ip, port });
                 self.set(STATUS, ACTIVE);
                 self.epoch += 1;
             }

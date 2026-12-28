@@ -44,7 +44,9 @@ use wifi::{Ethernet, Waiting};
 pub trait Outside {
     /// Milliseconds since some moment; they may wrap.
     fn now(&self) -> u32;
-    fn random(&self, bytes: &mut [u8]);
+    /// Numbers nobody can guess. False: there are none now. What needed them is not done with
+    /// others: it is refused, or done later.
+    fn random(&self, bytes: &mut [u8]) -> bool;
     /// Send an Ethernet frame. False: there is no room for one now.
     fn wifi_send(&self, frame: &[u8]) -> bool;
     /// The next frame: how long it is, 0 for none. None: the network is lost.
@@ -204,8 +206,9 @@ impl Net {
             self.sockets.moved = true;
         }
         if shape != self.streams.shape {
-            let seed = u64::from(self.links.random()) << 32 | u64::from(self.links.random());
-            self.streams.place(shape, seed, self.links.now);
+            // Without a seed there is no place on the network yet: the next pass asks again.
+            let (shape, seed) = shape.and_then(|shape| Some((shape, self.links.seed()?))).unzip();
+            self.streams.place(shape, seed.unwrap_or(0), self.links.now);
         }
     }
 
@@ -390,9 +393,8 @@ impl Net {
             let outside = links.outside;
             let fresh = || {
                 let mut bytes = [0; 4];
-                outside.random(&mut bytes);
                 let span = PORTS.end() - PORTS.start() + 1;
-                (u16::from_ne_bytes([bytes[0], bytes[1]]), PORTS.start() + u16::from_ne_bytes([bytes[2], bytes[3]]) % span)
+                outside.random(&mut bytes).then(|| (u16::from_ne_bytes([bytes[0], bytes[1]]), PORTS.start() + u16::from_ne_bytes([bytes[2], bytes[3]]) % span))
             };
             names.poll(resolvers, links.now, fresh, |to, from_port, data| {
                 let from = match to {
@@ -422,8 +424,8 @@ impl Net {
     pub fn poll_sockets(&mut self, online: u32) {
         self.tick();
         let wifi = self.links.wifi.joined().filter(|_| online == 1).map(|own| own.ip);
-        let port = self.sockets.free_port(&self.links);
-        self.links.tunnel.poll(wifi, online != 0, self.links.now, || port);
+        let (sockets, outside) = (&self.sockets, self.links.outside);
+        self.links.tunnel.poll(wifi, online != 0, self.links.now, || sockets.free_port(outside));
         self.settle();
         self.from_tunnel();
         let online = if self.links.tunnel.protected() && !self.links.tunnel.active() { 0 } else { online };

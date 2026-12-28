@@ -107,6 +107,9 @@ def changed(out):
         return None, None
     root = bytearray((moto / "root.bin").read_bytes())
     catalog = (moto / "catalog.bin").read_bytes()
+    if len(catalog) > HANDSET_LIMIT:
+        raise SystemExit("These trials install a package, and this image's packages are too large together for that "
+                         "(README.md, \"Building an image that fits\"): VIOLET_NO_BLUETOOTH=1 VIOLET_OPEN_OPT=z make moto")
     packages = unpack(catalog, HANDSET_LIMIT)
     trial = None
     if args.radio_package:
@@ -240,9 +243,9 @@ with TemporaryDirectory() as tmp:
         # This guest has no Moto eMMC or touch controller. Check the first
         # displayed Home frame itself, past the supervisor's start marker.
         if args.diagnostics_trial != "confirm":
-            # (The trusted band's dot at the top, Display's; a tile and the paper
+            # (The battery in the band at the top, Display's; a tile and the paper
             # between the tiles, Home's.)
-            for x, y, color in [(360, 30, 0xff191620), (480, 220, 0xfff0f0f0), (360, 800, 0xffffffff)]:
+            for x, y, color in [(630, 32, 0xff919191), (480, 220, 0xfff0f0f0), (360, 800, 0xffffffff)]:
                 wait(lambda: f"Home at ({x}, {y}): {word(0x79450000 + 4 * (720 * y + x)):#x}, not {color:#x}",
                      lambda: word(0x79450000 + 4 * (720 * y + x)) == color, 120)
             # The Moto Radio performs a read-only IPC at startup. Require a

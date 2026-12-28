@@ -1,6 +1,7 @@
 //! The parts that stand alone: pieces of packets, and IPv4 over IPv6 as RFC 6052 and 7915 have it.
 use super::ip::clat::{source_in, Clat, Incoming, Prefix, OWN};
 use super::ip::clock::Clock;
+use super::ip::names::{Answer, Names, Want};
 use super::ip::packet::{in_pieces, packet, v4, v6, Pieces, LONGEST};
 use super::world::{datagram, pattern};
 
@@ -133,4 +134,21 @@ fn a_long_packet_goes_in_pieces() {
     let places: Vec<_> = pieces.iter().map(|piece| (piece.len(), u16::from_be_bytes([piece[6], piece[7]]))).collect();
     assert_eq!(places, [(1300, 0x2000), (20 + 200, 160)]);
     assert!([&pieces[0][20..], &pieces[1][20..]].concat() == old[20..]);
+}
+
+#[test]
+fn a_question_without_a_number_is_not_asked_and_gives_its_place_back() {
+    let (mut names, server) = (Names::new(), v4(0x0a00_0001));
+    assert!(names.ask(b"violet.example", Want::Four, 7, 0) == Answer::Wait);
+    for now in (0..=12_000).step_by(100) {
+        names.poll([Some(server), None], now, || None, |_, _, _| panic!("asked with a number anybody knows"));
+        // It has no port, so nothing is an answer to it.
+        assert!(!names.take([Some(server), None], server, 0, &[0; 64], now));
+    }
+    assert!(names.ask(b"violet.example", Want::Four, 7, 12_000) == Answer::Never);
+    // Asked again once there are numbers.
+    assert!(names.ask(b"violet.example", Want::Four, 7, 14_000) == Answer::Wait);
+    let mut asked = Vec::new();
+    names.poll([Some(server), None], 14_000, || Some((0x1234, 0xc001)), |to, port, question| asked.push((to, port, question[..2].to_vec())));
+    assert_eq!(asked, [(server, 0xc001, vec![0x12, 0x34])]);
 }

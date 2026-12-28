@@ -119,22 +119,24 @@ impl Client {
     }
 
     /// The message to send now, if there is one, and whom to: 0 for everybody. `fresh` numbers
-    /// another exchange, if one begins.
-    pub fn poll(&mut self, mac: [u8; 6], now: i64, fresh: u32, out: &mut [u8; MESSAGE]) -> Option<u32> {
+    /// another exchange, if one begins; without one it is the next number, for the network hears
+    /// it anyway.
+    pub fn poll(&mut self, mac: [u8; 6], now: i64, fresh: impl Fn() -> Option<u32>, out: &mut [u8; MESSAGE]) -> Option<u32> {
+        let next = self.number.wrapping_add(1);
         if self.state == State::Off {
             return None;
         }
         if self.state == State::Kept {
             match self.lease {
                 Some(lease) if now < lease.end => {}
-                _ => self.start(now, fresh),
+                _ => self.start(now, fresh().unwrap_or(next)),
             }
         }
         if now < self.next {
             return None;
         }
         if matches!(self.state, State::Asking { .. }) && self.tries >= REQUESTS {
-            self.start(now, fresh);
+            self.start(now, fresh().unwrap_or(next));
         }
         self.tries = self.tries.saturating_add(1);
         self.next = now + (500 << self.tries.min(7)).min(60_000);

@@ -312,6 +312,8 @@ pub fn answer(question: &[u8], say: &Say, six: bool, shouts: bool) -> Vec<u8> {
 pub struct Air {
     pub clock: Cell<u32>,
     seed: Cell<u64>,
+    /// There are no random numbers now.
+    pub dry: Cell<bool>,
     pub internet: RefCell<Internet>,
     /// Frames on the way to the phone.
     pub frames: RefCell<VecDeque<Vec<u8>>>,
@@ -400,7 +402,7 @@ impl Outside for Air {
     fn now(&self) -> u32 {
         self.clock.get()
     }
-    fn random(&self, bytes: &mut [u8]) {
+    fn random(&self, bytes: &mut [u8]) -> bool {
         for byte in bytes {
             let mut seed = self.seed.get();
             seed ^= seed << 13;
@@ -409,6 +411,7 @@ impl Outside for Air {
             self.seed.set(seed);
             *byte = (seed >> 24) as u8;
         }
+        !self.dry.get()
     }
     fn wifi_send(&self, frame: &[u8]) -> bool {
         if self.refuses.get() {
@@ -472,7 +475,7 @@ impl World {
         let page = unsafe { Page::new(base, board.page) };
         page.set_word(page::EXTENT, said as u32);
         let air: &'static Air = Box::leak(Box::new(Air {
-            clock: Cell::new(u32::MAX - 3000), seed: Cell::new(0x9e37_79b9_7f4a_7c15), internet: RefCell::default(), frames: RefCell::default(),
+            clock: Cell::new(u32::MAX - 3000), seed: Cell::new(0x9e37_79b9_7f4a_7c15), dry: Cell::new(false), internet: RefCell::default(), frames: RefCell::default(),
             seen: RefCell::default(), absent: RefCell::default(), leases: Cell::new(true), lease_seconds: Cell::new(86_400),
             names_at: Cell::new([ROUTER, 0x0a00_0002]), refuses: Cell::new(false), refused: Cell::new(0), gone: Cell::new(false),
             cell_ready: Cell::new(true), cell: RefCell::default(), passes: Cell::new(false), answers: Cell::new(true),

@@ -164,9 +164,10 @@ impl Names {
         Answer::Wait
     }
 
-    /// Ask, and ask again. `fresh` gives a number and a port nobody can guess; `send` takes a
-    /// question to a server from this port.
-    pub fn poll(&mut self, servers: [Option<IpAddress>; 2], now: i64, mut fresh: impl FnMut() -> (u16, u16), mut send: impl FnMut(IpAddress, u16, &[u8])) {
+    /// Ask, and ask again. `fresh` gives a number and a port nobody can guess, if there are
+    /// any now: without them a try passes in silence. `send` takes a question to a server from
+    /// this port.
+    pub fn poll(&mut self, servers: [Option<IpAddress>; 2], now: i64, mut fresh: impl FnMut() -> Option<(u16, u16)>, mut send: impl FnMut(IpAddress, u16, &[u8])) {
         let count = servers.iter().flatten().count();
         for entry in &mut self.0 {
             let State::Asking { six, number, port, tries, next } = &mut entry.state else { continue };
@@ -179,20 +180,20 @@ impl Names {
                 entry.state = State::Failed { until: now + FAILED_MS };
                 continue;
             };
-            if *tries == 0 {
-                (*number, *port) = fresh();
+            if *tries == 0 || *port == 0 {
+                (*number, *port) = fresh().unwrap_or((0, 0));
             }
             (*tries, *next) = (*tries + 1, now + wait);
             let (six, number, port) = (*six, *number, *port);
             let mut out = [0; QUERY];
-            if let Some(bytes) = question(entry.name(), six, number, &mut out) {
+            if let Some(bytes) = question(entry.name(), six, number, &mut out).filter(|_| port != 0) {
                 send(*server, port, &out[..bytes]);
             }
         }
     }
     /// A datagram from a server's port to this one. True: it was for the resolver.
     pub fn take(&mut self, servers: [Option<IpAddress>; 2], from: IpAddress, port: u16, message: &[u8], now: i64) -> bool {
-        let to = |entry: &&mut Entry| matches!(entry.state, State::Asking { port: own, tries: 1.., .. } if own == port);
+        let to = |entry: &&mut Entry| matches!(entry.state, State::Asking { port: own @ 1.., tries: 1.., .. } if own == port);
         let Some(entry) = self.0.iter_mut().find(to).filter(|_| servers.contains(&Some(from))) else { return false };
         let State::Asking { six, number, port, tries, .. } = entry.state else { return false };
         let mut asked = [0; QUERY];

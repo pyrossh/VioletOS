@@ -4,7 +4,7 @@
 //! until the app's ring has room, and what an app sent until the peer has it. An app may be done
 //! with one that is not over; those end by themselves (`Role::Closing`), and the oldest of them
 //! makes room when all are taken.
-use super::links::{capabilities, Links, Road, Way};
+use super::links::{capabilities, random, Links, Road, Way};
 use super::packet::{is_computer, v4, v6, Packet};
 use super::sockets::Listener;
 use super::Board;
@@ -234,16 +234,17 @@ impl Streams {
         let line = Line { set, socket, role, since: links.now, order: self.order, ended: false, reset: false, end_sent: None };
         Some(self.lines[place].insert(line))
     }
-    /// A port no connection has.
-    fn port(&self, links: &Links) -> u16 {
+    /// A port no connection has, if there is a number to choose it by.
+    fn port(&self, links: &Links) -> Option<u16> {
         let taken = |port: u16| self.lines.iter().flatten().any(|line| line.ends().is_some_and(|(own, _)| own.port == port));
         let span = PORTS.end() - PORTS.start() + 1;
-        let first = links.random() as u16 % span;
-        (0..span).map(|step| PORTS.start() + (first + step) % span).find(|port| !taken(*port)).unwrap_or(*PORTS.start())
+        let first = random(links.outside)? as u16 % span;
+        (0..span).map(|step| PORTS.start() + (first + step) % span).find(|port| !taken(*port))
     }
-    fn renew(&mut self, links: &Links) {
-        let seed = u64::from(links.random()) << 32 | u64::from(links.random());
-        self.place(self.shape, seed, links.now);
+    /// None: no connection may begin now, for its numbers could be guessed.
+    fn renew(&mut self, links: &Links) -> Option<()> {
+        self.place(self.shape, links.seed()?, links.now);
+        Some(())
     }
 
     /// Begin a connection. None: there is no room, or no way there.
@@ -252,8 +253,7 @@ impl Streams {
         if !to.is_unicast() || everybody || port == 0 {
             return Err(Refused::NoWay);
         }
-        self.renew(links);
-        let own = self.port(links);
+        let Some(own) = self.renew(links).and_then(|()| self.port(links)) else { return Err(Refused::NoWay) };
         let Some(mut interface) = self.interface.take() else { return Err(Refused::NoWay) };
         let begun = match self.open(role, links) {
             None => Err(Refused::Full),
@@ -332,7 +332,7 @@ impl Streams {
         if of_slot >= known.backlog || half >= HALF {
             return None;
         }
-        self.renew(links);
+        self.renew(links)?;
         let line = self.open(Role::Half(slot), links)?;
         line.socket().listen(known.port).ok()?;
         let order = line.order;
