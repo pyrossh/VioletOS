@@ -345,7 +345,7 @@ def _merged_sg_payload(chunks, sg, ckv=None, extra=None, skip_miids=()):
     return bytes(out)
 
 
-def speaker_artifacts(database, daily_audio=False):
+def speaker_artifacts(database):
     """Build (gpr_command_stream, oob_calibration_pages) for Fogona ADSP audio."""
     chunks = parse_acdb(database)
     spk_open, spk_sgs = open_graphs(*graph_properties(chunks, KEY_VALUES), SPEAKER_SUBGRAPHS)
@@ -401,7 +401,6 @@ def speaker_artifacts(database, daily_audio=False):
     # RETUS codec-ext-clk-src 11 votes for DCODEC plus its companion resource.
     core = parameter(2, 0x08001032, words(2, 0)) + parameter(2, 0x0800131d, b"")
     bit_clock = parameter(2, 0x0800102c, words(1, 0x100, 48000 * 2 * 32, 1, 0, 0))
-    release_clock = parameter(2, 0x0800102c, words(1, 0x100))
 
     pcm = struct.pack("<IHBB4H2B", 48000, 16, 1, 1, 16, 15, 1, 2, 1, 2)
     runtime_cfg = parameter(0x4001, 0x0800100C, words(1, 0x09001000, len(pcm)) + pcm)
@@ -416,17 +415,14 @@ def speaker_artifacts(database, daily_audio=False):
         spk_by_sg[0xb000001c],
         spk_by_sg[0xb0000001],
     ]
-    if daily_audio:
-        hp_sg = 0xb0000014
-        hp_keys = dict(KEY_VALUES)
-        hp_keys[0xa2000000] = 0xa2000002
-        hp_open, _ = open_graphs(*graph_properties(chunks, hp_keys), [hp_sg])
-        open_cmds += hp_open
-        # Give headphones port 1 and route speaker chain off port 3 of 0x4163.
-        spk_entry = (edges[0][0], 3, edges[0][2], edges[0][3])
-        all_edges = [(0x4163, 1, 0x408b, 4), spk_entry, edges[1], edges[2]]
-    else:
-        all_edges = edges
+    hp_sg = 0xb0000014
+    hp_keys = dict(KEY_VALUES)
+    hp_keys[0xa2000000] = 0xa2000002
+    hp_open, _ = open_graphs(*graph_properties(chunks, hp_keys), [hp_sg])
+    open_cmds += hp_open
+    # Give headphones port 1 and route speaker chain off port 3 of 0x4163.
+    spk_entry = (edges[0][0], 3, edges[0][2], edges[0][3])
+    all_edges = [(0x4163, 1, 0x408b, 4), spk_entry, edges[1], edges[2]]
     flat_edges = [w for edge in all_edges for w in edge]
     link_cmd = (0x01001000, parameter(1, 0x08001004, words(len(all_edges), *flat_edges)))
 
@@ -448,21 +444,19 @@ def speaker_artifacts(database, daily_audio=False):
         (0x01001006, runtime_cfg),
     ]
 
-    if daily_audio:
-        clocks = [(0x30c, 19200000), (0x30d, 19200000), (0x30e, 22579200),
-                  (0x30f, 22579200), (0x307, 19200000), (0x308, 19200000)]
-        # The last clock grant initializes the physical codec and SoundWire.
-        # Complete that step before preparing the codec DMA device graph.
-        commands += [(0x0100100f, parameter(2, 0x0800102c, words(1, i, hz, 1, 0)))
-                     for i, hz in clocks]
-        hp_sg = 0xb0000014
-        commands += [
-            (0x01001006, parameter(0x43b2, 0x08001063, words(1, 1, 3))),
-            (0x01001006, parameter(0x43b2, 0x08001017, struct.pack("<IHHI", 48000, 32, 2, 1))),
-            (0x01001006, parameter(0x43b2, 0x08001233, words(0))),
-            (0x01001001, parameter(1, 0x08001005, words(1, hp_sg))),
-            (0x01001002, parameter(1, 0x08001005, words(1, hp_sg))),
-        ]
+    clocks = [(0x30c, 19200000), (0x30d, 19200000), (0x30e, 22579200),
+              (0x30f, 22579200), (0x307, 19200000), (0x308, 19200000)]
+    # The last clock grant initializes the physical codec and SoundWire.
+    # Complete that step before preparing the codec DMA device graph.
+    commands += [(0x0100100f, parameter(2, 0x0800102c, words(1, i, hz, 1, 0)))
+                 for i, hz in clocks]
+    commands += [
+        (0x01001006, parameter(0x43b2, 0x08001063, words(1, 1, 3))),
+        (0x01001006, parameter(0x43b2, 0x08001017, struct.pack("<IHHI", 48000, 32, 2, 1))),
+        (0x01001006, parameter(0x43b2, 0x08001233, words(0))),
+        (0x01001001, parameter(1, 0x08001005, words(1, hp_sg))),
+        (0x01001002, parameter(1, 0x08001005, words(1, hp_sg))),
+    ]
 
     commands += [
         (0x01001001, selection),
@@ -470,31 +464,20 @@ def speaker_artifacts(database, daily_audio=False):
         (0x01001006, parameter(0x4019, 0x0800102f, b"")),
     ]
 
-    if daily_audio:
-        mic_sg = 0xb0000039
-        mic_keys = {0xa3000000: 0xa3000004, 0xb1000000: 0xb1000009}
-        capture = 0xb00000ce
-        mic_open, _ = open_graphs(*graph_properties(chunks, mic_keys), [capture, mic_sg])
-        encode = struct.pack("<8hB", 16, 1, 16, 15, 1, 1, 0, 1, 3)
-        commands += mic_open + [
-            (0x01001006, parameter(0x43af, 0x08001063, words(1, 4, 1))),
-            (0x01001006, parameter(0x43af, 0x08001017, struct.pack("<IHHI", 16000, 16, 1, 1))),
-            (0x01001000, parameter(1, 0x08001004, words(1, 0x4167, 1, 0x4549, 2))),
-            (0x01001006, parameter(0x4545, 0x08001008, words(1, 0x09001000, len(encode)) + encode)),
-            (0x01001006, parameter(0x4547, 0x08001007, words(0, 0))),
-            (0x01001001, parameter(1, 0x08001005, words(2, mic_sg, capture))),
-            (0x0100100c, words(0x10003, 0, 0x10000000, 1, 65536 + 4096)),
-        ]
-    else:
-        commands += [
-            (0x0100100c, words(0x10003, 0, 0x10000000, 1, 65536)),
-            (0x0400100a, words(0x10000000, 1, 0, 65536, 0, 0, 0x10, 0, 0, 0, 0)),
-            (0x0100100d, words(0)),
-            (0x01001003, selection),
-            (0x01001004, selection),
-            (0x01001010, release_clock),
-            (0x01001010, core),
-        ]
+    mic_sg = 0xb0000039
+    mic_keys = {0xa3000000: 0xa3000004, 0xb1000000: 0xb1000009}
+    capture = 0xb00000ce
+    mic_open, _ = open_graphs(*graph_properties(chunks, mic_keys), [capture, mic_sg])
+    encode = struct.pack("<8hB", 16, 1, 16, 15, 1, 1, 0, 1, 3)
+    commands += mic_open + [
+        (0x01001006, parameter(0x43af, 0x08001063, words(1, 4, 1))),
+        (0x01001006, parameter(0x43af, 0x08001017, struct.pack("<IHHI", 16000, 16, 1, 1))),
+        (0x01001000, parameter(1, 0x08001004, words(1, 0x4167, 1, 0x4549, 2))),
+        (0x01001006, parameter(0x4545, 0x08001008, words(1, 0x09001000, len(encode)) + encode)),
+        (0x01001006, parameter(0x4547, 0x08001007, words(0, 0))),
+        (0x01001001, parameter(1, 0x08001005, words(2, mic_sg, capture))),
+        (0x0100100c, words(0x10003, 0, 0x10000000, 1, 65536 + 4096)),
+    ]
 
     result = bytearray()
     for token, (opcode, payload) in enumerate(commands, 1):
@@ -504,9 +487,9 @@ def speaker_artifacts(database, daily_audio=False):
     return bytes(result), calibration_bytes
 
 
-def speaker_parameters(database, daily_audio=False):
+def speaker_parameters(database):
     """Return only the framed GPR command stream for Fogona ADSP audio."""
-    return speaker_artifacts(database, daily_audio)[0]
+    return speaker_artifacts(database)[0]
 
 
 def music_profiles(database):

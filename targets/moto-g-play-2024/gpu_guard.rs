@@ -12,7 +12,7 @@ use crate::sel4;
 use core::sync::atomic::{fence, Ordering::*};
 
 /// The GPU service's words (gpu_governor.rs WORDS): whether its clock is up or moving, what it
-/// says it needs; and the speed grade the loader read (loader/gpu.c).
+/// says it needs; and the speed grade the loader read (loader/gpu.rs).
 pub const STATE: u64 = GPU_HANDOFF + 0x480;
 pub const GRADE: u64 = GPU_HANDOFF + 0x4c0;
 /// Power's count of its readings, in its page (telemetry.rs).

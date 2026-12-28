@@ -238,17 +238,15 @@ class SpeakerGraphTests(unittest.TestCase):
         acdb = _build_synthetic_acdb()
         sha = hashlib.sha256(acdb).hexdigest()
         with mock.patch.object(speaker_graph, "FACTORY_SHA256", sha):
-            for daily in (False, True):
-                cmds, cal = speaker_graph.speaker_artifacts(acdb, daily_audio=daily)
-                self._assert_valid_artifacts(cmds, cal, daily)
-                self.assertEqual(speaker_graph.speaker_parameters(acdb, daily_audio=daily), cmds)
+            cmds, cal = speaker_graph.speaker_artifacts(acdb)
+            self._assert_valid_artifacts(cmds, cal)
+            self.assertEqual(speaker_graph.speaker_parameters(acdb), cmds)
 
     @unittest.skipUnless(FACTORY_ACDB.is_file(), "factory ACDB not present on build host")
     def test_factory_acdb_artifacts(self):
         db = FACTORY_ACDB.read_bytes()
-        for daily in (False, True):
-            cmds, cal = speaker_graph.speaker_artifacts(db, daily_audio=daily)
-            self._assert_valid_artifacts(cmds, cal, daily, expect_factory=True)
+        cmds, cal = speaker_graph.speaker_artifacts(db)
+        self._assert_valid_artifacts(cmds, cal, expect_factory=True)
 
     @unittest.skipUnless(FACTORY_ACF.is_file(), "factory AW88261 ACF not present on build host")
     def test_factory_aw88261_music_profiles_tx_enabled(self):
@@ -258,7 +256,7 @@ class SpeakerGraphTests(unittest.TestCase):
             self.assertEqual(regs[0x08] & 0x40, 0x40)
             self.assertEqual(regs[0x08], expected_tx)
 
-    def _assert_valid_artifacts(self, cmds, cal, daily, expect_factory=False):
+    def _assert_valid_artifacts(self, cmds, cal, expect_factory=False):
         self.assertEqual(len(cal) % 4096, 0)
         self.assertGreater(len(cal), 0)
         pkts = _unpack_gpr_stream(cmds)
@@ -271,7 +269,7 @@ class SpeakerGraphTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<5I", cal_map), (0x10003, 0, 0x10020000, 1, len(cal)))
         pcm_vals = struct.unpack_from("<5I", pcm_map)
         self.assertEqual(pcm_vals[:4], (0x10003, 0, 0x10000000, 1))
-        self.assertEqual(pcm_vals[4], 65536 + (4096 if daily else 0))
+        self.assertEqual(pcm_vals[4], 65536 + 4096)
 
         # Check every OOB SET_CFG points inside cal at disjoint 64B cache-line-aligned offsets.
         all_params = {}

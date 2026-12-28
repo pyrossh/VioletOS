@@ -27,6 +27,16 @@ entry:
     msr     daifset, #0xf
     mov     x19, x0                 // FDT
     mrs     x20, cntpct_el0
+    // The loader's own code may use the vector registers.
+    mrs     x2, CurrentEL
+    cmp     x2, #(2 << 2)
+    b.ne    0f
+    mov     x2, #0x33ff             // CPTR_EL2: none of them traps
+    msr     cptr_el2, x2
+0:  mrs     x2, cpacr_el1
+    orr     x2, x2, #(3 << 20)
+    msr     cpacr_el1, x2
+    isb
     adrp    x1, _bss_start
     add     x1, x1, :lo12:_bss_start
     adrp    x2, _bss_end
@@ -49,10 +59,6 @@ entry:
 2:  isb
     mov     x0, x19
     mov     x1, x20
-    adrp    x2, _start
-    add     x2, x2, :lo12:_start
-    adrp    x3, _image_end
-    add     x3, x3, :lo12:_image_end
     bl      loader_main
 
 fault:
@@ -125,36 +131,25 @@ enter_kernel:
     isb
     br      x6
 
-    .globl psci_cpu_on
-psci_cpu_on:
-    // x0 = target_mpidr, x1 = entry_pa, x2 = context_id -> PSCI_CPU_ON (SMC64)
-    mov     x3, x2
-    mov     x2, x1
-    mov     x1, x0
-    ldr     x0, =0xc4000003
-    dsb     sy
-    smc     #0
-    ret
-
     .globl secondary_entry
 secondary_entry:
     // Entered via PSCI CPU_ON at EL1 (or defensively EL2) with MMU/caches off,
-    // x0 = linear logical core ID (1..VIOLET_CORES-1). No stack used.
+    // x0 = linear logical core ID (from 1). No stack used.
     msr     daifset, #0xf
     and     x19, x0, #7
-    adrp    x20, fg_smp_boot
-    add     x20, x20, :lo12:fg_smp_boot
-    add     x21, x20, #0x80         // &fg_smp_boot.cpus[0]
-    add     x21, x21, x19, lsl #6   // &fg_smp_boot.cpus[id] (64B stride)
+    adrp    x20, WAY
+    add     x20, x20, :lo12:WAY
+    add     x21, x20, #0x80         // &WAY.cores[0] (start.rs)
+    add     x21, x21, x19, lsl #6   // &WAY.cores[id] (64B stride)
 
     // Record hardware identity before enabling MMU (direct write to RAM).
     mrs     x9, CurrentEL
     lsr     x9, x9, #2
-    str     x9, [x21, #0x08]        // cpus[id].el
+    str     x9, [x21, #0x08]        // .level
     mrs     x10, mpidr_el1
-    str     x10, [x21, #0x10]       // cpus[id].mpidr
+    str     x10, [x21, #0x10]       // .id
     mrs     x11, midr_el1
-    str     x11, [x21, #0x18]       // cpus[id].midr
+    str     x11, [x21, #0x18]       // .kind
     dsb     sy
 
     // Load shared MMU parameters prepared by core 0.
@@ -232,7 +227,7 @@ sec_el1:
 sec_mmu_on:
     // MMU + caches are ON. Publish ready=1 and clean+invalidate to PoC for core 0.
     mov     x9, #1
-    str     x9, [x21, #0x00]        // cpus[id].ready = 1
+    str     x9, [x21, #0x00]        // .ready = 1
     dc      civac, x21
     dsb     sy
 
@@ -250,88 +245,9 @@ sec_mmu_on:
     ldr     x6, [x20, #0x20]        // k_entry
     br      x6
 
-    .globl read_counter
-read_counter:
-    isb
-    mrs     x0, cntpct_el0
-    ret
-
-    .globl read_cntfrq
-read_cntfrq:
-    mrs     x0, cntfrq_el0
-    ret
-
-    .globl current_el
-current_el:
-    mrs     x0, CurrentEL
-    lsr     x0, x0, #2
-    ret
-
-    .globl psci_reset
-psci_reset:
-    dsb     sy
-    ldr     x0, =0x84000009
-    smc     #0
-    ret
-
-    .globl fg_loader_dcache_on
-fg_loader_dcache_on:
-    // x0 = lo_l0 PA, x1 = MAIR_VALUE, x2 = tcr (MMU+D+I on at EL1; tables clean).
-    dsb     sy
-    msr     mair_el1, x1
-    msr     tcr_el1, x2
-    msr     ttbr0_el1, x0
-    msr     ttbr1_el1, xzr
-    isb
-    tlbi    vmalle1
-    ic      iallu
-    dsb     sy
-    isb
-    mrs     x9, sctlr_el1
-    bic     x9, x9, #(1 << 19)      // clear WXN
-    bic     x9, x9, #(1 << 25)      // clear EE
-    orr     x9, x9, #(1 << 0)       // M: MMU on
-    orr     x9, x9, #(1 << 2)       // C: D-cache on
-    orr     x9, x9, #(1 << 12)      // I: I-cache on
-    msr     sctlr_el1, x9
-    isb
-    ret
-
-    .globl fg_loader_dcache_off
-fg_loader_dcache_off:
-    // Clean+invalidate [x0..x1) and [x2..x3) with allocation disabled first,
-    // using registers only (zero stack writes) before disabling M|I.
-    mrs     x9, sctlr_el1
-    bic     x9, x9, #(1 << 2)       // C: stop D-cache allocations while VA->PA stays active
-    msr     sctlr_el1, x9
-    isb
-    bic     x9, x0, #63
-1:  cmp     x9, x1
-    b.hs    2f
-    dc      civac, x9
-    add     x9, x9, #64
-    b       1b
-2:  bic     x9, x2, #63
-3:  cmp     x9, x3
-    b.hs    4f
-    dc      civac, x9
-    add     x9, x9, #64
-    b       3b
-4:  dsb     sy
-    mrs     x9, sctlr_el1
-    bic     x9, x9, #(1 << 0)       // M: MMU off
-    bic     x9, x9, #(1 << 12)      // I: I-cache off
-    msr     sctlr_el1, x9
-    isb
-    tlbi    vmalle1
-    ic      iallu
-    dsb     sy
-    isb
-    ret
-
-    .globl fg_ufs_cache_off
-fg_ufs_cache_off:
-    // Clean+invalidate WB ranges in x0 (struct HwCacheExitArgs *) with zero stack/RAM stores:
+    .globl caches_off
+caches_off:
+    // Clean+invalidate WB ranges in x0 (caches.rs `Leave`) with zero stack/RAM stores:
     //   +0x00 sctlr, +0x08 mair, +0x10 tcr, +0x18 ttbr0, +0x20 count (<= 8),
     //   +0x30 ranges[i] = { uint64_t start, end }.
     // 1. Load saved sysregs into x10..x13 and clean descriptor cache lines to PoC while C=1.

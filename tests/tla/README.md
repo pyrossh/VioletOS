@@ -50,7 +50,7 @@ The table is the checker's own answer. `test_tla.py` compares it, and prints the
 
 ### Known to be open
 
-- **Mobile data on the Moto G Play.** In a build with it, `RADIO` belongs in the first row. Radio drives the chip that moves the data, and two of that chip's three streams go past the IOMMU (`fogona_ipa_smmu_map` in the [loader](../../targets/moto-g-play-2024/loader/loader.c)). A chip of this kind can usually copy any memory it reaches; nobody has tried it here.
+- **Mobile data on the Moto G Play.** In a build with it, `RADIO` belongs in the first row. Radio drives the chip that moves the data, and two of that chip's three streams go past the IOMMU (`ipa` in the [loader](../../targets/moto-g-play-2024/loader/smmu.rs)). A chip of this kind can usually copy any memory it reaches; nobody has tried it here.
 - **Opening the lock with a finger.** Settings has a switch for it on the Moto G Play, but no finger opens the phone today: the fingerprint service reports what it does under other numbers than Display reads (`OP_IDENTIFY` is 2, `FP_CMD_IDENTIFY` 4). Before that is mended, the service has to stop learning new fingers on a locked phone: it does so on the Open Runtime's word alone, so whoever had the Open Runtime could add a thief's finger.
 
 The table counts neither: the test expects the checker to find what they would cost.

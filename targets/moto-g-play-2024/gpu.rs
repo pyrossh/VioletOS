@@ -2,7 +2,7 @@
 //! isolated EL0 GPU service (`services/gpu/process.rs`).
 //!
 //! Takes over the active SQE + RB0 + kgsl-smmu CB0 initialized by the boot
-//! loader (`targets/moto-g-play-2024/loader/gpu.c`) via `FgGpuHandoff` at
+//! loader (`targets/moto-g-play-2024/loader/gpu.rs`) via `FgGpuHandoff` at
 //! `0xf103_f000`, manages a 20 MiB 1:1 IOVA GEM BO pool (`0xf2c0_0000..0xf400_0000`),
 //! validates IB1 bounds against allocated BOs, submits PM4 indirect buffers
 //! through RB0, and synchronizes fences via `CACHE_FLUSH_TS` + GIC SPI 209.
@@ -13,6 +13,9 @@
 pub mod ir3_enc;
 #[path = "gpu_pool.rs"]
 mod gpu_pool;
+/// How the loader starts the chip, and the packets it reads.
+#[path = "adreno.rs"]
+mod adreno;
 #[path = "gpu_wait.rs"]
 mod gpu_wait;
 #[path = "gpu_address_space.rs"]
@@ -56,6 +59,7 @@ mod gpu_governor;
 mod gpu_clock;
 
 use crate::process::proto;
+use adreno::{pm4_pkt4, pm4_pkt7};
 use crate::protocol::{ticks, ticks_per_ms, BUSY, DENIED, INVALID, OFFLINE};
 
 extern "C" {
@@ -81,11 +85,10 @@ const TK_LIVE: u32 = 0x314b4954;
 /// Physical address layout shared 1:1 with kgsl-smmu CB0.
 const DRAM_PA_BASE: u32 = 0xf100_0000;
 const DRAM_SIZE: u32 = 0x0300_0000; // 48 MiB (0xf100_0000..0xf400_0000), less Fingerprint's 0xf200_0000..0xf2c0_0000
-const RB_PA: u32 = 0xf102_0000;
-const RB_DWORDS: u32 = 8192;
+const RB_PA: u32 = adreno::RING;
+const RB_DWORDS: u32 = adreno::RING_WORDS;
 const RB_MASK: u32 = RB_DWORDS - 1;
-const SQE_PA: u32 = 0xf101_0000;
-const RPTR_PA: u32 = 0xf102_8000;
+const RPTR_PA: u32 = adreno::READ_TO;
 const FENCE_TS_PA: u32 = 0xf102_8040;
 const CCU_TS_PA: u32 = 0xf102_8048;
 const CCU_DEPTH_TS_PA: u32 = 0xf102_8050;
@@ -151,74 +154,23 @@ const PAGE_SIZE: u32 = 4096;
 const MAX_BOS: usize = 64;
 
 /// Adreno 610 MMIO register dword offsets (from `0x0590_0000`).
-const A6XX_RBBM_GBIF_CLIENT_QOS_CNTL: usize = 0x00011;
 const A6XX_RBBM_GBIF_HALT: usize = 0x00016;
 const A6XX_RBBM_GBIF_HALT_ACK: usize = 0x00017;
-const A6XX_RBBM_INTERFACE_HANG_INT_CTL: usize = 0x0001f;
 const A6XX_RBBM_INT_CLEAR_CMD: usize = 0x00037;
 const A6XX_RBBM_INT_0_MASK: usize = 0x00038;
 const A6XX_RBBM_SW_RESET_CMD: usize = 0x00043;
-const A6XX_RBBM_CLOCK_CNTL: usize = 0x000ae;
 const A6XX_RBBM_INT_0_STATUS: usize = 0x00201;
 const A6XX_RBBM_STATUS: usize = 0x00210;
 const A6XX_RBBM_STATUS_BUSY_MASK: u32 = 0x00ff_ffff;
-const A6XX_RBBM_PERFCTR_CNTL: usize = 0x00500;
-const A6XX_RBBM_PERFCTR_GPU_BUSY_MASK: usize = 0x0050b;
-const A6XX_CP_RB_BASE: usize = 0x00800;
-const A6XX_CP_RB_CNTL: usize = 0x00802;
-const A6XX_CP_RB_RPTR_ADDR: usize = 0x00804;
 const A6XX_CP_RB_RPTR: usize = 0x00806;
 const A6XX_CP_RB_WPTR: usize = 0x00807;
 const A6XX_CP_SQE_CNTL: usize = 0x00808;
 const A6XX_CP_HW_FAULT: usize = 0x00821;
 const A6XX_CP_INTERRUPT_STATUS: usize = 0x00823;
-const A6XX_CP_SQE_INSTR_BASE: usize = 0x00830;
-const A6XX_CP_ADDR_MODE_CNTL: usize = 0x00842;
-const A6XX_CP_ROQ_THRESHOLDS_1: usize = 0x008c1;
-const A6XX_CP_ROQ_THRESHOLDS_2: usize = 0x008c2;
-const A6XX_CP_MEM_POOL_SIZE: usize = 0x008c3;
-const A6XX_CP_PERFCTR_CP_SEL_0: usize = 0x008d0;
-const A6XX_CP_MEM_POOL_DBG_ADDR: usize = 0x0090e;
 const A6XX_CP_IB1_REM_SIZE: usize = 0x0092a;
-const A6XX_CP_AHB_CNTL: usize = 0x0098d;
-const A6XX_VSC_ADDR_MODE_CNTL: usize = 0x00c01;
-const A6XX_UCHE_ADDR_MODE_CNTL: usize = 0x00e00;
-const A6XX_UCHE_WRITE_RANGE_MAX: usize = 0x00e05;
-const A6XX_UCHE_WRITE_THRU_BASE: usize = 0x00e07;
-const A6XX_UCHE_TRAP_BASE: usize = 0x00e09;
-const A6XX_UCHE_GMEM_RANGE_MIN: usize = 0x00e0b;
-const A6XX_UCHE_GMEM_RANGE_MAX: usize = 0x00e0d;
-const A6XX_UCHE_UNKNOWN_0E12: u32 = 0x00e12;
-const A6XX_UCHE_CACHE_WAYS: usize = 0x00e17;
-const A6XX_UCHE_FILTER_CNTL: usize = 0x00e18;
-const A6XX_UCHE_CLIENT_PF: usize = 0x00e19;
-const A6XX_GBIF_QSB_SIDE0: usize = 0x03c03;
-const A6XX_GBIF_QSB_SIDE1: usize = 0x03c04;
-const A6XX_GBIF_QSB_SIDE2: usize = 0x03c05;
-const A6XX_GBIF_QSB_SIDE3: usize = 0x03c06;
 const A6XX_GBIF_HALT: usize = 0x03c45;
 const A6XX_GBIF_HALT_ACK: usize = 0x03c46;
-const A6XX_GRAS_ADDR_MODE_CNTL: usize = 0x08601;
 const A6XX_RB_A2D_CLEAR_COLOR_DW0: u32 = 0x08c2c;
-const A6XX_RB_RBP_CNTL: u32 = 0x08e01;
-const A6XX_RB_DBG_ECO_CNTL: u32 = 0x08e04;
-const A6XX_RB_ADDR_MODE_CNTL: usize = 0x08e05;
-const A6XX_RB_NC_MODE_CNTL: usize = 0x08e08;
-const A6XX_VPC_ADDR_MODE_CNTL: usize = 0x09601;
-const A6XX_PC_MODE_CNTL: u32 = 0x09804;
-const A6XX_PC_DBG_ECO_CNTL: usize = 0x09e00;
-const A6XX_PC_ADDR_MODE_CNTL: usize = 0x09e01;
-const A6XX_VFD_POWER_CNTL: u32 = 0x0a0f8;
-const A6XX_VFD_ADDR_MODE_CNTL: usize = 0x0a601;
-const A6XX_SP_ADDR_MODE_CNTL: usize = 0x0ae01;
-const A6XX_SP_NC_MODE_CNTL: usize = 0x0ae02;
-const A6XX_TPL1_ADDR_MODE_CNTL: usize = 0x0b601;
-const A6XX_TPL1_NC_MODE_CNTL: usize = 0x0b604;
-const A6XX_HLSQ_ADDR_MODE_CNTL: usize = 0x0be05;
-const A6XX_RBBM_SECVID_TSB_TRUSTED_BASE: usize = 0x0f800;
-const A6XX_RBBM_SECVID_TSB_TRUSTED_SIZE: usize = 0x0f802;
-const A6XX_RBBM_SECVID_TSB_CNTL: usize = 0x0f803;
-const A6XX_RBBM_SECVID_TSB_ADDR_MODE: usize = 0x0f810;
 const A6XX_GMU_AO_COUNTER_L: usize = 0x1f888;
 const A6XX_GMU_AO_COUNTER_H: usize = 0x1f889;
 
@@ -237,7 +189,7 @@ const RBBM_INT_ERR_MASK: u32 =
     RBBM_INT_CP_AHB_ERR | RBBM_INT_GPC_ERR | RBBM_INT_CP_HW_ERR | RBBM_INT_HANG_DETECT | RBBM_INT_UCHE_OOB;
 const RBBM_INT_ENABLE_MASK: u32 = RBBM_INT_CP_CACHE_FLUSH_TS | RBBM_INT_ERR_MASK;
 
-/// PM4 Type-7 packet opcodes (`gpu_handoff.h` / Mesa `adreno_pm4.xml`).
+/// PM4 Type-7 packet opcodes (Mesa's `adreno_pm4.xml`).
 const CP_SKIP_IB2_ENABLE_GLOBAL: u32 = 0x1d;
 const CP_SKIP_IB2_ENABLE_LOCAL: u32 = 0x23;
 const CP_WAIT_FOR_IDLE: u32 = 0x26;
@@ -248,12 +200,10 @@ const CP_DRAW_INDX_OFFSET: u32 = 0x38;
 const CP_INDIRECT_BUFFER: u32 = 0x3f;
 const CP_SET_DRAW_STATE: u32 = 0x43;
 const CP_EVENT_WRITE: u32 = 0x46;
-const CP_ME_INIT: u32 = 0x48;
 const CP_SET_AMBLE: u32 = 0x55;
 const CP_SET_MODE: u32 = 0x63;
 const CP_SET_VISIBILITY_OVERRIDE: u32 = 0x64;
 const CP_SET_MARKER: u32 = 0x65;
-const CP_SET_SECURE_MODE: u32 = 0x66;
 
 /// Verified Adreno 610 IR3 shader binaries (encoded against Mesa `ir3-*.xml` rules).
 const IR3_VS: [u32; 2] = [0x0000_0000, 0x0300_0000]; // end
@@ -519,7 +469,7 @@ const A6XX_TPL1_A2D_SRC_FLAG_BASE: u32 = 0x0b4ca;
 const SCREEN_W: u32 = 720;
 const SCREEN_H: u32 = 1600;
 const SCREEN_STRIDE: u32 = SCREEN_W * 4; // 2880 B = 45 * 64 B (64-byte aligned per row!)
-/// Three surfaces in the 16 MiB that the loader maps for the GPU (loader/gpu.c).
+/// Three surfaces in the 16 MiB that the loader maps for the GPU (loader/tables.rs).
 // (each `START` into its first page: gpu_direct.rs)
 const OPEN_SURF_PA: [u32; 3] = [0xd600_0600, 0xd660_0600, 0xd6b0_0600];
 const SCANOUT_FB_PA: [u32; 2] = [0x5c00_0000, 0x5c60_0000];
@@ -621,30 +571,6 @@ fn dram_w32_raw(pa: u32, val: u32) {
 fn dram_w32(pa: u32, val: u32) {
     dram_w32_raw(pa, val);
     dsb_sy();
-}
-
-/// Even-parity helper matching `fg_pm4_pkt7` in `targets/moto-g-play-2024/gpu_handoff.h`.
-#[inline(always)]
-const fn pm4_parity(v: u32) -> u32 {
-    (v.count_ones() ^ 1) & 1
-}
-
-#[inline(always)]
-const fn pm4_pkt4(reg: u32, cnt: u32) -> u32 {
-    (4u32 << 28)
-        | (pm4_parity(reg) << 27)
-        | ((reg & 0x3_ffff) << 8)
-        | (pm4_parity(cnt) << 7)
-        | (cnt & 0x7f)
-}
-
-#[inline(always)]
-const fn pm4_pkt7(opcode: u32, cnt: u32) -> u32 {
-    (7u32 << 28)
-        | (pm4_parity(opcode) << 23)
-        | ((opcode & 0x7f) << 16)
-        | (pm4_parity(cnt) << 15)
-        | (cnt & 0x7fff)
 }
 
 /// Safe aligned copy to uncached Device-nGnRnE GPU DRAM (no unaligned accesses!).
@@ -1026,7 +952,7 @@ impl Gpu {
             return false;
         }
 
-        // 2. Pulse RBBM_SW_RESET_CMD (mirrors loader/gpu.c).
+        // 2. Pulse RBBM_SW_RESET_CMD, as the loader does.
         mmio_w32(A6XX_RBBM_SW_RESET_CMD, 1);
         let _ = mmio_r32(A6XX_RBBM_SW_RESET_CMD);
         if !self.recovery_delay_us(100) { self.ready = false; return false; }
@@ -1067,116 +993,25 @@ impl Gpu {
     }
 
     /// The GPU after a reset, at rest and on the loader's root: configured and
-    /// started, its queue empty, its interrupts still masked.
+    /// started as the loader does it, its queue empty, its interrupts still masked.
     #[inline(never)]
     fn restart(&mut self) -> bool {
-        // 3. Re-program static A610 block configuration (identical to loader/gpu.c).
-        mmio_w32(A6XX_RBBM_SECVID_TSB_CNTL, 0);
-        mmio_w64(A6XX_RBBM_SECVID_TSB_TRUSTED_BASE, 0);
-        mmio_w32(A6XX_RBBM_SECVID_TSB_TRUSTED_SIZE, 0);
-
-        const ADDR_MODE_REGS: [usize; 12] = [
-            A6XX_CP_ADDR_MODE_CNTL, A6XX_VSC_ADDR_MODE_CNTL, A6XX_GRAS_ADDR_MODE_CNTL,
-            A6XX_RB_ADDR_MODE_CNTL, A6XX_PC_ADDR_MODE_CNTL, A6XX_HLSQ_ADDR_MODE_CNTL,
-            A6XX_VFD_ADDR_MODE_CNTL, A6XX_VPC_ADDR_MODE_CNTL, A6XX_UCHE_ADDR_MODE_CNTL,
-            A6XX_SP_ADDR_MODE_CNTL, A6XX_TPL1_ADDR_MODE_CNTL, A6XX_RBBM_SECVID_TSB_ADDR_MODE,
-        ];
-        for &reg in &ADDR_MODE_REGS {
-            mmio_w32(reg, 1);
+        for (register, value) in adreno::SETTINGS.into_iter().chain(adreno::QUIET) {
+            mmio_w32(register as usize, value);
         }
-        mmio_w32(A6XX_RBBM_CLOCK_CNTL, 0);
-        mmio_w32(A6XX_GBIF_QSB_SIDE0, 0x0007_1620);
-        mmio_w32(A6XX_GBIF_QSB_SIDE1, 0x0007_1620);
-        mmio_w32(A6XX_GBIF_QSB_SIDE2, 0x0007_1620);
-        mmio_w32(A6XX_GBIF_QSB_SIDE3, 0x0007_1620);
-        mmio_w32(A6XX_RBBM_GBIF_CLIENT_QOS_CNTL, 3);
-
-        mmio_w64(A6XX_UCHE_WRITE_RANGE_MAX, 0x0001_ffff_ffff_ffc0);
-        mmio_w64(A6XX_UCHE_WRITE_THRU_BASE, 0x0001_ffff_ffff_f000);
-        mmio_w64(A6XX_UCHE_TRAP_BASE, 0x0001_ffff_ffff_f000);
-        mmio_w64(A6XX_UCHE_GMEM_RANGE_MIN, 0x0000_0000_0010_0000);
-        mmio_w64(A6XX_UCHE_GMEM_RANGE_MAX, 0x0000_0000_0012_0fff);
-        mmio_w32(A6XX_UCHE_FILTER_CNTL, 0x0000_0804);
-        mmio_w32(A6XX_UCHE_CACHE_WAYS, 4);
-        mmio_w32(A6XX_UCHE_CLIENT_PF, 0x0000_0081);
-
-        mmio_w32(A6XX_CP_ROQ_THRESHOLDS_2, 0x0080_0060);
-        mmio_w32(A6XX_CP_ROQ_THRESHOLDS_1, 0x4020_1b16);
-        mmio_w32(A6XX_CP_MEM_POOL_SIZE, 48);
-        mmio_w32(A6XX_CP_MEM_POOL_DBG_ADDR, 47);
-        mmio_w32(A6XX_PC_DBG_ECO_CNTL, 0x0008_0000);
-        mmio_w32(A6XX_CP_AHB_CNTL, 1);
-
-        mmio_w32(A6XX_RB_NC_MODE_CNTL, 0x0b);
-        mmio_w32(A6XX_TPL1_NC_MODE_CNTL, 0x0b);
-        mmio_w32(A6XX_SP_NC_MODE_CNTL, 0x0b);
-
-        mmio_w32(A6XX_RBBM_PERFCTR_CNTL, 1);
-        mmio_w32(A6XX_RBBM_PERFCTR_GPU_BUSY_MASK, 0xffff_ffff);
-        mmio_w32(A6XX_CP_PERFCTR_CP_SEL_0, 0);
-        mmio_w32(A6XX_RBBM_INTERFACE_HANG_INT_CTL, 0x401f_ffff);
-        mmio_w32(A6XX_RBBM_INT_0_MASK, 0);
-
-        // 4. Reset RB0 and re-boot SQE from intact RO+X SQE microcode.
+        // Its microcode is still where the loader put it, and it cannot be written.
         zero_device_words(pa_to_va(RB_PA), RB_DWORDS * 4);
         dram_w32(RPTR_PA, 0);
         self.wptr = 0;
-
-        mmio_w64(A6XX_CP_SQE_INSTR_BASE, SQE_PA as u64);
-        mmio_w64(A6XX_CP_RB_BASE, RB_PA as u64);
-        mmio_w32(A6XX_CP_RB_CNTL, 0x0800_020c);
-        mmio_w64(A6XX_CP_RB_RPTR_ADDR, RPTR_PA as u64);
-        mmio_w32(A6XX_CP_RB_RPTR, 0);
-        mmio_w32(A6XX_CP_RB_WPTR, 0);
-        mmio_w32(A6XX_CP_SQE_CNTL, 1);
-
-        // 5. CP_ME_INIT -> CP_SET_SECURE_MODE(0) -> A610 A2D/sysmem preamble.
-        self.rb_emit(pm4_pkt7(CP_ME_INIT, 8));
-        self.rb_emit(0x0000_002f);
-        self.rb_emit(0x0000_0003);
-        self.rb_emit(0x2000_0000);
-        self.rb_emit(0);
-        self.rb_emit(0);
-        self.rb_emit(0);
-        self.rb_emit(0);
-        self.rb_emit(0);
-        dsb_sy();
-        mmio_w32(A6XX_CP_RB_WPTR, self.wptr);
-        let mut ok = self.poll_rb_idle_ms(100);
-
-        if ok {
-            self.rb_emit(pm4_pkt7(CP_SET_SECURE_MODE, 1));
-            self.rb_emit(0);
+        for (register, value) in adreno::START {
+            mmio_w32(register as usize, value);
+        }
+        [&adreno::IDENTIFY[..], &adreno::OPEN, &adreno::PREPARE].into_iter().all(|commands| {
+            commands.iter().for_each(|&word| self.rb_emit(word));
             dsb_sy();
             mmio_w32(A6XX_CP_RB_WPTR, self.wptr);
-            ok = self.poll_rb_idle_ms(100);
-        }
-
-        if ok {
-            self.rb_emit(pm4_pkt4(A6XX_UCHE_UNKNOWN_0E12, 1));
-            self.rb_emit(0x1000_0000);
-            self.rb_emit(pm4_pkt4(A6XX_RB_RBP_CNTL, 1));
-            self.rb_emit(1);
-            self.rb_emit(pm4_pkt4(A6XX_RB_DBG_ECO_CNTL, 1));
-            self.rb_emit(0x0410_0000);
-            self.rb_emit(pm4_pkt4(A6XX_PC_MODE_CNTL, 2));
-            self.rb_emit(0x0000_000f);
-            self.rb_emit(0);
-            self.rb_emit(pm4_pkt4(A6XX_VFD_POWER_CNTL, 1));
-            self.rb_emit(0);
-            self.rb_emit(pm4_pkt7(CP_SET_MODE, 1));
-            self.rb_emit(0);
-            self.rb_emit(pm4_pkt7(CP_SET_MARKER, 1));
-            self.rb_emit(12);
-            self.rb_emit(pm4_pkt7(CP_WAIT_FOR_IDLE, 0));
-            self.rb_emit(pm4_pkt4(A6XX_RB_CCU_CNTL, 1));
-            self.rb_emit(0x0100_0001);
-            dsb_sy();
-            mmio_w32(A6XX_CP_RB_WPTR, self.wptr);
-            ok = self.poll_rb_idle_ms(100);
-        }
-
-        ok
+            self.poll_rb_idle_ms(100)
+        })
     }
 
     pub fn on_irq(&mut self) -> u32 {

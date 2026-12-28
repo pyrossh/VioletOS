@@ -1607,7 +1607,6 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("fogona_htt_rx", ["targets/moto-g-play-2024/wlan/test_htt_rx.c"], "build/tests/fogona-htt-rx", wlan_c_flags),
         ("fogona_gtk_witness", ["targets/moto-g-play-2024/wlan/test_gtk_witness.c"], "build/tests/fogona-gtk-witness", wlan_c_flags),
         ("fogona_ce_rx", ["targets/moto-g-play-2024/wlan/test_ce_rx.c"], "build/tests/fogona-ce-rx", wlan_c_flags),
-        ("fogona_smem_mmi_info", ["targets/moto-g-play-2024/wlan/test_smem_mmi_info.c"], "build/tests/fogona-smem-mmi-info", [*wlan_c_flags, "-Werror"]),
         (
             "fogona_ipa_qmap",
             [
@@ -1638,35 +1637,11 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         ("fastrpc_vfs", ["targets/moto-g-play-2024/fastrpc_vfs.c", "targets/moto-g-play-2024/test_fastrpc_vfs.c"], "build/tests/power2/fastrpc_vfs_test", [*sys_c_flags, "-Werror"]),
         ("gpu_votes", ["targets/moto-g-play-2024/wlan/test_gpu_votes.c"], "build/tests/gpu-votes", [*sys_c_flags, "-Werror"]),
         ("power_left", ["targets/moto-g-play-2024/wlan/test_power_left.c"], "build/tests/power-left", [*sys_c_flags, "-Werror", "-DFOGONA_RADIO", "-DFOGONA_GPU_GOVERNOR", "-I", "targets/moto-g-play-2024/wlan"]),
-        ("gpu_pm4", ["targets/moto-g-play-2024/test_gpu_pm4.c"], "build/tests/power2/gpu_pm4_test", [*sys_c_flags, "-Werror"]),
         ("ellis_smc", ["targets/moto-g-pure/test_ellis_smc.c"], "build/tests/bootchain/ellis-smc", [*sys_c_flags, "-Werror"]),
         ("ellis_park", ["targets/moto-g-pure/test_ellis_park.c"], "build/tests/bootchain/ellis-park", [*sys_c_flags, "-Werror", "-pthread"]),
-        ("fogona_mmu", ["targets/moto-g-play-2024/test_fg_mmu.c"], "build/tests/bootchain/fogona-mmu", ["-std=c11", "-Wall", "-Wextra", "-Werror"]),
     ]
     for name, srcs, outp, flags in c_tests:
         add_cc_test(dag, cas, cc_bin, name, [REPO / s for s in srcs], REPO / outp, flags)
-    bearssl_dir = REPO / "build/sel4/bearssl-0.6"
-    add_cc_test(
-        dag, cas, cc_bin, "fogona_ufs_fw",
-        [
-            REPO / "targets/moto-g-play-2024/test_ufs_fw.c",
-            REPO / "targets/moto-g-play-2024/loader/ufs_fw.c",
-            REPO / "targets/moto-g-play-2024/loader/lz4.c",
-            bearssl_dir / "src/hash/sha2small.c",
-            bearssl_dir / "src/codec/dec32be.c",
-            bearssl_dir / "src/codec/enc32be.c",
-        ],
-        REPO / "build/tests/fogona-ufs-fw",
-        [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
-            "-DFG_HOST_TEST=1",
-            "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", "-DBR_USE_GETENTROPY=0",
-            "-I", str(REPO / "targets/moto-g-play-2024"),
-            "-I", str(bearssl_dir / "inc"),
-            "-I", str(bearssl_dir / "src"),
-        ],
-        deps=["prep:bearssl"], priority=12,
-    )
 
     # --- Python tests: every test_*.py, found by name ---
     took = last_durations()

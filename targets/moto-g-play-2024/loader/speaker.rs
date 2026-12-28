@@ -1,163 +1,122 @@
-//! RETUS AW88261 speaker pair and primary MI2S pad configuration.
-#![no_std]
+//! The two amplifiers (AW88261) on their bus, and the pins their sound comes over. They stay muted
+//! until something plays.
+use super::console::line;
+use super::ext4::le16;
+use super::machine::{get, put};
+use super::payload;
+#[path = "../amplifier.rs"]
+#[allow(dead_code)] // Power lets them play
+mod amplifier;
 #[path = "../se2.rs"]
 mod se2;
-mod speaker_dma;
-const BUS: se2::Bus = se2::Bus {
-    sda: 0x0050_6000,
-    scl: 0x0050_7000,
-    branch: 0x0141_f3a4,
-    vote: 0x0147_900c,
-    engine: 0x04a8_8000,
-};
-#[no_mangle]
-pub extern "C" fn fogona_amp_word(address: u8, register: u8) -> u32 {
-    if !matches!(address, 0x34 | 0x35) || !BUS.configure() {
-        return u32::MAX;
-    }
-    BUS.word(address, register)
-        .map_or(u32::MAX, |w| u32::from(w.swap_bytes()))
+use amplifier::change;
+
+const BUS: se2::Bus = se2::Bus { sda: 0x0050_6000, scl: 0x0050_7000, branch: 0x0141_f3a4, vote: 0x0147_900c, engine: 0x04a8_8000 };
+const RIGHT: u8 = 0x34;
+const LEFT: u8 = 0x35;
+
+fn read(address: u8, register: u8) -> Option<u16> {
+    BUS.word(address, register).map(u16::swap_bytes)
+}
+fn write(address: u8, register: u8, value: u16) -> bool {
+    BUS.write_be_word(address, register, value)
 }
 
-/// Sample the digital receiver with hardware mute and amplifier power-down asserted.
-#[no_mangle]
-pub extern "C" fn fogona_speaker_clock(address: u8) -> u32 {
-    if fogona_amp_word(address, 0) != 0x2113 {
-        return u32::MAX;
-    }
-    #[cfg(fogona_music)]
-    if !configure_music(address) {
-        return u32::MAX;
-    }
-    let Some(original) = BUS.word(address, 4).map(u16::swap_bytes) else {
-        return u32::MAX;
-    };
-    if original & 3 != 3 {
-        return u32::MAX;
-    }
-    let muted = (original | 0x102) & !1;
-    let result = if BUS.write_be_word(address, 4, muted) {
-        let mut status = u32::MAX;
-        for _ in 0..100 {
-            if let Some(sample) = BUS.word(address, 1) {
-                status = u32::from(sample.swap_bytes());
-                if status & 0x11 == 0x11 {
-                    break;
-                }
-            }
+/// Which chips are there.
+pub fn log() {
+    for address in [RIGHT, LEFT] {
+        line("speaker: I2C address ", address as u64);
+        for (register, what) in [(0, "speaker: amplifier ID "), (1, "speaker: system status ")] {
+            line(what, BUS.configure().then(|| read(address, register)).flatten().map_or(!0, |v| v as u32) as u64);
         }
-        status
+    }
+}
+
+fn settings(address: u8) -> &'static [u8] {
+    if address == LEFT {
+        payload::left_speaker()
     } else {
-        u32::MAX
-    };
-    if !BUS.write_be_word(address, 4, original)
-        || BUS.word(address, 4) != Some(original.swap_bytes())
-    {
-        return u32::MAX;
+        payload::right_speaker()
     }
-    result
 }
-
-// The active state in RETUS selects function 2, 8 mA, no pull on LPASS pins 6..9.
-// Access only between a successful PRM hardware-core vote and its release.
-#[no_mangle]
-pub extern "C" fn fogona_i2s_pins(enable: u32) -> u32 {
-    static mut SAVED: [u32; 4] = [0; 4];
-    static mut ACTIVE: bool = false;
-    let mut observed = 0;
-    unsafe {
-        if enable == 0 && !ACTIVE {
-            return 0;
-        }
-        for i in 0..4 {
-            let cfg = (0x0a7c_6000usize + i * 0x1000) as *mut u32;
-            let original = cfg.read_volatile();
-            let slot = core::ptr::addr_of_mut!(SAVED).cast::<u32>().add(i);
-            let value = if enable != 0 {
-                slot.write(original);
-                (original & !0x3ff) | (1 << 9) | (3 << 6) | (2 << 2)
-            } else {
-                slot.read()
-            };
-            cfg.write_volatile(value);
-            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-            if cfg.read_volatile() == value {
-                observed |= 1 << i
-            }
-        }
-        ACTIVE = enable != 0;
-    }
-    observed
-}
-
-#[cfg(fogona_music)]
-fn configure_music(address: u8) -> bool {
-    extern "C" {
-        static speaker_music_0: [u16; 114];
-        static speaker_music_1: [u16; 114];
-    }
-    let read = |reg| BUS.word(address, reg).map(u16::swap_bytes);
-    if !matches!(read(4), Some(ctrl) if ctrl & 3 == 3) {
+/// How the factory set this phone's speakers for music, muted, and this chip's own correction.
+fn configure(address: u8) -> bool {
+    if !read(address, 4).is_some_and(|v| v & 3 == 3) {
         return false;
     }
-    let profile = unsafe {
-        if address == 0x35 {
-            &speaker_music_0
-        } else {
-            &speaker_music_1
-        }
-    };
-    for pair in profile.chunks_exact(2) {
-        let reg = pair[0] as u8;
-        let value = match reg {
-            0x04 => pair[1] | 0x4103, // Mute and power down the output during configuration.
-            // Daily playback retains the per-channel factory Music level while muted.
-            #[cfg(not(daily_audio))]
-            0x05 => (pair[1] & !0x3ff) | (15 << 6), // Standalone diagnostic starts at -90 dB.
-            0x08 => pair[1] & !(1 << 6), // feedback TX disabled
-            0x50 => continue,         // Vcalb derives from this individual chip
-            _ => pair[1],
+    let good = settings(address).chunks_exact(4).all(|pair| {
+        let (register, value) = (le16(pair, 0) as u8, le16(pair, 2));
+        let value = match register {
+            4 => value | 0x4103,    // off
+            8 => value & !(1 << 6), // it tells nothing back
+            0x50 => return true,    // below
+            _ => value,
         };
-        if !BUS.write_be_word(address, reg, value) {
-            return false;
-        }
-    }
-    let trim = |high, low| -> Option<i32> {
-        let bits = (read(high)? & read(low)?) & 0x3ff;
-        Some(i32::from(((bits << 6) as i16) >> 6))
-    };
-    let (Some(current), Some(voltage)) = (trim(0x78, 0x7c), trim(0x79, 0x7d)) else {
-        return false;
-    };
-    let Ok(calibration) = u16::try_from(8192 * (1000 + current) / (1000 + voltage)) else {
-        return false;
-    };
-    BUS.write_be_word(address, 0x50, calibration) && read(0x50) == Some(calibration)
+        write(address, register, value)
+    });
+    // Ten bits with a sign, of each twice.
+    let trim = |a, b| Some((((read(address, a)? & read(address, b)?) << 6) as i16 as i32) >> 6);
+    let (true, Some(current), Some(voltage)) = (good, trim(0x78, 0x7c), trim(0x79, 0x7d)) else { return false };
+    let Ok(correction) = u16::try_from(8192 * (1000 + current) / (1000 + voltage)) else { return false };
+    write(address, 0x50, correction) && read(address, 0x50) == Some(correction)
 }
 
-#[cfg(fogona_music)]
-#[path = "../amplifier.rs"]
-mod amplifier;
-#[cfg(fogona_music)]
-use amplifier::{change, start_output};
-
-#[no_mangle]
-pub extern "C" fn fogona_output_enable() -> u32 {
-    #[cfg(fogona_music)]
-    {
-        if configure_music(0x35) && configure_music(0x34) && start_output(0x35) && start_output(0x34) {
-            return 1;
-        }
-        fogona_output_disable();
+/// Whether it hears the sound's clock: its state, while it is muted.
+fn clock(address: u8) -> Option<u16> {
+    if !BUS.configure() || read(address, 0)? != 0x2113 || !configure(address) {
+        return None;
     }
-    0
+    let before = read(address, 4).filter(|v| v & 3 == 3)?;
+    let mut state = None;
+    if write(address, 4, (before | 0x102) & !1) {
+        (0..100).any(|_| {
+            state = read(address, 1).or(state);
+            hears(state)
+        });
+    }
+    let restored = write(address, 4, before) && read(address, 4) == Some(before);
+    state.filter(|_| restored)
+}
+fn hears(state: Option<u16>) -> bool {
+    state.is_some_and(|v| v & 0x11 == 0x11)
+}
+/// Both do.
+pub fn clocks_run() -> bool {
+    let both = [LEFT, RIGHT].map(clock);
+    for (what, state) in ["speaker: left running clock status ", "speaker: right running clock status "].into_iter().zip(both) {
+        line(what, state.map_or(!0, |v| v as u32) as u64);
+    }
+    both.into_iter().all(hears)
 }
 
-#[no_mangle]
-pub extern "C" fn fogona_output_disable() {
-    #[cfg(fogona_music)]
-    for address in [0x34, 0x35] {
+pub fn silence() {
+    for address in [RIGHT, LEFT] {
         change(address, 4, 0x4103, 0x4103);
         change(address, 8, 1 << 6, 0);
+    }
+}
+
+/// The sound's pins are the audio DSP's, and have registers of their own.
+const fn pin(number: usize) -> usize {
+    0x0a7c_0000 + 4096 * number
+}
+/// The four pins to the amplifiers, as the bootloader left them. They can be set only while the
+/// audio DSP keeps their part of the chip on.
+pub struct Pins([u32; 4]);
+impl Pins {
+    fn set(to: [u32; 4]) -> u32 {
+        (0..4).fold(0, |good, i| {
+            put(pin(6 + i), to[i]);
+            good | ((get(pin(6 + i)) == to[i]) as u32) << i
+        })
+    }
+    /// They carry sound from now on: 8 mA, and no pull.
+    pub fn take() -> Self {
+        let before = [6, 7, 8, 9].map(|i| get(pin(i)));
+        line("speaker: pin configuration ", Self::set(before.map(|v| v & !0x3ff | 1 << 9 | 3 << 6 | 2 << 2)) as u64);
+        Pins(before)
+    }
+    pub fn give_back(self) {
+        line("speaker: restored pins ", Self::set(self.0) as u64);
     }
 }

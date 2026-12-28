@@ -463,7 +463,7 @@ Measured on November 30, 2026 on ZY22N3S4JG (RAM trials with `fastboot boot`), a
 
 - **Band.** The WMI scan ([modem_smem.c](wlan/modem_smem.c)) listens on DFS channels 52-64 and 100-144 as well (passive, DFS-flagged), Settings lists a network's 5 GHz row first, and a network saved on its 2.4 GHz radio is joined on a 5 GHz one with the same name and security ([scan.rs](wlan/scan.rs) `faster`).
 - **Receive path.** `radio_l2_recv` no longer naps 1 ms when its queue is empty (it did after every batch of frames), Radio's loop naps only when a pass took no frames ([service.rs](wlan/service.rs)), and the queue of received Ethernet frames holds 32 instead of 8 ([fogona-wpa-wire.inc](wlan/fogona-wpa-wire.inc)): one HTT indication carries many, and past the queue they were dropped and resent.
-- **Window.** Open apps' sockets have 64 KiB receive rings here too (`wide_sockets` in [net.rs](../../runtime/open/net.rs), `VIOLET_WIDE_SOCKETS` for Radio's [sockets.c](../moto-g-pure/ip/sockets.c) and lwIP's window). The 0x24d000-byte region sits in clean DRAM at `0xc4000000` (`FG_PA_NET`, below the scratch region), mapped by the first rows of `fg_ram_devices`, and the [loader](loader/loader.c) zeroes it at every boot so no slot of an earlier boot survives. With it the round trip grows to 10-15 ms with no loss: frames now queue in Radio's own receive path rather than on the air.
+- **Window.** Open apps' sockets have 64 KiB receive rings here too (`wide_sockets` in [net.rs](../../runtime/open/net.rs), `VIOLET_WIDE_SOCKETS` for Radio's [sockets.c](../moto-g-pure/ip/sockets.c) and lwIP's window). The 0x24d000-byte region sits in clean DRAM at `0xc4000000` (`FG_PA_NET`, below the scratch region), mapped by the first rows of `fg_ram_devices`, and the [loader](loader/main.rs) zeroes it at every boot so no slot of an earlier boot survives. With it the round trip grows to 10-15 ms with no loss: frames now queue in Radio's own receive path rather than on the air.
 - **802.11n** (HT20 in the vdev's channel and the peer's WMI_PEER_ASSOC: QoS and HT flags, MCS 0-7, the short guard interval, values from Linux's ath10k) was tried at both windows: 21.7-23.8 Mbps at 16 KiB and 36.7-37.0 Mbps at 64 KiB, below legacy rates each time, so it is not in this build. The firmware handles block-ack sessions itself.
 
 ### Kernel console freeze
@@ -838,11 +838,10 @@ The bootloader spends one try per start of a slot that is not marked, so a
 trial that hangs must reset the phone. The AP watchdog (`0x0f017000`) does
 that in every build:
 
-1. [loader.c](loader/loader.c) arms it first, with a 30 s bite, and serves it
+1. The [loader](loader/main.rs) arms it first, with a 30 s bite, and serves it
    with every line it logs. It reads the bite time back and leaves the
    watchdog off if the register did not keep it (`loader: wdt bite 0x0`).
-   Steps that arm the watchdog for themselves (`ufs_fw.c`,
-   `wlan/bootstrap.c`, `fp_probe.c`) leave it armed if the loader did.
+   `fp_probe.c`, which arms it for itself, leaves it armed if the loader did.
 2. The supervisor's health check serves it every 100 ms, not the timekeeper,
    which would go on if the supervisor were stuck.
 3. The mark switches it off for good, about 20 s after the components start,
@@ -899,44 +898,24 @@ identifies AW88261 profiles. The `speaker` route in
 digital audio through LPASS and exposes the GPR channel `adsp_apps` on
 the AP/ADSP GLINK edge (remote host 2, mailbox bit 8).
 
-To build the standalone DSP trial from the same RETUS factory ZIP used for
-Wi-Fi, run the following with the extraction dependencies installed.
+The audio DSP uses PAS ID 1 and the factory reservation at
+`0x53800000..0x55600000`. Its firmware comes from the same RETUS factory ZIP as
+that of Wi-Fi (`extract_wlan.py --audio-dsp`), and the two files of the speakers
+from the vendor partition. The build checks their digests, and takes the four
+together or none.
 
-```sh
-python3 targets/moto-g-play-2024/extract_wlan.py /path/to/factory.zip --audio-dsp --out /tmp/fogona-audio-dsp.tar
-python3 targets/moto-g-play-2024/build.py --audio-firmware /tmp/fogona-audio-dsp.tar --out build/sel4/fogona-audio
-fastboot boot build/sel4/fogona-audio/boot.img
-```
-
-Use a temporary boot for this image. The separate build keeps the image below
-the handset’s observed FDT address and omits the WLAN payload. The audio DSP
-uses PAS ID 1 and the factory reservation at `0x53800000..0x55600000`.
-A 28 MB trial returned to VioletOS and logged a successful PAS
-authentication of all 35 load segments. The DSP acknowledged GLINK v1 and
-opened GPR channel 1. The firmware can return a generic startup error before
-SPF is ready. The loader retries on advertised intents until the DSP is ready.
-
-For the physical output trial, supply two files from the same RETUS vendor
-partition. The build checks both digests. The image plays a 341 ms, 750 Hz
-stereo tone during loader startup when both speaker profiles are supplied.
-
-```sh
-python3 targets/moto-g-play-2024/build.py --out build/sel4/fogona-audio \
-  --audio-firmware /tmp/fogona-audio-dsp.tar \
-  --speaker-acdb "$VENDOR/etc/acdbdata/bengal_idp/IDP_acdb_cal.acdb" \
-  --speaker-profile "$VENDOR/firmware/aw882xx_acf.bin"
-fastboot boot build/sel4/fogona-audio/boot.img
-```
-
-The trial connects the factory deep-buffer PCM stream directly to the protected
-speaker device subgraph. Opening the full factory graph stalled at the playback
-processing subgraph `0xb0000008`. The digital codec power vote and primary
-3.072 MHz MI2S bit clock let both AW88261 receivers lock (`SYSST = 0x11`).
-The stock DSP accepts V2 write-buffer commands. On the handset it acknowledged
-a 64 KiB stereo buffer and released its mapping. The SMMU grants audio stream
-ID `0x1c1` read access to those 16 pages. The operator heard the tone. On the
-amplifier feedback line the 750 Hz component dominated the 500 Hz control for
-nine successive 40 ms windows, then returned to its idle range.
+The first trials were images of their own, with the DSP and without Wi-Fi.
+The DSP acknowledged GLINK v1 and opened GPR channel 1. The firmware can return
+a generic startup error before SPF is ready, so the loader asks again on
+advertised intents until the DSP is ready. The loader connects the factory
+deep-buffer PCM stream directly to the protected speaker device subgraph:
+opening the full factory graph stalled at the playback processing subgraph
+`0xb0000008`. The digital codec power vote and primary 3.072 MHz MI2S bit clock
+let both AW88261 receivers lock (`SYSST = 0x11`). The stock DSP accepts V2
+write-buffer commands. The SMMU grants audio stream ID `0x1c1` read access to
+the pool of samples. The operator heard a 341 ms, 750 Hz tone. On the amplifier
+feedback line that component dominated the 500 Hz control for nine successive
+40 ms windows, then returned to its idle range.
 
 ### Daily Music playback with Wi-Fi
 

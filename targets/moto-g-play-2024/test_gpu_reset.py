@@ -17,7 +17,8 @@ use std::cell::RefCell;
 const SMMU_CB0_FSR_OFF:usize=0x58;const OFFLINE:u32=1;const INVALID:u32=2;const BUSY:u32=3;const DENIED:u32=4;const MAX_BOS:usize=1;
 struct H{fail:u32,halts:u32,fences:Vec<(u32,u32)>,reset_writes:u32}
 thread_local!{static HW:RefCell<H>=const{RefCell::new(H{fail:0,halts:0,fences:Vec::new(),reset_writes:0})};}
-fn mmio_w32(r:usize,v:u32){if r==A6XX_RBBM_SW_RESET_CMD&&v==1{HW.with(|h|h.borrow_mut().reset_writes+=1)}}fn mmio_w64(_:usize,_:u64){}fn mmio_r32(_:usize)->u32{0}fn mmio_byte_r32(_:usize)->u32{0}fn mmio_byte_w32(_:usize,_:u32){}fn pa_to_va(_:u32)->usize{0}fn zero_device_words(_:usize,_:u32){}fn dram_w32(p:u32,v:u32){if[FENCE_TS_PA,CCU_TS_PA,CCU_DEPTH_TS_PA].contains(&p){HW.with(|h|h.borrow_mut().fences.push((p,v)))}}fn dram_r32(_:u32)->u32{0}fn dsb_sy(){}fn irq_ack(_:u32){}fn pm4_pkt7(_:u32,_:u32)->u32{0}fn pm4_pkt4(_:usize,_:u32)->u32{0}
+fn mmio_w32(r:usize,v:u32){if r==A6XX_RBBM_SW_RESET_CMD&&v==1{HW.with(|h|h.borrow_mut().reset_writes+=1)}}fn mmio_w64(_:usize,_:u64){}fn mmio_r32(_:usize)->u32{0}fn mmio_byte_r32(_:usize)->u32{0}fn mmio_byte_w32(_:usize,_:u32){}fn pa_to_va(_:u32)->usize{0}fn zero_device_words(_:usize,_:u32){}fn dram_w32(p:u32,v:u32){if[FENCE_TS_PA,CCU_TS_PA,CCU_DEPTH_TS_PA].contains(&p){HW.with(|h|h.borrow_mut().fences.push((p,v)))}}fn dram_r32(_:u32)->u32{0}fn dsb_sy(){}fn irq_ack(_:u32){}
+#[path="@ADRENO@"]mod adreno;
 mod gpu_lifetime{pub fn advance()->Option<u32>{Some(2)}}struct Mesh{owner:u32,handle:u32,hidden:u32}impl Mesh{fn invalidate(&mut self){}}
 mod gpu_address_space{pub fn retired(_:u32,_:u32,_:impl FnOnce()->bool)->bool{true}}
 #[derive(Clone,Copy)]struct Slot{owner:u32,size:u32,last_fence:u32}type BoSlot=Slot;type ResSlot=Slot;impl Slot{const EMPTY:Self=Self{owner:0,size:0,last_fence:0};fn in_use(&self)->bool{self.owner!=0}}
@@ -33,7 +34,7 @@ fn fresh(fail:u32)->Gpu{HW.with(|h|*h.borrow_mut()=H{fail,halts:0,fences:Vec::ne
 #[test]fn every_failed_phase_keeps_fences_and_allocations_owned(){for fail in 1..=4{let mut g=fresh(fail);assert!(!g.soft_reset());assert!(!g.ready);assert_eq!(g.resets,0);HW.with(|h|{let h=h.borrow();assert_eq!(h.halts,2);assert!(h.fences.is_empty());if fail<=2{assert_eq!(h.reset_writes,0)}});assert!(!g.gem_close(1));assert_eq!(g.destroy_handle(11,1),Err(OFFLINE));assert_eq!(g.destroy_client(11),Err(OFFLINE));assert_eq!(g.pool_used,256);assert_eq!(g.bos[0].owner,11);assert_eq!(g.res[0].owner,11);assert_eq!(g.clients[0],11);}}
 #[test]fn only_successful_reset_retires_fences(){let mut g=fresh(0);assert!(g.soft_reset());assert!(g.ready);assert_eq!(g.resets,1);HW.with(|h|{let h=h.borrow();assert_eq!(h.halts,2);assert_eq!(h.fences.len(),3);assert!(h.fences.iter().all(|&(_,seq)|seq==17))});}
 #[cfg(fogona_vulkan)]#[test]fn a_draw_in_flight_is_never_reset_or_given_a_fence(){let mut g=fresh(0);g.flight=Some(());assert!(!g.soft_reset());assert!(!g.ready);HW.with(|h|{let h=h.borrow();assert_eq!((h.halts,h.reset_writes),(0,0));assert!(h.fences.is_empty())});}
-'''.replace('@CONSTS@',consts).replace('@RESET@',body).replace('@CLOSES@',closes)
+'''.replace('@ADRENO@',str(root/'targets/moto-g-play-2024/adreno.rs')).replace('@CONSTS@',consts).replace('@RESET@',body).replace('@CLOSES@',closes)
 with tempfile.TemporaryDirectory()as d:
  p=Path(d);(p/'t.rs').write_text(t)
- for cfg in ([],['--cfg','fogona_vulkan']):subprocess.run([resolve_rustc(),'--test',*cfg,p/'t.rs','-o',p/'t'],check=True);subprocess.run([p/'t'],check=True)
+ for cfg in ([],['--cfg','fogona_vulkan']):subprocess.run([resolve_rustc(),'--edition=2021','--test',*cfg,p/'t.rs','-o',p/'t'],check=True);subprocess.run([p/'t'],check=True)

@@ -81,7 +81,7 @@ def build(repo, firmware, out, station=False, wpa2=False):
     wlan = repo / "targets/moto-g-play-2024/wlan"
     flags.extend(["-I", wlan, "-I", HERE])
     sources = [HERE / "head.S", HERE / "probe_usb.c",
-               *(wlan / name for name in ("modem_smem.c", "modem_boot.c", "firmware_services.c"))]
+               HERE / "modem_boot.c", *(wlan / name for name in ("modem_smem.c", "firmware_services.c"))]
     for source in [*sources, assembly]:
         obj = out / f"{source.stem}.o"
         subprocess.run([cc, *flags, "-Wall", "-Wextra", "-Werror", "-c", source, "-o", obj], check=True)

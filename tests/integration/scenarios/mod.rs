@@ -16,6 +16,8 @@ mod net;
 mod netbridge;
 mod ota;
 mod pixel;
+mod play_firmware;
+mod play_loader;
 mod policy;
 mod power;
 mod suspend;

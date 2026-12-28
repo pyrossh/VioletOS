@@ -129,7 +129,7 @@ def merge_entries(*groups: Iterable[FirmwareDigestSet]):
 
 
 def pack_manifest(entries: Iterable[FirmwareDigestSet], *, allow_any_signed: bool = False) -> bytes:
-    """Serialize an FGFW1 binary manifest table matching targets/moto-g-play-2024/loader/ufs_fw.h."""
+    """Serialize an FGFW1 binary manifest table as loader/firmware.rs reads it."""
     entries = list(entries)
     if len(entries) > FG_FW_MANIFEST_MAX_ENTRIES:
         raise ValueError(f"manifest exceeds max entries ({FG_FW_MANIFEST_MAX_ENTRIES})")
@@ -232,7 +232,7 @@ def lz4_compress_block(src: bytes) -> bytes:
 
 
 def fgz4_compress(data: bytes, chunk_size: int = FG_LZ4_DEFAULT_CHUNK) -> bytes:
-    """Compress `data` into FGZ4 chunked LZ4 format matching loader/lz4.c."""
+    """Compress `data` into FGZ4 chunked LZ4 format as loader/lz4.rs unpacks it."""
     if not data:
         raise ValueError("FGZ4 does not support empty input")
     if chunk_size <= 0 or chunk_size > 0x400000:

@@ -1,6 +1,6 @@
 /* Phase 1 read-only / zero-flash RAM-boot fingerprint probe for Moto G Play 2024 (fogona).
  *
- * Compiled and invoked from loader.c ONLY when -DFOGONA_FP_PROBE (--fp-probe) is set.
+ * Compiled and invoked from main.rs ONLY for --fp-probe.
  * Runs at EL1 with MMU/D-cache off (identity-mapped physical addresses) before seL4 starts:
  *   1. Passive strictly read-only UFS `persist` GPT + ext4 scan (/fps/vendor_id,
  *      /fps/last_vendor_id). ZERO UFS write commands; saves/restores UFSHCI queue regs

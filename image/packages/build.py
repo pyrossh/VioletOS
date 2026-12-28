@@ -796,7 +796,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
                 "-o",
                 elf,
             ], env=env_snapshot)
-            if name == "gpu" and arch == "aarch64" and page_frames(elf.read_bytes()):
+            if name == "gpu" and page_frames(elf.read_bytes()):
                 raise SystemExit(f"gpu: a function's frame takes a page or more of its two-page stack: {page_frames(elf.read_bytes())}")
             code_size, image = package_image(elf.read_bytes(), 0x02800000 if moto_radio else None)
             word = code_word(code_size)

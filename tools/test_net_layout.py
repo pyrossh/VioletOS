@@ -359,9 +359,10 @@ def check_fogona(net, board, end, max_extent):
         assert board.maps["RADIO", va][1] == 3, f"{name} is not Radio's to write"
     assert "word(FG_RADIO_AUDIO_CONTROL_VA)" in (folder / "wlan/audio_transport.c").read_text()
     assert "(uintptr_t)FG_RADIO_ACCEL_SAMPLE_VA" in (folder / "audio_glink.h").read_text()
-    loader = (ROOT / "targets/moto-g-play-2024/loader/loader.c").read_text()
-    assert f"#define NET_PA       {base:#x}ul" in loader and f"#define NET_SIZE     {end:#010x}ul" in loader
-    assert "fast_zero(NET_PA, NET_SIZE);" in loader and "inv_range(NET_PA, NET_PA + NET_SIZE);" in loader
+    loader = (folder / "loader/main.rs").read_text()
+    row = f"const NETWORK: Range<u64> = {base >> 16:#x}_{base & 0xffff:04x}..{base + end >> 16:#x}_{base + end & 0xffff:04x};"
+    assert row in loader, f"the loader's {row}"
+    assert "[&SHARED, &NETWORK].into_iter().for_each(|r| clear(" in loader and "\n        NETWORK,\n" in loader.split("let cached = ")[-1]
 
 
 if __name__ == "__main__":

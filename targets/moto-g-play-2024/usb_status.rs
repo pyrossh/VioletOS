@@ -291,7 +291,7 @@ fn gpu_speed(t: &mut Text) {
         t.line("tsens_gpu_mc    ", heat as u32 as u64);
     }
 }
-/// The loader's try of the GPU (gpu_handoff.h), and what the GPU service leaves behind it.
+/// The loader's try of the GPU (loader/gpu.rs), and what the GPU service leaves behind it.
 fn gpu(t: &mut Text, glass: bool) {
     const MAGIC: u32 = 0x4750_5531;
     let p = Words::at(GPU_HANDOFF);

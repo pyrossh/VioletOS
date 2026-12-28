@@ -2,7 +2,7 @@
 """Pack SM6225 IPA firmware (`ipa_fws.mdt` + `.bNN` segments) into a bootable blob.
 
 Reads a tarball produced by `extract_ipa.py` (`ipa_fws.mdt` and `ipa_fws.b00..`)
-and writes an aligned binary blob (`"IPAF"`) for `loader/loader.c` PAS ID 15:
+and writes an aligned binary blob (`"IPAF"`) for the loader (loader/ipa.rs), PAS ID 15:
   - Header: <4sIIIII -> magic ("IPAF"), mdt_size, seg_count, fw_base, span_bytes, pas_id
   - Records (seg_count x <4I): (phys_addr, memsz, blob_offset, filesz)
   - Payload: exact signed `.mdt` bytes followed by relocatable PT_LOAD segments.

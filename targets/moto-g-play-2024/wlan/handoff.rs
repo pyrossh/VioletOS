@@ -57,10 +57,12 @@ pub struct Handoff {
     pub wifi_reason: U32,
     pub wifi_stop_failures: U32,
     pub wifi_events: [WifiEvent; 16],
-    // To 512, where the DSP's link begins: its first word says that it is ready (audio_glink.h).
     rest: U32,
+    /// The loader left the audio DSP's link as `dsp` says (audio_glink.h FgAudioLink).
     pub dsp_ready: U32,
-    dsp: [U8; 508],
+    after_dsp_ready: U32,
+    pub dsp: Dsp,
+    after_dsp: [U8; 216],
     pub wifi: Wifi,
     pub firmware: Firmware,
     pub crash: Crash,
@@ -80,6 +82,34 @@ pub struct WifiEvent {
     pub ms: U32,
     pub code: U32,
     pub detail: U32,
+}
+/// The queues to the audio DSP, and what the loader has of it already.
+#[repr(C)]
+pub struct Dsp {
+    /// Four words: how far each side has read and written.
+    pub places: U64,
+    pub send: Queue,
+    pub receive: Queue,
+    /// The commands' channel there, and the sound's memory by the DSP's number for it.
+    pub channel: U32,
+    pub sound: U32,
+    /// Messages it takes, by its numbers for them.
+    pub offers: U32,
+    pub offer: [U32; 32],
+    /// The channels it opened for its programs' questions and requests.
+    pub questions: U32,
+    pub requests: U32,
+    /// All channels it opened: number and length of the name, and the name's beginning.
+    pub seen: U32,
+    pub seen_length: [U32; 8],
+    pub seen_name: [[U32; 8]; 2],
+}
+pub const DSP_READY: u32 = 0x3141_4746;
+#[repr(C)]
+pub struct Queue {
+    pub at: U64,
+    pub bytes: U32,
+    rest: U32,
 }
 /// Counted since the phone started.
 #[repr(C)]
@@ -311,7 +341,8 @@ pub struct Write {
 }
 
 const _: () = {
-    assert!(offset_of!(Handoff, dsp_ready) == 512);
+    assert!(offset_of!(Handoff, dsp_ready) == 512 && offset_of!(Handoff, dsp) == 520);
+    assert!(offset_of!(Dsp, channel) == 40 && size_of::<Dsp>() == 288);
     assert!(offset_of!(Handoff, wifi) == 1024);
     assert!(offset_of!(Handoff, firmware) == 1152 && size_of::<Firmware>() == 48);
     assert!(offset_of!(Handoff, crash) == 1200);

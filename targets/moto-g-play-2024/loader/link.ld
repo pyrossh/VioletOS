@@ -1,6 +1,7 @@
 ENTRY(_start)
 SECTIONS {
-    . = DEFINED(fogona_loader_base) ? fogona_loader_base : 0;
+    /* Where the bootloader puts it. */
+    . = 0x40000000;
     .text : {
         KEEP(*(.text.head))
         *(.text*)

@@ -507,7 +507,7 @@ fn tcs_read_2cs(cmd: u16, out: &mut [u8]) -> bool {
 fn read_touch_packet(force_coords: bool) -> Option<TouchFrame> {
     let mut info = [0u8; TOUCH_INFO_SIZE];
     let active_down = unsafe { (*(&raw const STATE)).any_down };
-    // Use the proven 2-CS protocol (matching loader.c cts_tcs_read) rather than
+    // Use the proven 2-CS protocol (as loader/touch.rs does) rather than
     // single-CS TX_RX, retrying coordinates (0x4103) once after a brief turnaround
     // settle before falling back to status (0x4125).
     let ok = if force_coords || active_down {

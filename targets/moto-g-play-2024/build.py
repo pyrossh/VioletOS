@@ -533,10 +533,10 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
 
     wlan = HERE / "wlan"
-    if wlan_firmware is not None and None in (audio_firmware, speaker_acdb, speaker_profile):
+    if len({given is None for given in (wlan_firmware, audio_firmware, speaker_acdb, speaker_profile)}) != 1:
         # The microphone, speakers and headphones all run on the audio DSP. A
         # Wi-Fi image without it boots fine and silently has no microphone.
-        raise ValueError("a Wi-Fi image needs --audio-firmware, --speaker-acdb and --speaker-profile")
+        raise ValueError("--wlan-firmware, --audio-firmware, --speaker-acdb and --speaker-profile go together")
     if audio_bench and not daily_audio:
         raise ValueError("--audio-bench requires the daily audio image")
     radio_objects = []
@@ -671,29 +671,23 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     #    and the Chipone ICNL9916C SRAM touch firmware.
     vrk_path = out / "vrk.bin"
     make_vrk(vrk_path)
-    touch_fw_inc = f'touch_fw_blob: .incbin "{touch_fw_path}"\ntouch_fw_blob_end:\n'
+    # What the loader carries, by its labels (loader/payload.rs).
+    parts = {"kernel_elf": kernel / "kernel.elf", "root_bin": out / "root.bin", "vrk_blob": vrk_path, "touch_fw_blob": touch_fw_path}
     has_dsp_fw = (wlan_firmware is not None or audio_firmware is not None)
     use_ufs_fw = has_dsp_fw and firmware_source == "ufs"
     use_embed_lz4 = has_dsp_fw and firmware_source == "embed"
     fw_mod = module("fogona_fw_manifest", HERE / "fw_manifest.py") if has_dsp_fw else None
-    manifest_inc = ""
     if fw_mod is not None:
         manifest_path = out / "fw-manifest.bin"
         manifest_path.write_bytes(fw_mod.build_manifest(
             wlan_firmware, audio_firmware, allow_any_signed=allow_any_signed_modem
         ))
-        manifest_inc = (
-            '.balign 16\n.global fg_fw_manifest_blob,fg_fw_manifest_blob_end\n'
-            f'fg_fw_manifest_blob: .incbin "{manifest_path}"\nfg_fw_manifest_blob_end:\n'
-        )
-    modem_inc = '.balign 16\n.global modem_blob,modem_blob_end\nmodem_blob:\nmodem_blob_end:\n'
-    ipa_inc = 'ipa_fw_blob:\nipa_fw_blob_end:\n'
+        parts["fg_fw_manifest_blob"] = manifest_path
     if ipa_firmware is not None:
         ipa_mod = module("fogona_ipa_firmware", HERE / "ipa_firmware.py")
         ipa_blob = out / "ipa_fw.bin"
         ipa_mod.pack(ipa_firmware, ipa_blob)
-        ipa_inc = ('.balign 16\n.global ipa_fw_blob,ipa_fw_blob_end\n'
-                   f'ipa_fw_blob: .incbin "{ipa_blob}"\nipa_fw_blob_end:\n')
+        parts["ipa_fw_blob"] = ipa_blob
     if wlan_firmware is not None:
         if use_embed_lz4:
             modem = module("fogona_modem_firmware", HERE / "modem_firmware.py")
@@ -701,8 +695,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             modem.pack(wlan_firmware, modem_raw)
             modem_blob = out / "modem.bin.fgz4"
             fw_mod.pack_embed_fgz4(modem_raw, modem_blob)
-            modem_inc = ('.balign 16\n.global modem_blob,modem_blob_end\n'
-                         f'modem_blob: .incbin "{modem_blob}"\nmodem_blob_end:\n')
+            parts["modem_blob"] = modem_blob
         with tarfile.open(wlan_firmware) as archive:
             for symbol, name, allowed in (
                 ("rfs_fsg_blob", "modem_fsg", {
@@ -729,7 +722,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
                 if (len(content), hashlib.sha256(content).hexdigest()) not in allowed:
                     raise SystemExit(f"Unexpected Fogona RETUS firmware digest for {name}")
                 if name == "wlanmdsp.mbn" and use_ufs_fw:
-                    modem_inc += f'.balign 16\n.global {symbol},{symbol}_end\n{symbol}:\n{symbol}_end:\n'
                     continue
                 if name == "wlanmdsp.mbn" and use_embed_lz4:
                     lz4_blob = out / f"{name}.fgz4"
@@ -737,43 +729,27 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
                     blob = lz4_blob
                 else:
                     blob.write_bytes(content)
-                modem_inc += (f'.balign 16\n.global {symbol},{symbol}_end\n'
-                              f'{symbol}: .incbin "{blob}"\n{symbol}_end:\n')
-    audio_inc = ""
-    if audio_firmware is not None:
-        if use_ufs_fw:
-            audio_inc = '.balign 16\n.global audio_blob,audio_blob_end\naudio_blob:\naudio_blob_end:\n'
-        else:
-            modem = module("fogona_modem_firmware", HERE / "modem_firmware.py")
-            audio_raw = out / "adsp.bin"
-            modem.pack(audio_firmware, audio_raw, audio=True)
-            audio_blob = out / "adsp.bin.fgz4"
-            fw_mod.pack_embed_fgz4(audio_raw, audio_blob)
-            audio_inc = ('.balign 16\n.global audio_blob,audio_blob_end\n'
-                         f'audio_blob: .incbin "{audio_blob}"\naudio_blob_end:\n')
+                parts[symbol] = blob
+    if audio_firmware is not None and use_embed_lz4:
+        modem = module("fogona_modem_firmware", HERE / "modem_firmware.py")
+        audio_raw = out / "adsp.bin"
+        modem.pack(audio_firmware, audio_raw, audio=True)
+        audio_blob = out / "adsp.bin.fgz4"
+        fw_mod.pack_embed_fgz4(audio_raw, audio_blob)
+        parts["audio_blob"] = audio_blob
     if speaker_acdb is not None:
-        if audio_firmware is None:
-            raise ValueError("--speaker-acdb requires the audio DSP trial")
         graph = module("fogona_speaker_graph", HERE / "speaker_graph.py")
-        commands_bytes, cal_bytes = graph.speaker_artifacts(speaker_acdb.read_bytes(), daily_audio)
+        commands_bytes, cal_bytes = graph.speaker_artifacts(speaker_acdb.read_bytes())
         speaker_blob = out / "speaker-parameters.bin"
         speaker_blob.write_bytes(commands_bytes)
         cal_blob = out / "speaker-calibration.bin"
         cal_blob.write_bytes(cal_bytes)
-        audio_inc += ('.balign 4\n.global speaker_parameters,speaker_parameters_end\n'
-                      f'speaker_parameters: .incbin "{speaker_blob}"\nspeaker_parameters_end:\n'
-                      '.balign 4096\n.global speaker_calibration,speaker_calibration_end\n'
-                      f'speaker_calibration: .incbin "{cal_blob}"\nspeaker_calibration_end:\n')
-    if speaker_profile is not None:
-        if speaker_acdb is None:
-            raise ValueError("--speaker-profile requires --speaker-acdb")
+        parts |= {"speaker_parameters": speaker_blob, "speaker_calibration": cal_blob}
         profiles = graph.music_profiles(speaker_profile.read_bytes())
         for channel, data in enumerate(profiles):
             path = out / f"speaker-music-{channel}.bin"
             path.write_bytes(data)
-            audio_inc += (f'.balign 4\n.global speaker_music_{channel}\n'
-                          f'speaker_music_{channel}: .incbin "{path}"\n')
-    fp_inc = ""
+            parts[f"speaker_music_{channel}"] = path
     if fp_probe or fp_service:
         fp_dir = out / "fp-ta"
         fpc_blob = fp_dir / "fpctzapp.fpta"
@@ -792,26 +768,12 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             packed_fpc = fp_dir / "fpctzapp.fptz"
             packed_fpc.write_bytes(pack_fptz(fpc_blob.read_bytes()))
             fpc_blob = packed_fpc
-        fp_inc = (
-            '.balign 16\n.global fp_fpc_ta_blob,fp_fpc_ta_blob_end\n'
-            f'fp_fpc_ta_blob: .incbin "{fpc_blob}"\nfp_fpc_ta_blob_end:\n'
-        )
+        parts["fp_fpc_ta_blob"] = fpc_blob
         if fp_probe:
-            fp_inc += (
-                '.balign 16\n.global fp_chipone_ta_blob,fp_chipone_ta_blob_end\n'
-                f'fp_chipone_ta_blob: .incbin "{fp_dir / "fngap64.fpta"}"\nfp_chipone_ta_blob_end:\n'
-            )
-    gpu_inc = ""
+            parts["fp_chipone_ta_blob"] = fp_dir / "fngap64.fpta"
     if gpu_firmware is not None:
         gpu_dir, zap_dir = verify_gpu_firmware_dirs(gpu_firmware, gpu_zap_dir)
-        for sym, base_dir, fname in (
-            ("gpu_sqe_blob", gpu_dir, "a630_sqe.fw"),
-            ("gpu_zap_mdt_blob", zap_dir, "a610_zap.mdt"),
-            ("gpu_zap_b02_blob", zap_dir, "a610_zap.b02"),
-        ):
-            fpath = base_dir / fname
-            gpu_inc += (f'.balign 16\n.global {sym},{sym}_end\n'
-                        f'{sym}: .incbin "{fpath}"\n{sym}_end:\n')
+        parts |= {"gpu_sqe_blob": gpu_dir / "a630_sqe.fw", "gpu_zap_mdt_blob": zap_dir / "a610_zap.mdt", "gpu_zap_b02_blob": zap_dir / "a610_zap.b02"}
     if qualify:
         fixtures = REPO / "build/vulkan-record-26.3.3"
         for file, digest in [
@@ -820,9 +782,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         ]:
             if hashlib.sha256((fixtures / file).read_bytes()).hexdigest() != digest:
                 raise SystemExit("Unexpected Turnip qualification fixture: " + file)
-        for name in ("probe", "dynamic"):
-            gpu_inc += (f'.balign 16\n.global vk_{name},vk_{name}_end\n'
-                        f'vk_{name}: .incbin "{fixtures}/{name}.fixed"\nvk_{name}_end:\n')
+            parts["vk_" + file.removesuffix(".fixed")] = fixtures / file
     if play:
         for name, path, digest in [
             ("neon", "vulkan-template/neon.fixed", "ae4cd0b94a9bc3ec545ae049cc22dedef25e1de97b0b61c77b694afbd0c7fb12"),
@@ -833,132 +793,20 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             fixture = (REPO / "build" / path).read_bytes()
             if hashlib.sha256(fixture).hexdigest() != digest:
                 raise SystemExit(f"Unexpected Turnip game fixture {name}")
-            # Embed checked bytes without reopening the recorder output during assembly.
-            gpu_inc += f'.balign 16\n.global vk_{name},vk_{name}_end\nvk_{name}:\n'
-            for off in range(0, len(fixture), 32):
-                gpu_inc += '.byte ' + ','.join(map(str, fixture[off:off+32])) + '\n'
-            gpu_inc += f'vk_{name}_end:\n'
-    payload_base = (
-        '.section .payload,"a"\n'
-        '.balign 16\n.global kernel_elf,kernel_elf_end\n'
-        f'kernel_elf: .incbin "{kernel / "kernel.elf"}"\nkernel_elf_end:\n'
-        '.balign 16\n.global root_bin,root_bin_end\n'
-        f'root_bin: .incbin "{out / "root.bin"}"\nroot_bin_end:\n'
-        '.balign 16\n.global vrk_blob,vrk_blob_end\n'
-        f'vrk_blob: .incbin "{vrk_path}"\nvrk_blob_end:\n'
-        '.balign 16\n.global touch_fw_blob,touch_fw_blob_end\n'
-        f'{touch_fw_inc}'
-        f'{manifest_inc}{modem_inc}{ipa_inc}{audio_inc}{fp_inc}{gpu_inc}'
-    )
-    loader_flags = [
-        cc, "--target=aarch64-none-elf", "-mcpu=cortex-a53", "-mgeneral-regs-only",
-        "-mstrict-align", "-O2", "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
-        "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-fno-pic",
-        "-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding",
-        f"-DVIOLET_CORES={cores}",
-        f"-DROOT_PA={ROOT_PA:#x}ul", f"-DROOT_BYTES={ROOT_BYTES:#x}ul", f"-DROOT_ENTRY={root_entry:#x}ul",
-    ]
-    if wlan_firmware is not None:
-        loader_flags += ["-DFOGONA_WLAN_LOADER", "-I", wlan]
-    if use_ufs_fw:
-        loader_flags.append("-DFOGONA_UFS_FIRMWARE")
-    if use_embed_lz4:
-        loader_flags.append("-DFOGONA_EMBED_LZ4")
-    if ipa_firmware is not None:
-        loader_flags += ["-DFOGONA_IPA_FIRMWARE"]
-    if daily_audio:
-        loader_flags.append("-DFOGONA_DAILY_AUDIO")
-    if audio_bench:
-        loader_flags.append("-DFOGONA_AUDIO_BENCH")
-    if audio_firmware and wlan_firmware:
-        loader_flags.append("-DFOGONA_COMBINED_FIRMWARE")
-    if speaker_acdb is not None:
-        loader_flags += ["-DFOGONA_SPEAKER_GRAPH"]
-    if audio_firmware is not None:
-        loader_flags += ["-DFOGONA_AUDIO_PAYLOAD"]
-    if fp_probe:
-        loader_flags.append("-DFOGONA_FP_PROBE")
-    if fp_service:
-        loader_flags.append("-DFOGONA_FP_SERVICE")
-    if gpu_firmware is not None:
-        loader_flags += ["-DFOGONA_GPU"]
-        if qualify:
-            loader_flags.append("-DFOGONA_TURNIP_QUALIFY")
-        if play:
-            loader_flags.append("-DFOGONA_VULKAN")
-    run(loader_flags + ["-c", HERE / "loader/head.S", "-o", "loader-head.o"])
-    if os.environ.get("FG_OBSERVE") == "1":
-        if os.environ.get("VIOLET_RELEASE") != "0" or not rate_diag or not governor:
-            raise ValueError("only the private diagnostic profile supports clock observation")
-        loader_flags += ["-DFG_PRIVATE_CLOCK_OBSERVER"]
-    run(loader_flags + ["-c", HERE / "loader/loader.c", "-o", "loader-main.o"])
-    bearssl_flags = loader_flags + [
-        "-DBR_USE_UNIX_TIME=0", "-DBR_USE_URANDOM=0", "-DBR_USE_GETENTROPY=0",
-        "-I", bearssl / "src",
-    ]
-    for obj_name, src in (
-        ("loader-sha2small.o", bearssl / "src/hash/sha2small.c"),
-        ("loader-dec32be.o", bearssl / "src/codec/dec32be.c"),
-        ("loader-enc32be.o", bearssl / "src/codec/enc32be.c"),
-    ):
-        run(bearssl_flags + ["-c", src, "-o", obj_name])
-    loader_objects = [
-        "packages/strings.o", "loader-sha2small.o", "loader-dec32be.o", "loader-enc32be.o",
-    ]
-    if use_ufs_fw:
-        run(loader_flags + ["-Wall", "-Wextra", "-Werror", "-c", HERE / "loader/ufs_fw.c", "-o", "loader-ufs-fw.o"])
-        loader_objects.append("loader-ufs-fw.o")
-    if use_embed_lz4:
-        run(loader_flags + ["-Wall", "-Wextra", "-Werror", "-c", HERE / "loader/lz4.c", "-o", "loader-lz4.o"])
-        loader_objects.append("loader-lz4.o")
-    if wlan_firmware is not None:
-        run(loader_flags + ["-c", wlan / "modem_boot.c", "-o", "loader-modem.o"])
-        run(loader_flags + ["-c", wlan / "bootstrap.c", "-o", "loader-wlan.o"])
-        loader_objects.extend(["loader-modem.o", "loader-wlan.o"])
-    else:
-        run(loader_flags + ["-c", HERE / "loader/modem.c", "-o", "loader-modem.o"])
-        run(loader_flags + ["-c", HERE / "loader/modem_smem.c", "-o", "loader-modem-smem.o"])
-        loader_objects.extend(["loader-modem.o", "loader-modem-smem.o"])
-    if fp_probe:
-        run(loader_flags + ["-Wall", "-Wextra", "-Werror", "-c", HERE / "loader/fp_probe.c", "-o", "loader-fp-probe.o"])
-        loader_objects.append("loader-fp-probe.o")
-    if audio_firmware is not None:
-        run(loader_flags + ["-DFOGONA_AUDIO_DSP", "-c", HERE / "loader/modem.c", "-o", "loader-adsp.o"])
-        loader_objects.append("loader-adsp.o")
-        if wlan_firmware is not None:
-            run(loader_flags + ["-c", HERE / "loader/modem_smem.c", "-o", "loader-audio-smem.o"])
-            loader_objects.append("loader-audio-smem.o")
-        if speaker_acdb is not None:
-            run([rustc, *(["--cfg", "daily_audio"] if daily_audio else []), *(["--cfg", "fogona_music"] if speaker_profile else []),
-                 "--target", "aarch64-unknown-none", "--edition=2021", "--crate-type=lib",
-                 "--emit=obj", "--cfg", "fogona_speaker", "-Copt-level=s", "-Cpanic=abort", "-Ctarget-feature=+strict-align,-neon",
-                 HERE / "loader/speaker.rs", "-o", "loader-speaker.o"])
-            loader_objects.append("loader-speaker.o")
-    if gpu_firmware is not None:
-        run(loader_flags + ["-c", HERE / "loader/gpu.c", "-o", "loader-gpu.o"])
-        loader_objects.append("loader-gpu.o")
+            # The checked bytes, not whatever the recorder writes there meanwhile.
+            parts["vk_" + name] = out / f"loader-{name}.bin"
+            parts["vk_" + name].write_bytes(fixture)
+    observe = os.environ.get("FG_OBSERVE") == "1"
+    if observe and (os.environ.get("VIOLET_RELEASE") != "0" or not rate_diag or not governor):
+        raise ValueError("only the private diagnostic profile supports clock observation")
+    loader = module("fogona_loader_build", HERE / "loader/build.py")
+    objects = loader.compile(out, cc, rustc, [name for name, has in {
+        "fogona_wlan": wlan_firmware is not None, "fogona_gpu": gpu_firmware is not None, "fogona_vulkan": gpu_firmware is not None and play,
+        "fogona_turnip_qualify": gpu_firmware is not None and qualify, "clock_observer": observe,
+        "fp_probe": fp_probe, "fp_service": fp_service}.items() if has], (ROOT_PA, ROOT_BYTES, root_entry), cores)
+
     def link_loader_image(embed_initfs):
-        initfs_inc = (
-            '.balign 16\n.global initfs_cpio,initfs_cpio_end\n'
-            + (
-                f'initfs_cpio: .incbin "{initfs_path}"\ninitfs_cpio_end:\n'
-                if embed_initfs
-                else 'initfs_cpio:\ninitfs_cpio_end:\n'
-            )
-        )
-        (out / "loader-payload.S").write_text(payload_base + initfs_inc)
-        run(loader_flags + ["-c", out / "loader-payload.S", "-o", "loader-payload.o"])
-        run([
-            ld, "-z", "max-page-size=4096", "-T", HERE / "loader/link.ld",
-            *(["--defsym=fogona_loader_base=0x40000000"] if wlan_firmware is not None or audio_firmware is not None else []),
-            "loader-head.o", "loader-main.o", *loader_objects, "loader-payload.o", "-o", "loader.elf",
-        ])
-        run([objcopy, "-O", "binary", "loader.elf", "Image"])
-        data = (out / "Image").read_bytes()
-        if data[0x38:0x3c] != b"ARM\x64":
-            sys.exit("fogona loader Image missing ARM64 magic")
-        ext, = struct.unpack_from("<Q", data, 16)
-        return data, ext
+        return loader.link(out, cc, objects, parts | ({"initfs_cpio": initfs_path} if embed_initfs else {}))
 
     initfs_bytes = initfs_path.read_bytes()
     want_embed_first = initfs_layout in ("auto", "image")
@@ -1124,8 +972,8 @@ def main():
     p.add_argument("--audio-firmware", type=Path, help="the signed Khaje audio DSP firmware tar (default: the shared firmware cache)")
     p.add_argument("--ipa-firmware", type=Path, help="optional signed SM6225 ipa_fws firmware tar (from extract_ipa.py)")
     p.add_argument("--audio-bench", action="store_true", help="allow bounded microphone capture and route overrides over diagnostic USB")
-    p.add_argument("--speaker-acdb", type=Path, help="include the factory speaker device graph in the audio trial")
-    p.add_argument("--speaker-profile", type=Path, help="use RETUS Music presets for daily speakers with WLAN, or for the standalone tone")
+    p.add_argument("--speaker-acdb", type=Path, help="the factory speaker device graph (default: the shared firmware cache)")
+    p.add_argument("--speaker-profile", type=Path, help="the RETUS Music presets of the speakers (default: the shared firmware cache)")
     p.add_argument("--fp-probe", action="store_true", help="include Phase 1 read-only UFS/GPIO/QSEECOM fingerprint probe in the EL1 loader")
     p.add_argument("--fp-service", action="store_true", help="include Phase 2 isolated FINGERPRINT seL4 service and RO TA staging")
     p.add_argument("--fp-radio-raw", type=Path, help="override stock fogona radio.raw path for --fp-probe/--fp-service TA extraction")
@@ -1163,8 +1011,7 @@ def main():
     if args.no_radio:
         if any(getattr(args, name) is not None for name in CACHED):
             p.error("--no-radio takes no firmware")
-    elif args.wlan_firmware is not None or args.audio_firmware is None:
-        # The daily image, or a Wi-Fi trial: always with the audio DSP.
+    else:
         daily_inputs(args)
     if args.ipa_firmware is None:
         cached_ipa = firmware_cache() / "ipa-firmware.tar"

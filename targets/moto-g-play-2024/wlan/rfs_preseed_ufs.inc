@@ -5,6 +5,7 @@
  *
  * Completely non-fatal if partitions or files are absent.
  * Never included into the seL4 RADIO component (`FOGONA_RADIO`).
+ * The loader does this in loader/modem_files.rs; only test_cellular_qmi.c still uses this one.
  */
 #pragma once
 

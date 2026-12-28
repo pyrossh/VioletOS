@@ -31,7 +31,7 @@ The board resource destruction path now retains ownership when fence retirement 
 
 ## Sources and fit
 
-[Turnip architecture](https://docs.mesa3d.org/drivers/freedreno.html) describes its shared shader/compiler and layout core. [Mesa's kernel interface](https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/vulkan/tu_knl.h) defines the binding boundary. The owning Violet sources are `targets/moto-g-play-2024/loader/gpu.c`, `targets/moto-g-play-2024/gpu.rs`, `services/gpu/process.rs` and `runtime/open/gpu.rs`.
+[Turnip architecture](https://docs.mesa3d.org/drivers/freedreno.html) describes its shared shader/compiler and layout core. [Mesa's kernel interface](https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/vulkan/tu_knl.h) defines the binding boundary. The owning Violet sources are `targets/moto-g-play-2024/loader/gpu.rs`, `targets/moto-g-play-2024/gpu.rs`, `services/gpu/process.rs` and `runtime/open/gpu.rs`.
 
 No Mesa source tree was initially present in the searched scratch checkouts; the later offline experiment downloaded a pinned copy inside this worktree. The old v20 test's embedded machine-code shaders and raw commands are evidence of earlier low-level access, not a complete Vulkan implementation. This change makes no claim of Vulkan conformance, speed or game compatibility.
 
