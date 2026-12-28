@@ -94,7 +94,6 @@ fn bundle_send_large_stop_and_wait_then_verified_success_only() {
     let disk = fake(&mut a, true);
     let raw = bundle((8 << 20) + 8192);
     a.on_json(begin(&raw, "req-large"));
-    assert!(a.install.is_none());
     let msgs = drain_json(&rx, &mut mac);
     assert!(msgs
         .iter()
@@ -206,18 +205,21 @@ fn bundle_send_corruption_failure_cancel_disconnect_and_timeout_keep_prior() {
     }
 }
 #[test]
-fn bundle_send_legacy_and_overlay_switch_cannot_finish_a_stale_stream() {
-    let (mut a, _, _, _, _, _) = connected_agent();
+fn bundle_send_a_lone_program_is_refused_and_does_not_disturb_a_stream() {
+    let (mut a, rx, mut mac, _, _, _) = connected_agent();
     let disk = fake(&mut a, true);
     let raw = bundle(4096);
-    a.on_json(begin(&raw, "req-old"));
+    a.on_json(begin(&raw, "req-new"));
     a.on_record(&wire(0, &raw[..512]));
-    a.on_json(json!({"t":"install","name":"timer","title":"Timer","size":4,"bytes":4,"request":"legacy","sha256":"none"}));
-    assert!(a.bundle_install.is_none());
-    assert!(a.install.is_some());
-    a.on_json(end("req-old"));
-    assert!(a.install.is_some());
-    assert_eq!(disk.lock().unwrap().installed, b"prior-installed");
+    a.on_json(json!({"t":"install","name":"timer","title":"Timer","size":4,"bytes":4,"request":"alone","sha256":"none"}));
+    assert!(drain_json(&rx, &mut mac).iter().any(|m| m["request"] == "alone" && m["ok"] == false && m["error"] == "app bundle required"));
+    a.on_json(json!({"t":"install_end"}));
+    assert!(a.bundle_install.is_some());
+    for (i, part) in raw[512..].chunks(14336).enumerate() {
+        a.on_record(&wire(512 + i * 14336, part));
+    }
+    a.on_json(end("req-new"));
+    assert_eq!(disk.lock().unwrap().installed, raw);
 }
 #[test]
 fn bundle_send_advertises_capability_and_rejects_invalid_header_without_writing() {

@@ -7,8 +7,8 @@
 //! An app's powers come from its manifest ("caps:" and "data:" lines):
 //!   - a built-in app's is checked in next to it (apps/open/NAME/manifest.txt,
 //!     packed into the image's /apps/.manifests by tools/build_initfs.py);
-//!   - an installed app's travels at the end of its program (`envelope`),
-//!     written by whatever built it (tools/violet_dev.py for one pushed over USB);
+//!   - an installed app's is in its bundle (runtime/open/bundle.rs), put there by
+//!     whatever built it (tools/violet_dev.py for one pushed over USB);
 //!   - anything else (no manifest, a program pushed over USB, one written at
 //!     run time) gets only its own /data, the screen, touch and the
 //!     unprivileged /dev/violet/sys commands.

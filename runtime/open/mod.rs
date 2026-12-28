@@ -2154,8 +2154,8 @@ impl Runtime {
             return (true, persisted);
         }
 
-        // Persist non-image raw apps into `self.store` (`userdata` / `emulator.disk`) so
-        // Preview restarts boot directly from disk without redundant VSHM re-pushes.
+        // A bundle goes into `self.store` (`userdata` / `emulator.disk`), so Preview
+        // restarts boot directly from disk without redundant VSHM re-pushes.
         if !self.fs.local().has_image_app(name) {
             let mut staged_bytes = self.fs.writable(&staged, false, false, now).map(core::mem::take);
             if let Some(mut bytes) = staged_bytes.take() {
@@ -2170,11 +2170,12 @@ impl Runtime {
                         self.finish_app_change(name, false);
                         return (true, true);
                     }
-                    Err(why) if why == appstore::NOT_NATIVE => {
+                    Err(why) if !appstore::is_native(&bytes) => {
                         log!("refused {}: {}", path, why);
                         let _ = self.fs.unlink(&staged, false);
                         return (false, false);
                     }
+                    // A developer's lone program: it runs until the next start.
                     Err(why) => {
                         log!("store persist {} fell back to RAM ({})", path, why);
                         if let Some(f) = self.fs.writable(&staged, true, true, now) {

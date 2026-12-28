@@ -40,7 +40,7 @@ mod memory {
 mod wire;
 
 mod policy {
-    pub use super::wire::{envelope, image_manifest, owns_data, shared_by_image, split_manifest, STAGED};
+    pub use super::wire::{image_manifest, owns_data, shared_by_image, STAGED};
 }
 
 #[path = "../sort.rs"]
@@ -198,6 +198,15 @@ fn hex_lower(digest: &[u8; 32]) -> String {
     s
 }
 
+fn wrapped(body: &[u8]) -> Vec<u8> {
+    bundle::encode("bin/app", "", &[("bin/app", 0o755, body)]).unwrap()
+}
+
+fn mounted(fs: &fs::Fs, medium: &mut HostMedium, name: &str) -> Vec<u8> {
+    let file = fs.bundle_file(&format!("/apps/{name}/bin/app")).unwrap();
+    appstore::read_bundle_slice(medium, file, 0, file.len as usize).unwrap()
+}
+
 #[test]
 fn ota_reconciles_superseded_elf_and_preserves_builtin_and_home_titles() {
     let mut medium = HostMedium::new(2048);
@@ -210,11 +219,11 @@ fn ota_reconciles_superseded_elf_and_preserves_builtin_and_home_titles() {
     ]);
     let mut fs1 = fs::Fs::new(img_v1);
     let mut store1 = appstore::Store::load(&mut fs1, &mut medium);
-    let old_notes = b"\x7fELF old-store-notes".to_vec();
+    let old_notes = wrapped(b"\x7fELF old-store-notes");
     let d1 = sha256(&old_notes);
     *fs1.writable(&format!("/tmp/get-{}", hex_lower(&d1)), true, true, 0).unwrap() = old_notes.clone();
     assert_eq!(store1.add_app(&mut fs1, &mut medium, "notes", "Notes", &hex_lower(&d1), 1), Ok(true));
-    assert_eq!(fs1.contents("/apps/notes"), Some(old_notes.as_slice()));
+    assert_eq!(mounted(&fs1, &mut medium, "notes"), b"\x7fELF old-store-notes");
 
     // Boot 2 (OTA restores built-in `notes`): Store::load must drop APPSTORE's `notes`,
     // avoid shadowing built-in `/apps/notes`, and keep `/apps/.home` clean with `notes\tNotes`.
@@ -289,7 +298,7 @@ fn deleting_a_bundle_from_full_store_frees_a_durable_slot() {
     let digest = sha256(&notes);
     assert_eq!(store.push_bundle_chunk(&mut fs, &mut medium, "notes", "Notes", 0, &notes, 1), Ok(false));
     assert_eq!(store.push_bundle_finish_verified(&mut fs, &mut medium, "notes", notes.len() as u32, digest, 1), Ok(()));
-    let program = b"\x7fELF game".to_vec();
+    let program = wrapped(b"\x7fELF game");
     let hash = hex_lower(&sha256(&program));
     let staged = format!("/tmp/get-{hash}");
     for n in 0..30 {
@@ -309,7 +318,7 @@ fn deleting_a_bundle_from_full_store_frees_a_durable_slot() {
     assert_eq!(rebooted_store.entries.len(), 31);
     assert!(!rebooted_store.entries.iter().any(|e| e.name == "notes"));
     assert!(rebooted_fs.stat("/apps/notes").is_none());
-    assert_eq!(rebooted_fs.contents("/apps/dots"), Some(program.as_slice()));
+    assert_eq!(mounted(&rebooted_fs, &mut medium, "dots"), b"\x7fELF game");
 }
 
 #[test]
@@ -323,7 +332,7 @@ fn remove_unshadows_image_app_via_unshadow_and_never_hides_it() {
     ]);
     let mut fs1 = fs::Fs::new(img_only_store);
     let mut store = appstore::Store::load(&mut fs1, &mut medium);
-    let store_compass = b"\x7fELF store-compass".to_vec();
+    let store_compass = wrapped(b"\x7fELF store-compass");
     let d = sha256(&store_compass);
     *fs1.writable(&format!("/tmp/get-{}", hex_lower(&d)), true, true, 0).unwrap() = store_compass;
     assert_eq!(store.add_app(&mut fs1, &mut medium, "compass", "Compass", &hex_lower(&d), 1), Ok(true));
@@ -360,17 +369,17 @@ fn update_app_and_verified_chunked_bundle_replace_in_place_and_abort_cleanly() {
     let mut fs = fs::Fs::new(img);
     let mut store = appstore::Store::load(&mut fs, &mut medium);
 
-    let v1 = b"\x7fELF kino-v1".to_vec();
+    let v1 = wrapped(b"\x7fELF kino-v1");
     let d1 = sha256(&v1);
     *fs.writable(&format!("/tmp/get-{}", hex_lower(&d1)), true, true, 0).unwrap() = v1.clone();
     assert_eq!(store.add_app(&mut fs, &mut medium, "kino", "Kino", &hex_lower(&d1), 1), Ok(true));
 
-    let v2 = b"\x7fELF kino-v2".to_vec();
+    let v2 = wrapped(b"\x7fELF kino-v2");
     let d2 = sha256(&v2);
     *fs.writable(&format!("/tmp/get-{}", hex_lower(&d2)), true, true, 0).unwrap() = v2.clone();
     assert_eq!(store.add_app(&mut fs, &mut medium, "kino", "Kino", &hex_lower(&d2), 2), Err("remove existing version first"));
     assert_eq!(store.update_app(&mut fs, &mut medium, "kino", "Kino 2", &hex_lower(&d2), 2), Ok(true));
-    assert_eq!(fs.contents("/apps/kino"), Some(v2.as_slice()));
+    assert_eq!(mounted(&fs, &mut medium, "kino"), b"\x7fELF kino-v2");
     let home = core::str::from_utf8(fs.contents("/apps/.home").unwrap()).unwrap();
     assert_eq!(home.matches("kino\t").count(), 1);
     assert!(home.contains("kino\tKino 2\n"));
@@ -401,7 +410,7 @@ fn update_app_and_verified_chunked_bundle_replace_in_place_and_abort_cleanly() {
         store.push_bundle_finish_verified(&mut fs, &mut medium, "kino", big_bundle.len() as u32, [0xff; 32], 4),
         Err("download changed")
     );
-    assert_eq!(fs.contents("/apps/kino"), Some(v2.as_slice()), "failed verification leaves v2 intact");
+    assert_eq!(mounted(&fs, &mut medium, "kino"), b"\x7fELF kino-v2", "failed verification leaves v2 intact");
 
     let good_sha = sha256(&big_bundle);
     assert_eq!(
@@ -607,34 +616,32 @@ fn twin_bundle_streams_verified_vbdl1_and_blocks_packages_and_tampering() {
 }
 
 
+/// A lone program, plain or compressed, is refused; a bundle is there after a
+/// restart; a program an earlier system stored is listed, not read or started.
 #[test]
-fn compressed_manifest_twin_identity_is_mounted_program_not_disk_storage() {
-    let body = b"\x7fELF a compiled counter, a compiled counter";
-    let manifest = b"data: count\n";
-    let mut raw = body.to_vec();
-    raw.extend_from_slice(manifest);
-    raw.extend_from_slice(&(manifest.len() as u16).to_le_bytes());
-    raw.extend_from_slice(b"VMF1");
-    // Raw DEFLATE of the envelope above in one stored block, as the agent may send it.
-    let len = raw.len() as u16;
-    let mut wire = vec![1];
-    wire.extend_from_slice(&len.to_le_bytes());
-    wire.extend_from_slice(&(!len).to_le_bytes());
-    wire.extend_from_slice(&raw);
-    let mut stored = b"VZ1\0".to_vec();
-    stored.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-    stored.extend_from_slice(&wire);
-    let mut medium = HostMedium::new(2048);
+fn a_lone_program_is_refused_and_one_from_before_waits_for_its_bundle() {
+    let program = b"\x7fELF a compiled counter".to_vec();
     let image = leaked_cpio(&[("apps", &[], 0o040755)]);
+    let mut medium = HostMedium::new(2048);
     let mut fs = fs::Fs::new(image);
     let mut store = appstore::Store::load(&mut fs, &mut medium);
-    let disk_bytes = stored.clone();
-    assert_eq!(store.install_bytes(&mut fs, &mut medium, "counter", "Counter", 1, &mut stored).unwrap(), disk_bytes.len());
-    assert_eq!(fs.contents("/apps/counter"), Some(body.as_slice()));
-    assert_ne!(sha256(&disk_bytes), sha256(body));
-    assert_ne!(sha256(&raw), sha256(body));
-    // Reopening the sealed store must expose exactly the same Twin bytes.
-    let mut reopened_fs = fs::Fs::new(image);
-    let _reopened = appstore::Store::load(&mut reopened_fs, &mut medium);
-    assert_eq!(reopened_fs.contents("/apps/counter"), Some(body.as_slice()));
+    for mut bytes in [program.clone(), [b"VZ1\0".as_slice(), &program].concat()] {
+        assert_eq!(store.install_bytes(&mut fs, &mut medium, "counter", "Counter", 1, &mut bytes), Err(appstore::NOT_BUNDLE));
+    }
+    assert!(store.entries.is_empty());
+
+    store.put_old(&mut medium, "counter", &program);
+    let mut fs = fs::Fs::new(image);
+    let mut store = appstore::Store::load(&mut fs, &mut medium);
+    assert!(store.list().starts_with("counter\t"), "Settings can remove it");
+    assert!(fs.stat("/apps/counter").is_none());
+    assert!(!fs.contents("/apps/.home").is_some_and(|home| String::from_utf8_lossy(home).contains("counter")));
+
+    let mut archive = bundle::encode_with("bin/app", "data: count\n", &[("bin/app", 0o755, &program)], true).unwrap();
+    store.install_bytes(&mut fs, &mut medium, "counter", "Counter", 1, &mut archive).unwrap();
+    let mut fs = fs::Fs::new(image);
+    let store = appstore::Store::load(&mut fs, &mut medium);
+    assert_eq!(mounted(&fs, &mut medium, "counter"), program);
+    assert_eq!((store.entries.len(), store.entries[0].manifest.as_str()), (1, "data: count\n"));
+    assert!(store.twin_bundle("counter", &fs).is_some());
 }

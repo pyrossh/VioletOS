@@ -32,17 +32,18 @@
 //! covered: putting back an older /data record from a saved image of the
 //! disk with the app store of then (docs/encryption-at-rest.md, "Integrity").
 //!
-//! An app is a compiled program (ELF) or a bundle of them; a script is refused.
+//! An app is a bundle (bundle.rs): its manifest and its files, the program
+//! among them, read from the disk as they are used. Nothing else is installed.
+//!
+//! Earlier systems also kept a lone program here, as it was or compressed. It
+//! stays in the directory, so that Settings can remove it or a bundle can take
+//! its place, but it is never read or started.
 //!
 //! Earlier systems also took packages: "VGZ1", the gzip length and the gzip of
 //! a cpio archive for /bin and /lib (Python and its font). This one installs
 //! and unpacks none. One already in the directory is listed as a package, for
 //! an earlier system the phone may roll back to, until the next install writes
 //! the directory without it and its room is free again.
-//!
-//! A program may also be kept compressed: "VZ1\0", its length (u32 LE), then
-//! raw DEFLATE (the form the agent receives it in). /apps/NAME gets the program
-//! itself; the store keeps the compressed bytes, about half the size.
 use crate::log;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -82,8 +83,8 @@ const PROTECTION_MARKER: &[u8] = &[
 const PROTECTION_MAGIC: &[u8; 4] = b"VPR1";
 const PROTECTION_RECORD: usize = 24 + 32 + Release::size();
 use super::policy::STAGED;
-/// Programs larger than this are refused (the extent is 12 MiB).
-pub const MAX_PROGRAM: usize = 8 << 20;
+/// The answer to anything that is not one.
+pub const NOT_BUNDLE: &str = "app bundle required";
 pub const TITLES: &str = "/apps/.home";
 /// The built-in Agent's path, also used for its device-control operations.
 pub const INSTALLER: &str = "/apps/agent";
@@ -124,7 +125,7 @@ pub struct Entry {
     pub bundle: bool,
     /// Relative entrypoint inside a VBDL1 bundle (e.g. `bin/ladybird`); empty otherwise.
     pub entrypoint: String,
-    /// The app's manifest (policy.rs `envelope` or bundle manifest); empty if none.
+    /// The app's manifest (its bundle's); empty if none.
     pub manifest: String,
     pub protected: Option<Release>,
 }
@@ -526,7 +527,6 @@ impl Store {
             order.push((e, head));
         }
         for (e, head) in order {
-            let sectors = (e.len + 511) / 512;
             if is_package(&head) {
                 // An earlier system's (Python): kept as it is, never unpacked.
                 let mut e = e;
@@ -604,40 +604,8 @@ impl Store {
                 store.entries.push(e);
                 continue;
             }
-            // Reserved whole: a growing vector would leave the blocks it
-            // outgrew between the program and the free space.
-            let mut data = Vec::new();
-            if data.try_reserve_exact(sectors as usize * 512).is_err() {
-                log!("installed apps: not enough memory to read {}", e.name);
-                continue;
-            }
-            if !m.read(e.first, sectors, &mut data) {
-                log!("installed apps: cannot read {}", e.name);
-                continue;
-            }
-            data.truncate(e.len as usize);
-            let mut e = e;
-            if super::sha256(&data) != e.hash {
-                log_refused(&e.name);
-                continue;
-            }
             kept.push(e.clone());
-            let decoded = if is_compressed(&data) { expand(&data) } else { Ok(data) };
-            let program = match decoded {
-                Ok(p) => p,
-                Err(why) => {
-                    log!("installed apps: {}: {}", e.name, why);
-                    continue;
-                }
-            };
-            // Its manifest goes to the policy (manifest.rs); /apps/NAME is the program.
-            // An earlier system's script stays listed, so it can be removed; it does not start.
-            let (manifest, program) = unwrap_manifest(program);
-            e.manifest = manifest;
-            let path = app_path(&e.name);
-            if let Some(f) = fs.writable(&path, true, true, 0) {
-                *f = program;
-            }
+            log!("installed apps: {} needs reinstall as a bundle", e.name);
             store.entries.push(e);
         }
         for mut e in protected {
@@ -693,7 +661,7 @@ impl Store {
         if let Some(img) = fs.image_contents(TITLES).and_then(|d| core::str::from_utf8(d).ok()) {
             push_from(img, &mut text, true);
         }
-        for e in self.entries.iter().filter(|e| !e.package) {
+        for e in self.entries.iter().filter(|e| e.bundle && !e.package) {
             if !text.is_empty() {
                 text.push('\n');
             }
@@ -783,17 +751,17 @@ impl Store {
         self.commit_program(fs, m, name, title, time, &mut data, None)
     }
 
-    /// Put a package in the directory, as an earlier system did (tests).
+    /// Put a package or a lone program in the directory, as an earlier system did (tests).
     #[cfg(test)]
-    pub fn put_package(&mut self, m: &mut dyn Medium, name: &str, data: &[u8]) {
+    pub fn put_old(&mut self, m: &mut dyn Medium, name: &str, data: &[u8]) {
         let first = self.place_program((data.len() as u32).div_ceil(512)).unwrap();
         assert!(m.write(first, data) && m.flush());
         let mut entries = self.entries.clone();
-        entries.push(Entry { name: String::from(name), title: String::from(name), first, len: data.len() as u32, crc: crc32(data), hash: super::sha256(data), package: true, ..Entry::default() });
+        entries.push(Entry { name: String::from(name), title: String::from(name), first, len: data.len() as u32, crc: crc32(data), hash: super::sha256(data), package: is_package(data), ..Entry::default() });
         assert!(self.commit(m, entries));
     }
 
-    /// Persist a raw program (ELF) directly from a staged byte buffer
+    /// Persist a bundle directly from a staged byte buffer
     /// into the app store on `userdata` and mount it at `/apps/<name>`.
     pub fn install_bytes(
         &mut self,
@@ -854,7 +822,7 @@ impl Store {
             if entry.package {
                 return Err("cannot replace package");
             }
-            if entry.hash == hash && !entry.bundle {
+            if entry.bundle && entry.hash == hash {
                 return Ok(false);
             }
             if !allow_replace {
@@ -866,9 +834,8 @@ impl Store {
         let mut path = String::from("/tmp/get-");
         path.push_str(digest);
         let data = fs.contents(&path).ok_or("download missing")?;
-        let limit = if super::bundle::is_bundle(data) { super::bundle::MAX_BUNDLE as usize } else { MAX_PROGRAM };
-        if data.is_empty() || data.len() > limit || is_package(data) {
-            return Err("expected an app program or bundle");
+        if !super::bundle::is_bundle(data) {
+            return Err(NOT_BUNDLE);
         }
         if super::sha256(data) != hash {
             return Err("download changed");
@@ -903,77 +870,30 @@ impl Store {
             return Err("protected update requires approval");
         }
         self.drop_pending(name);
-        let path = app_path(name);
-        let existing = self.entries.iter().position(|e| e.name == name);
-        let replacing_bundle = existing.is_some_and(|i| self.entries[i].bundle);
-        let bundle = super::bundle::is_bundle(data);
-        let max_size = if bundle { super::bundle::MAX_BUNDLE as usize } else { MAX_PROGRAM };
-        if data.is_empty() || data.len() > max_size {
+        if !super::bundle::is_bundle(data) {
+            return Err(NOT_BUNDLE);
+        }
+        if data.len() > super::bundle::MAX_BUNDLE as usize {
             return Err("program too large or empty");
         }
-        if existing.is_none() && self.entries.len() >= ENTRIES {
+        // A damaged one is refused here, before anything is stored.
+        let header = super::bundle::parse_metadata(data)?.header;
+        if header.total_size as usize != data.len() {
+            return Err("bundle length mismatch");
+        }
+        if self.entries.len() >= ENTRIES && self.entries.iter().all(|e| e.name != name) {
             return Err("too many installed apps");
         }
-        let sectors = ((data.len() + 511) / 512) as u32;
+        let sectors = data.len().div_ceil(512) as u32;
         // The previous directory still references the old program and table until commit.
         let first = self.place_program(sectors).ok_or("no room to stage the program")?;
-        let bundle_meta = if bundle {
-            let meta = super::bundle::parse_metadata(data)?;
-            if meta.header.total_size as usize != data.len() {
-                return Err("bundle length mismatch");
-            }
-            Some(meta)
-        } else {
-            None
-        };
-        let program = if bundle {
-            None
-        } else if is_compressed(data) {
-            Some(expand(data)?)
-        } else {
-            None
-        };
-        // A damaged manifest or a script is refused here, before anything is stored.
-        let (manifest, entrypoint, program_len) = if let Some(meta) = &bundle_meta {
-            (meta.manifest.clone(), meta.entrypoint.clone(), 0)
-        } else {
-            let (manifest, body) = super::policy::envelope(program.as_deref().unwrap_or(data));
-            if manifest == Some("") && body.is_empty() {
-                return Err("damaged manifest");
-            }
-            if !is_native(body) {
-                return Err(NOT_NATIVE);
-            }
-            (String::from(manifest.unwrap_or("")), String::new(), body.len())
-        };
         if !m.write(first, data) || !m.flush() {
             return Err("write failed");
         }
-        let title = clean_title(title);
-        let (bytes, crc) = (data.len(), crc32(data));
         let whole = verified_hash.unwrap_or_else(|| super::sha256(data));
-        let seal_end = bundle_meta.as_ref().and_then(|m| m.header.metadata_end()).unwrap_or(0) as usize;
-        let hash = match bundle_meta.as_ref().filter(|m| m.header.chunked()) {
-            Some(_) if data.len() >= seal_end => super::sha256(&data[..seal_end]),
-            _ => whole,
-        };
-        let entry = Entry { name: String::from(name), title, first, len: bytes as u32, crc, time, hash, package: false, bundle, entrypoint, manifest, protected: None };
-        self.upsert_entry(m, entry)?;
-        if let Some(meta) = bundle_meta {
-            let _ = fs.unlink(&path, false);
-            mount_bundle(fs, name, first, &meta, data.get(..seal_end).unwrap_or(&[]));
-        } else {
-            if replacing_bundle {
-                unmount_bundle(fs, name);
-            }
-            if let Some(file) = fs.writable(&path, true, true, time) {
-                *file = program.unwrap_or_else(|| core::mem::take(data));
-                file.truncate(program_len);
-                file.shrink_to_fit();
-            }
-        }
-        self.titles(fs, None);
-        Ok(bytes)
+        let prefix = &data[..header.metadata_end().unwrap_or(0) as usize];
+        self.finish_bundle_install(fs, m, name, clean_title(title), first, data.len() as u32, crc32(data), time, whole, prefix, None)?;
+        Ok(data.len())
     }
 
     /// Stream-install a large VBDL1 bundle directly into the app extent in
@@ -1751,31 +1671,6 @@ pub fn read_bundle_slice(
     Some(out)
 }
 
-pub fn is_compressed(data: &[u8]) -> bool {
-    data.len() > 8 && &data[..4] == b"VZ1\0"
-}
-
-/// Inflate a stored VZ1 program.
-fn expand(data: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let len = word(data, 4) as usize;
-    if len > MAX_PROGRAM * 2 {
-        return Err("compressed program too large");
-    }
-    let mut out = Vec::new();
-    out.try_reserve_exact(len).map_err(|_| "not enough memory to expand program")?;
-    out.resize(len, 0);
-    let n = super::inflate::inflate_into(&data[8..], &mut out)?;
-    if n != len {
-        return Err("compressed program damaged");
-    }
-    Ok(out)
-}
-
-/// Split an Agent-built program's manifest off it (policy.rs `split_manifest`, host-tested).
-fn unwrap_manifest(program: Vec<u8>) -> (String, Vec<u8>) {
-    super::policy::split_manifest(program)
-}
-
 /// What an app's program must be: a compiled one. Its language is not in the
 /// file; that apps are written in Rust is the app builder's and the Store's rule.
 pub fn is_native(program: &[u8]) -> bool {
@@ -1835,7 +1730,7 @@ mod tests {
         assert_eq!((d.table, d.tag, d.entries.len()), (None, [0; 32], 1));
     }
     #[test]
-    fn only_compiled_programs_are_apps() {
+    fn only_compiled_programs_start() {
         assert!(is_native(b"\x7fELF\x02"));
         for script in [&b"#!/bin/python3\nprint(1)\n"[..], b"#!/bin/sh\n", b"print(1)\n", b""] {
             assert!(!is_native(script));

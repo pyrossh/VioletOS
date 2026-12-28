@@ -219,20 +219,6 @@ fn bundle_runtime_result(result: String) -> Result<(), String> {
     else { Err(result.trim().strip_prefix("error ").unwrap_or(result.trim()).to_string()) }
 }
 
-struct Install {
-    name: String,
-    request: Option<String>,
-    title: String,
-    /// Bytes on the wire (compressed with raw DEFLATE when `deflate`).
-    size: usize,
-    /// The program's length and SHA-256 once inflated.
-    bytes: usize,
-    sha256: String,
-    deflate: bool,
-    data: Vec<u8>,
-    started: Instant,
-}
-
 struct OverlayInstall {
     offer_id: String,
     name: String,
@@ -337,7 +323,6 @@ struct Agent {
     started: Instant,
     /// The agent's words so far this turn, shown as they arrive.
     partial: Option<String>,
-    install: Option<Install>,
     bundle_install: Option<bundle_install::Transfer>,
     bundle_stage_path: String,
     overlay_install: Option<OverlayInstall>,
@@ -347,8 +332,6 @@ struct Agent {
     overlay_enroll_poll: Option<(Instant, Instant)>,
     /// Staging path for incoming signed overlay ELF (matches `runtime/open/overlay.rs:staging_path("/apps/agent")`).
     overlay_stage_path: String,
-    /// Staging path for incoming ordinary app install payloads (`/apps/.agent-install`).
-    install_stage_path: String,
     /// Injectable hook for runtime sys commands (`overlay`, `update`, `usb`, `install`, etc.; defaults to `violet::sys`).
     sys_hook: Box<dyn FnMut(&str) -> String>,
     locomo: locomo::Locomo,
@@ -452,7 +435,6 @@ pub(crate) fn test_agent() -> Agent {
         os_files: os_install::Files::test(),
         started: Instant::now(),
         partial: None,
-        install: None,
         bundle_install: None,
         bundle_stage_path: std::env::temp_dir().join(format!("agent-bundle-test-{}.stage", std::process::id())).display().to_string(),
         overlay_install: None,
@@ -461,10 +443,6 @@ pub(crate) fn test_agent() -> Agent {
         overlay_enroll_poll: None,
         overlay_stage_path: std::env::temp_dir()
             .join(format!("agent-overlay-test-{}.stage", std::process::id()))
-            .display()
-            .to_string(),
-        install_stage_path: std::env::temp_dir()
-            .join(format!("agent-install-test-{}.stage", std::process::id()))
             .display()
             .to_string(),
         sys_hook: Box::new(|_| String::from("enrolled=0 mac=none arch=aarch64 base=0000000000000000000000000000000000000000000000000000000000000000 probation=0 active=none rollbacks=0\n")),
@@ -956,11 +934,6 @@ impl Agent {
                     self.write_overlay_chunk(offset, &body[4..]);
                 } else if self.bundle_install.is_some() {
                     self.write_bundle_chunk(offset, &body[4..]);
-                } else if let Some(i) = self.install.as_mut() {
-                    let (at, part) = (offset as usize, &body[4..]);
-                    if at + part.len() <= i.size {
-                        i.data[at..at + part.len()].copy_from_slice(part);
-                    }
                 }
             }
             _ => {}
@@ -1261,13 +1234,12 @@ impl Agent {
                     self.poll_twin(true);
                 }
             }
-            "install_end" if self.bundle_install.is_some() || v["encoding"] == "vbdl1" => self.finish_bundle_install(&v),
+            "install_end" => self.finish_bundle_install(&v),
             "install_cancel" if v["encoding"] == "vbdl1" => {
                 if self.bundle_install.as_ref().is_some_and(|i| i.spec.matches(v["name"].as_str().unwrap_or(""), v["request"].as_str().unwrap_or(""))) {
                     self.abort_bundle_install("cancelled", true);
                 }
             }
-            "install_end" => self.finish_install(),
             "open" => {
                 let name = text("name");
                 if secure_name(&name) {
@@ -1336,33 +1308,8 @@ impl Agent {
 
     fn begin_install(&mut self, v: &Value) {
         if v["encoding"] == "vbdl1" { return self.begin_bundle_install(v); }
-        let name = v["name"].as_str().unwrap_or("").to_string();
-        let size = v["size"].as_u64().unwrap_or(0) as usize;
-        let request = v["request"].as_str().map(String::from);
-        if !secure_name(&name) || size == 0 || size > 8 << 20 {
-            self.send_json(json!({"t": "installed", "name": name, "request": request, "ok": false, "error": "bad name or size"}));
-            return;
-        }
-        let title = v["title"].as_str().unwrap_or(&name).to_string();
-        self.status = format!("Installing {title}…");
-        self.activity = Activity::Building;
-        let deflate = v["encoding"] == "deflate";
-        let bytes = v["bytes"].as_u64().map_or(size, |b| b as usize);
-        let sha256 = v["sha256"].as_str().unwrap_or("").to_string();
-        self.abort_bundle_install("replaced by another install", true);
-        self.abort_overlay_install();
-        if let Some(offer) = self.staged_offer.as_mut() {
-            if offer.matches_app_install(&name, &title, request.as_deref()) {
-                offer.state = "installing".into();
-                offer.pct = 20;
-                offer.persist();
-                let compact = offer.compact_setting();
-                let offer_id = offer.offer_id.clone();
-                self.offer_pub = Some(compact);
-                self.send_json(json!({"t": "offer_status", "offer_id": offer_id, "state": "installing", "pct": 20}));
-            }
-        }
-        self.install = Some(Install { name, request, title, size, bytes, sha256, deflate, data: vec![0; size], started: Instant::now() });
+        // A lone program, as an earlier Mac app sends it.
+        self.send_json(json!({"t":"installed", "name":v["name"], "request":v["request"], "ok":false, "error":"app bundle required"}));
     }
 
     fn begin_bundle_install(&mut self, v: &Value) {
@@ -1383,7 +1330,6 @@ impl Agent {
         }
         self.abort_bundle_install("replaced by another install", true);
         self.abort_overlay_install();
-        self.install = None;
         self.status = format!("Installing {}…", spec.title);
         self.activity = Activity::Building;
         if let Some(offer) = self.staged_offer.as_mut().filter(|o| o.matches_app_install(&spec.name, &spec.title, Some(&spec.request))) {
@@ -1410,7 +1356,7 @@ impl Agent {
 
     fn finish_bundle_install(&mut self, v: &Value) {
         if v["encoding"] != "vbdl1" { return; }
-        // A delayed/stale completion cannot finish another request or a legacy transfer.
+        // A delayed/stale completion cannot finish another request.
         if !self.bundle_install.as_ref().is_some_and(|i| i.spec.matches(v["name"].as_str().unwrap_or(""), v["request"].as_str().unwrap_or(""))) { return; }
         let transfer = self.bundle_install.take().unwrap();
         let mut backend = RuntimeBundle { stage: &self.bundle_stage_path, sys: &mut *self.sys_hook };
@@ -1451,77 +1397,6 @@ impl Agent {
             } else if let Some(current) = self.staged_offer.as_mut() {
                 current.state = "failed".into(); current.pct = 0; current.summary = error; current.persist();
                 self.offer_pub = Some(current.compact_setting());
-            }
-        }
-    }
-
-    fn finish_install(&mut self) {
-        let Some(i) = self.install.take() else { return };
-        let staged = self.install_stage_path.clone();
-        println!("agent: install {}: {} bytes arrived in {} ms over the {}", i.name, i.size, i.started.elapsed().as_millis(), if self.direct_up.is_some() { "direct path" } else { "relay" });
-        let data = if i.deflate {
-            // Match the runtime’s VZ1 expansion limit. The transfer itself stays capped at 8 MiB.
-            miniz_oxide::inflate::decompress_to_vec_with_limit(&i.data, 16 << 20).unwrap_or_default()
-        } else {
-            i.data.clone()
-        };
-        let digest = secure::hex(&secure::sha256(&[&data]));
-        // Compressed programs are kept compressed ("VZ1", the length, the DEFLATE):
-        // the Open Runtime runs the program and stores half the bytes.
-        let stored = if i.deflate {
-            let mut v = b"VZ1\0".to_vec();
-            v.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            v.extend_from_slice(&i.data);
-            v
-        } else {
-            data.clone()
-        };
-        let r = if data.len() != i.bytes || digest != i.sha256 {
-            format!("error the program arrived damaged ({} of {} bytes)", data.len(), i.bytes)
-        } else if let Err(e) = std::fs::write(&staged, &stored) {
-            let _ = std::fs::remove_file(&staged);
-            format!("error {e}")
-        } else {
-            let result = (self.sys_hook)(&format!("install {} {}", i.name, i.title));
-            let _ = std::fs::remove_file(&staged);
-            result
-        };
-        let ok = r.starts_with("ok");
-        // an application installed
-        if ok {
-            violet::faceplate::feel::haptic("success");
-        }
-        let ms = i.started.elapsed().as_millis() as u64;
-        println!("agent: install {} -> {r} in {ms} ms", i.name);
-        if ok {
-            self.built = Some((i.name.clone(), i.title.clone()));
-            self.status = format!("{} is installed", i.title);
-        } else {
-            self.status = format!("Could not install {}", i.title);
-        }
-        self.activity = Activity::Listening;
-        let error = r.strip_prefix("error ").unwrap_or("").to_string();
-        self.send_json_sure(json!({"t": "installed", "name": i.name, "request": i.request, "ok": ok, "error": error, "ms": ms}));
-        if ok {
-            self.poll_twin(true);
-        }
-        if let Some(offer) = self.staged_offer.clone() {
-            if offer.matches_app_install(&i.name, &i.title, i.request.as_deref()) {
-                if ok {
-                    self.send_json(json!({"t": "offer_status", "offer_id": offer.offer_id, "state": "installed", "pct": 100}));
-                    self.clear_staged_offer();
-                } else {
-                    if let Some(cur) = self.staged_offer.as_mut() {
-                        cur.state = "failed".into();
-                        cur.pct = 0;
-                        if !error.is_empty() {
-                            cur.summary = error.clone();
-                        }
-                        cur.persist();
-                        self.offer_pub = Some(cur.compact_setting());
-                    }
-                    self.send_json(json!({"t": "offer_status", "offer_id": offer.offer_id, "state": "failed", "pct": 0, "message": error}));
-                }
             }
         }
     }
@@ -2178,7 +2053,6 @@ impl Agent {
             return;
         }
 
-        self.install = None;
         self.abort_bundle_install("replaced by an overlay install", true);
         self.abort_overlay_install();
         let stage_path = self.overlay_stage_path.clone();
@@ -2825,7 +2699,6 @@ fn main() {
         os_files: os_install::Files::phone(),
         started: Instant::now(),
         partial: None,
-        install: None,
         bundle_install: None,
         bundle_stage_path: "/data/agent.bundle-chunk".into(),
         overlay_install: None,
@@ -2833,7 +2706,6 @@ fn main() {
         twin_worker: None,
         overlay_enroll_poll: None,
         overlay_stage_path: OVERLAY_STAGE_PATH.into(),
-        install_stage_path: "/apps/.agent-install".into(),
         sys_hook: Box::new(|cmd| violet::sys(cmd)),
         locomo: locomo::Locomo::default(),
         llm: llm::Broker::default(),
@@ -3208,7 +3080,7 @@ fn main() {
             }
         }
         // Publish personal "From your Mac" staged offer state (`agent.offer`) immediately whenever
-        // it changes (no 100 ms Home-IPC lag between `finish_install` / `offer_dismiss` and Home).
+        // it changes (no 100 ms Home-IPC lag between `bundle_install_result` / `offer_dismiss` and Home).
         if a.offer_pub.is_some() && a.offer_pub != last_offer_pub {
             last_offer_pub = a.offer_pub.clone();
             if let Some(value) = &a.offer_pub {
@@ -4311,58 +4183,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn phone_auto_apps_on_installs_automatically_and_off_shows_approval() {
+    fn phone_refuses_a_lone_program_and_asks_before_an_offered_app() {
         use serde_json::json;
-        use std::sync::{Arc, Mutex};
-
-        // autoApps ON: Mac sends direct "install" for an eligible ordinary app -> installs automatically with no approval card.
-        let (mut a, rx, mut mac_s, _, _, _) = connected_agent();
-        let stage_path = std::env::temp_dir()
-            .join(format!("agent-auto-app-{}.stage", std::process::id()))
-            .display()
-            .to_string();
-        a.install_stage_path = stage_path.clone();
-        let installed_cmd = Arc::new(Mutex::new(String::new()));
-        let installed_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
-        {
-            let installed_cmd = installed_cmd.clone();
-            let installed_bytes = installed_bytes.clone();
-            let stage_path = stage_path.clone();
-            a.sys_hook = Box::new(move |cmd| {
-                if cmd.starts_with("install ") {
-                    *installed_cmd.lock().unwrap() = cmd.to_string();
-                    *installed_bytes.lock().unwrap() = std::fs::read(&stage_path).unwrap_or_default();
-                    String::from("ok\n")
-                } else {
-                    String::from("ok\n")
-                }
-            });
-        }
-        let payload = b"#!/bin/python3\nprint('hi')\n".to_vec();
-        let sha_hex = crate::secure::hex(&crate::secure::sha256(&[&payload]));
-        a.on_json(json!({
-            "t": "install",
-            "name": "timer",
-            "title": "Timer",
-            "size": payload.len(),
-            "bytes": payload.len(),
-            "sha256": sha_hex,
-            "request": "req-auto-1"
-        }));
-        assert!(a.staged_offer.is_none(), "autoApps ON must not create an approval card");
-        assert!(a.offer_pub.is_none(), "autoApps ON must not publish agent.offer");
-        let mut rec = Vec::with_capacity(5 + payload.len());
-        rec.push(0x30);
-        rec.extend_from_slice(&0u32.to_le_bytes());
-        rec.extend_from_slice(&payload);
-        a.on_record(&rec);
-        a.on_json(json!({"t": "install_end"}));
-        assert_eq!(*installed_cmd.lock().unwrap(), "install timer Timer");
-        assert_eq!(*installed_bytes.lock().unwrap(), payload);
-        assert!(a.staged_offer.is_none());
-        let msgs = drain_json(&rx, &mut mac_s);
-        assert!(msgs.iter().any(|m| m["t"] == "installed" && m["name"] == "timer" && m["ok"] == true && m["request"] == "req-auto-1"));
-        let _ = std::fs::remove_file(&stage_path);
+        let (mut a, rx, mut mac, _, _, _) = connected_agent();
+        a.on_json(json!({"t":"install", "name":"timer", "size":64, "request":"old"}));
+        assert!(a.bundle_install.is_none());
+        assert!(drain_json(&rx, &mut mac).iter().any(|m| m["t"] == "installed" && m["name"] == "timer"
+            && m["ok"] == false && m["request"] == "old" && m["error"] == "app bundle required"));
 
         // autoApps OFF: Mac sends staged_offer -> phone shows approval card and waits for offer_accept.
         let (mut b, rx2, mut mac_s2, _, _, _) = connected_agent();
@@ -4379,23 +4206,6 @@ pub(crate) mod tests {
         let msgs2 = drain_json(&rx2, &mut mac_s2);
         assert!(msgs2.iter().any(|m| m["t"] == "offer_status" && m["offer_id"] == "app-off-1" && m["state"] == "ready"));
         assert!(!msgs2.iter().any(|m| m["t"] == "accept_offer"), "autoApps OFF must wait for approval");
-    }
-
-    #[test]
-    fn compressed_install_obeys_runtime_expansion_limit() {
-        use serde_json::json;
-        let (mut a, rx, mut mac, _, _, _) = connected_agent();
-        a.sys_hook = Box::new(|_| "ok".into());
-        for len in [16 << 20, (16 << 20) + 1] {
-            let raw = vec![42u8; len];
-            let wire = miniz_oxide::deflate::compress_to_vec(&raw, 1);
-            a.on_json(json!({"t":"install", "name":"timer", "title":"Timer", "encoding":"deflate",
-                "size":wire.len(), "bytes":len, "sha256":secure::hex(&secure::sha256(&[&raw]))}));
-            a.install.as_mut().unwrap().data = wire;
-            a.on_json(json!({"t":"install_end"}));
-            let messages = drain_json(&rx, &mut mac);
-            assert!(messages.iter().any(|m| m["t"] == "installed" && m["ok"] == (len == 16 << 20)));
-        }
     }
 
     #[test]

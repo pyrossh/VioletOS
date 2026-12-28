@@ -365,9 +365,9 @@ def pack_manifests(apps):
 
 
 def envelope(manifest_text, program):
-    """An Agent-built program with its manifest after it (the manifest, its
-    u16 LE length, "VMF1"), as runtime/open/policy.rs `envelope` reads it.
-    At the end, so the program still starts as itself."""
+    """A program with its manifest after it (the manifest, its u16 LE length,
+    "VMF1"), as the Store reads a download (apps/open/store/src/github/
+    single_app.rs) before it wraps it as a bundle."""
     import struct
     body = "".join(line + "\n" for line in read_manifest(manifest_text, "manifest")).encode()
     return program + body + struct.pack("<H", len(body)) + b"VMF1"

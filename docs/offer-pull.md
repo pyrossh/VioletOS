@@ -132,8 +132,8 @@ new item, an item removed, an overlay finishing its build, a build failing, or a
     - The phone checks sha256 over the file. A mismatch deletes the file and fails the item with
       "It arrived damaged".
     - Then it installs, state `installing`:
-      - **App:** the same steps as `finish_install`: inflate, check `bytes` and `raw_sha256`, `VZ1`
-        storage, `install <name> <title>`, restart rules. Factor that code so both paths use it.
+      - **App:** a bundle, handed to the Open Runtime in pieces as bundle_install.rs does for one a Mac
+        pushes. Nothing else is installed as an app.
       - **Overlay:** rename the file to `overlay_stage_path`, then run
         `overlay apply name arch base seq sha256 sig`. The `persist_custom_os` and `tell_custom_os`
         steps run as today. Before the apply, the card is kept as `installing` with

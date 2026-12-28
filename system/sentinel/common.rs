@@ -210,29 +210,6 @@ pub fn covers(prefix: &str, name: &str) -> bool {
     name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
-/// An Agent-built program carries its manifest after it: the program, the
-/// manifest (UTF-8), its length (u16 LE), "VMF1". (At the end, so the
-/// program still starts as itself.)
-/// Returns the manifest and the program; a blob without one is all program.
-pub fn envelope(data: &[u8]) -> (Option<&str>, &[u8]) {
-    let Some(head) = data.strip_suffix(b"VMF1") else { return (None, data) };
-    let Some((len, body)) = head.split_last_chunk::<2>().map(|(b, l)| (u16::from_le_bytes(*l) as usize, b)) else { return (Some(""), &[]) };
-    match body.len().checked_sub(len).map(|at| (at, core::str::from_utf8(&body[at..]))) {
-        Some((at, Ok(m))) => (Some(m), &body[..at]),
-        // A damaged manifest grants nothing, and the bytes are not a program.
-        _ => (Some(""), &[]),
-    }
-}
-
-/// Split an Agent-built program into its manifest and the program, in
-/// place: the program is the blob's head (`envelope`), so the tail goes.
-pub fn split_manifest(mut blob: Vec<u8>) -> (String, Vec<u8>) {
-    let (manifest, program) = envelope(&blob);
-    let (manifest, keep) = (String::from(manifest.unwrap_or("")), program.len());
-    blob.truncate(keep);
-    (manifest, blob)
-}
-
 // ---- The wire ----
 
 /// Bytes in the request window and in the reply window (two pages each).

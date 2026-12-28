@@ -181,50 +181,6 @@ fn consent_answers_are_kept_per_app() {
 }
 
 #[test]
-fn envelopes() {
-    let mut blob = b"#!/bin/python3\nprint(1)\n".to_vec();
-    blob.extend_from_slice(b"caps: net");
-    blob.extend_from_slice(&9u16.to_le_bytes());
-    blob.extend_from_slice(b"VMF1");
-    let (m, prog) = envelope(&blob);
-    assert_eq!(m, Some("caps: net"));
-    assert_eq!(prog, b"#!/bin/python3\nprint(1)\n");
-    assert_eq!(envelope(b"\x7fELF"), (None, &b"\x7fELF"[..]));
-    assert_eq!(envelope(b"\x00\x00VMF1"), (Some(""), &b""[..]));
-    assert_eq!(envelope(b"x\xff\xffVMF1"), (Some(""), &b""[..]));
-    assert_eq!(envelope(b"VMF1"), (Some(""), &b""[..]));
-    assert_eq!(envelope(b"#!\xff\xfe\x02\x00VMF1"), (Some(""), &b""[..]));
-}
-
-/// tools/build_initfs.py `envelope`, byte for byte.
-fn wrap(program: &[u8], manifest: &str) -> Vec<u8> {
-    let mut b = program.to_vec();
-    b.extend_from_slice(manifest.as_bytes());
-    b.extend_from_slice(&(manifest.len() as u16).to_le_bytes());
-    b.extend_from_slice(b"VMF1");
-    b
-}
-
-#[test]
-fn installs_get_back_the_program_exactly() {
-    // appstore.rs splits at install and at every load: the program, not its tail.
-    let python = b"#!/bin/python3\nimport violet\nviolet.beep()\n".to_vec();
-    let mut elf = b"\x7fELF\x01\x01\x01".to_vec();
-    elf.extend((0..5000u32).map(|n| (n * 7) as u8));
-    for program in [python, elf] {
-        for manifest in ["caps: audio-out\n", "", "caps: net mic camera audio-out hci\n"] {
-            let (m, p) = split_manifest(wrap(&program, manifest));
-            assert_eq!(m, manifest);
-            assert_eq!(p, program, "{manifest:?}");
-        }
-        // No manifest: the program as it is.
-        assert_eq!(split_manifest(program.clone()), (String::new(), program.clone()));
-    }
-    // Damaged: nothing runs.
-    assert_eq!(split_manifest(b"#!x\xff\xfe\x02\x00VMF1".to_vec()).1, b"");
-}
-
-#[test]
 fn devices_and_commands() {
     assert_eq!(device_cap("/dev/violet/screen"), Ok(None));
     assert_eq!(device_cap("/dev/violet/events"), Ok(None));
