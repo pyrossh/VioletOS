@@ -81,9 +81,9 @@ impl Board<'_> {
         match abi ^ ARCH {
             2 => id == RUNTIME,
             1 => id != RUNTIME,
-            // 128 or 192 KiB of private memory.
-            3 | 4 => self.moto && id == RADIO,
-            5 => self.wlan_loader && id == RADIO,
+            // Radio's say how much private memory it has (`radio_memory` of the board's supervisor).
+            3 | 4 | 7 => self.moto && id == RADIO,
+            5 | 8 => self.wlan_loader && id == RADIO,
             6 => self.moto && id == TOUCH,
             _ => false,
         }
@@ -430,7 +430,7 @@ mod tests {
             assert_eq!(good(&simple(id, 1), &PLAY), known, "{id}");
         }
         assert!(good(&simple(USB_DIAG, 1), &PURE));
-        for (id, abi, on_play, on_pure) in [(RUNTIME, 1, false, false), (AUDIO, 2, false, false), (AUDIO, 0, false, false), (RADIO, 3, false, true), (RADIO, 4, false, true), (RADIO, 5, true, false), (AUDIO, 5, false, false)] {
+        for (id, abi, on_play, on_pure) in [(RUNTIME, 1, false, false), (AUDIO, 2, false, false), (AUDIO, 0, false, false), (RADIO, 3, false, true), (RADIO, 4, false, true), (RADIO, 5, true, false), (RADIO, 7, false, true), (RADIO, 8, true, false), (AUDIO, 5, false, false), (AUDIO, 7, false, false)] {
             let p = record(id, abi, 0x1000, &[1; 5000], 1);
             assert_eq!((good(&p, &PLAY), good(&p, &PURE)), (on_play, on_pure), "component {id}, ABI {abi}");
         }

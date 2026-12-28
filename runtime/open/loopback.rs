@@ -19,7 +19,7 @@
 //! - a listener keeps at most its backlog (`MAX_BACKLOG`) waiting; a connect
 //!   past that is refused (ECONNREFUSED).
 //! Ports below 1024 are the system's (EACCES); a port 0 bind takes one of
-//! the ephemeral range in rotation (above lwIP's own local ports, lwipopts.h).
+//! the ephemeral range in rotation (above Radio's own, services/radio/ip/streams.rs `PORTS`).
 //!
 //! Between apps: a connection or datagram reaches only a socket of the same
 //! app, unless the receiving app's manifest says `serve: apps` (`serve_words`);
@@ -51,7 +51,7 @@ pub const SERVE_APPS: u8 = 2;
 /// The longest backlog a listener keeps.
 pub const MAX_BACKLOG: usize = 8;
 /// The first port a port 0 bind may take (IANA's dynamic range).
-/// (The upper half of IANA's dynamic range: lwIP picks its own local ports
+/// (The upper half of IANA's dynamic range: Radio picks its own local ports
 /// from the lower half, so a port given here is never one Radio already uses.)
 pub const EPHEMERAL: u16 = 57344;
 const EAGAIN: i32 = -11;

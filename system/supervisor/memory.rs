@@ -8,6 +8,7 @@ use crate::sel4::{self, first, BootInfo, Cap, Error, Slot, ALL_RIGHTS, CACHED, E
 use core::panic::Location;
 
 pub const PAGE: u64 = 4096;
+pub const LARGE_PAGE: u64 = 0x20_0000;
 /// A megabyte is no frame size on AArch64: a section is 256 pages in consecutive slots.
 pub const SECTION: u64 = 0x10_0000;
 pub const SECTION_PAGES: u64 = SECTION / PAGE;

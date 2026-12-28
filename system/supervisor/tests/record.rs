@@ -279,6 +279,8 @@ impl Kernel {
                 eprintln!("{va:#x} is mapped twice in {}: {:#x} and {:#x}", self.of(space), self.objects[self.maps[&(space, va)].object].pa, self.objects[frame.object].pa);
                 return DELETE_FIRST;
             }
+            // Smaller pages are there already.
+            None if bits == 21 && self.tables.contains_key(&(space, 21, va >> 21)) => return DELETE_FIRST,
             _ => {}
         }
         self.slots.get_mut(&on).unwrap().mapped = Some((space, va));
@@ -668,8 +670,8 @@ unsafe fn package(id: u32, kind: u32) -> *const u8 {
     // The packages that have something beside them: the Moto G Pure's touch firmware and radio, the Play's radio.
     let abi = match (kind & 3, id) {
         (1, 4) => 6,
-        (1, 7) => 4,
-        (2, 7) => 5,
+        (1, 7) => 7,
+        (2, 7) => 8,
         _ => 1,
     };
     let at = (&raw mut PACKAGES.0[id as usize]).cast::<u8>();

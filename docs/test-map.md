@@ -79,7 +79,7 @@ These are unit level only: slots.rs, names.rs, loopback.rs and sockaddr.rs run u
 | 300 names get 300 addresses in 198.18.0.0/15; the table is bounded | Host `net::the_resolver_is_bounded_and_a_stale_address_goes_nowhere` |
 | An address whose name was dropped is no host (EHOSTUNREACH); a bad name is refused | Host, same test (`Lookup::Stale`, NXDOMAIN). Dropped: the errno `connect` gives for it (sockets.rs) |
 | One app holds its share of the slots (9 of 32) and then gets EMFILE | Host `net::one_app_holds_its_share_of_the_slots_and_no_more` (also: every app keeps its floor, the system its reserve) |
-| netpeer fetches a page at once beside a connect that never answers; the hanging connect ends in ETIMEDOUT with its slot returned | Host, same test, for the slot table (no call of another app's waits). The timeout itself: `make test-net-lwip` (Radio's sockets.c against lwIP, host). **Dropped**: the timing measured through the relay |
+| netpeer fetches a page at once beside a connect that never answers; the hanging connect ends in ETIMEDOUT with its slot returned | Host, same test, for the slot table (no call of another app's waits). The timeout itself: `sockets.rs` in [services/radio/ip/tests](../services/radio/ip/tests/host.rs) (Radio's shipped network, host). **Dropped**: the timing measured through the relay |
 | A server on the phone's loopback over IPv4, `::1`, `::ffff:127.0.0.1` and the dual-stack wildcard; a refused port; ENETUNREACH for a real IPv6 address | Host, unit level `net::an_app_serves_on_loopback_over_ipv4_and_ipv6` |
 | Only IPv4 answers for a name (AAAA has none); localhost has both | Host `net::only_ipv4_answers_for_a_name` |
 | UDP on loopback with the sender's port | Host `net::udp_on_loopback_goes_only_to_the_socket_bound_to_the_port` |
@@ -160,7 +160,7 @@ Main's app-drawn lock was replaced by the trusted UI's when the branches merged;
 
 ## Kept as they were
 
-These came before the waves, or are host-only, and stay as separate local targets outside the loop: `test-emulator`, `test-isolation`, `test-audio`, `test-open`, `test-memory`, `test-ladybird`, `test-wifi-app`, `test-open-apps`, `test-shield`, `test-shield-unit`, the handset targets, and from wave 1 the host-only `test-net-lwip`, `test-radio-tls`, `test-storage-long`, `test-wpa`, `test-sae`.
+These came before the waves, or are host-only, and stay as separate local targets outside the loop: `test-emulator`, `test-isolation`, `test-audio`, `test-open`, `test-memory`, `test-ladybird`, `test-wifi-app`, `test-open-apps`, `test-shield`, `test-shield-unit`, the handset targets, and from wave 1 the host-only `test-radio-tls`, `test-storage-long`, `test-wpa`, `test-sae`.
 
 `test-packages` and `test-packages-floor` (wave 1, QEMU: a patched, unsigned or foreign-signed Radio must not boot; one below the rollback floor must not boot) are boot-path tests, each with its own staged catalog and image build. They stay local targets **outside the loop**: folding them into test_system.py would add an image build each. What the loop does cover: the refusals themselves, decided by `system/package-manager/verify.rs`, which `make test-unit` tests with the real BearSSL (`test_verify.sh`). What it does not: that supervisor.rs's `valid_package` calls the verifier when it starts a component, acts on its answer and passes the floor. Run `make test-packages test-packages-floor` after changing supervisor.rs's package path.
 

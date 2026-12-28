@@ -1,6 +1,6 @@
 # System WireGuard VPN
 
-The AArch64 Moto G Play 2024 (Fogona) can route ordinary network clients through an image-owned WireGuard service. Its Radio runs the same native lwIP stack used for normal Wi-Fi sockets. The kernel and Open Runtime continue to enforce per-app network permissions.
+The AArch64 Moto G Play 2024 (Fogona) can route ordinary network clients through an image-owned WireGuard service. Its Radio uses the same network stack as for ordinary Wi-Fi sockets ([tunnel.rs](../services/radio/ip/tunnel.rs)). The kernel and Open Runtime continue to enforce per-app network permissions.
 
 ## Configuration
 
@@ -18,7 +18,7 @@ The initial native implementation uses the phone's joined Wi-Fi network for Wire
 
 The Sentinel permits the privileged device `/dev/violet/vpn` only with the image System capability, and the Open Runtime additionally verifies the authenticated `/apps/wireguard` executable and process identity. The network bridge holds a single claim with a monotonically increasing generation and rejects stale or other-owner operations.
 
-The service exchanges framed IP and UDP payloads across the bridge's two packet mailboxes. Radio owns the peer-bound UDP PCB and L3 tunnel interface. The Fogona lwIP route and source hooks, tunnel DNS, and separate physical ingress/egress filters ensure normal socket traffic cannot bypass the tunnel. Protection starts with the route request; it remains when the service closes, is reaped, stops heartbeating, the Wi-Fi link is lost or Radio restarts. The owner must explicitly stop the VPN to restore ordinary routing.
+The service exchanges framed IP and UDP payloads across the bridge's two packet mailboxes. Radio owns the UDP socket bound to the peer and the tunnel's side of the packets. There is one way to the Internet at a time, the tunnel while a VPN is wanted, with the tunnel's own resolver; that and separate physical ingress/egress filters ensure normal socket traffic cannot bypass the tunnel. Protection starts with the route request; it remains when the service closes, is reaped, stops heartbeating, the Wi-Fi link is lost or Radio restarts. The owner must explicitly stop the VPN to restore ordinary routing.
 
 The packet device does not grant ordinary apps raw access or a route bypass. Radio receives only the configured peer's datagrams on the dedicated UDP PCB. WireGuard validates authenticated packets, and both the packet service and network interface validate packet bounds and the local IP address before injection.
 
@@ -26,7 +26,7 @@ The packet device does not grant ordinary apps raw access or a route bypass. Rad
 
 - The network bridge host integration test exercises exclusive claims, malformed requests, packet-sized writes and reads, mailbox backpressure, restart locking and explicit stop.
 - The Sentinel policy host test verifies that the system VPN device and stop command require the image System capability.
-- `make test-net-lwip` exercises the Fogona native VPN path with the repository-pinned lwIP, including DNS, stale routes, physical ingress and egress, cellular isolation, heartbeat and restart behavior.
+- `make test-unit` exercises the Fogona native VPN path with Radio's shipped network ([tests/tunnel.rs](../services/radio/ip/tests/tunnel.rs)), including DNS, stale routes, physical ingress and egress, cellular isolation, heartbeat and restart behavior.
 - The standalone WireGuard engine test exercises genuine authenticated packets through a connected UDP peer, including replay, tamper, MTU, source/destination checks and device revocation.
 - The carrier-loss engine fixture exercises a temporary `ENETDOWN` with queued output, fresh authentication on the same descriptor, and terminal revocation. The native resolver fixture checks exact claims and sequence, genuine IPv4 DNS bootstrap, stale responses, and refusal to query while protected.
 

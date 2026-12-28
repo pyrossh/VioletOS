@@ -575,6 +575,13 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
         elf = dest / (name + ".elf")
         vpk = dest / (name + ".vpk")
         dep_file = dest / (name + ".d")
+        fogona_radio = bool(radio_objects) and name == "radio"
+        moto_radio = (target == "moto" and name == "radio") or fogona_radio
+        network = []
+        if moto_radio:
+            sys.path.insert(0, str(repo / "services/radio"))
+            from build_ip import flags as ip_flags
+            network = ip_flags(repo, rustc, "--target=" + violet_arch.rust_target(), "-Cpanic=abort", "-Copt-level=z", "-Ccodegen-units=1")
         rustc_cmd = [
             rustc,
             "--edition=2021",
@@ -632,7 +639,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             *(["--cfg", "qemu_board"] if target=="qemu" and name in ("open", "display") else []),
             *(["--cfg", "qemu_vaud"] if target == "qemu" and name == "audio" else []),
             *(["--cfg", "wide_sockets"] if target == "moto" and name == "net" else []),
-            *(["--cfg", "fogona_wide_sockets"] if target == "fogona" and name == "net" else []),
+            *(["--cfg", "fogona_wide_sockets"] if (target == "fogona" and name == "net") or fogona_radio else []),
             *(["--cfg", "display_overlay"] if target == "moto" and name == "display"
               and env_snapshot.get("VIOLET_DISPLAY_OVERLAY") != "0" else []),
             *(["--cfg", "sentinel_fault"] if name == "open" and env_snapshot.get("VIOLET_SENTINEL_FAULT") == "1" else []),
@@ -658,16 +665,15 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             *(["--cfg", "slot_mark"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "emmc_dma"] if target == "moto" and name == "storage" else []),
             *(["--cfg", "disk_reports_aes"] if target in ("moto", "fogona", "pixel") and name == "storage" else []),
+            *network,
             *rust_remap,
             f"--emit=dep-info={dep_file},link",
             crate,
             "-o",
             lib,
         ]
-        fogona_radio = bool(radio_objects) and name == "radio"
-        moto_radio = (target == "moto" and name == "radio") or fogona_radio
         version = int(test_versions.get(name, item.get("version", 1)))
-        abi = radio_abi(5 if fogona_radio else 4) if moto_radio else package_abi(item["id"])
+        abi = radio_abi(8 if fogona_radio else 7) if moto_radio else package_abi(item["id"])
         if target == "moto" and name == "touch":
             abi = TOUCH_ASSETS_ABI
         extra_hashes = []
@@ -689,7 +695,7 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             extra_hashes.append(cas.sha256_file(repo / "services/radio/build_tls.py"))
         link_script_text = (
             COMPONENT_SCRIPT.replace(".bss (NOLOAD)", ". = 0x02800000; .bss (NOLOAD)")
-            + f'\nASSERT(SIZEOF(.bss) <= {(0x100000 if fogona_radio else 0x30000):#x}, "Radio private RAM exceeded")\n'
+            + f'\nASSERT(SIZEOF(.bss) <= {(0xc00000 if fogona_radio else 0x400000):#x}, "Radio private RAM exceeded")\n'
         ) if moto_radio else COMPONENT_SCRIPT
         pub_hex = package_signer.keys[package_signer.key_id].hex()
         comp_digest = hashlib.sha256(json.dumps({
@@ -767,11 +773,9 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             if name == "radio" and target == "moto":
                 sys.path.insert(0, str(board))
                 from build_supplicant import objects as supplicant_objects
-                from build_ip import objects as ip_objects
                 sys.path.insert(0, str(repo / "services/radio"))
                 from build_tls import build
                 tls_objects.extend(supplicant_objects(repo, out, common_mapped))
-                tls_objects.extend(ip_objects(repo, out, [*common_mapped, "-DVIOLET_WIDE_SOCKETS"]))
                 tls_objects.extend(build(repo, out, common_mapped))
                 eap_tls = dest / "eap-tls.o"
                 run([*common_mapped, "-I", repo / "build/sel4/bearssl-0.6/inc", "-I", repo / "services/radio/freestanding",

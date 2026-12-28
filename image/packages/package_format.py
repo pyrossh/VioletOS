@@ -104,10 +104,14 @@ def package_abi(identity):
 TOUCH_ASSETS_ABI = 6 | ARCH_ABI
 
 
+# The Moto G Pure's Radio has 128 KiB (3), 192 KiB (4) or 4 MiB (7), the Moto G Play's 1 MiB (5) or 12 MiB (8).
+RADIO_ABIS = (3, 4, 5, 7, 8)
+
+
 def radio_abi(revision):
     """Radio's private-RAM ABIs, as mapped by the matching supervisor."""
-    if revision not in (3, 4, 5):
-        raise ValueError("Radio's ABI is 3, 4 or 5")
+    if revision not in RADIO_ABIS:
+        raise ValueError(f"Radio's ABI is one of {RADIO_ABIS}")
     return revision | ARCH_ABI
 
 
@@ -130,7 +134,7 @@ def inspect(blob, keys=None, target=None):
         magic != b"VPK2"
         or (abi != package_abi(identity)
             and not (identity == 4 and abi == TOUCH_ASSETS_ABI)
-            and not (identity == 7 and abi in (radio_abi(3), radio_abi(4), radio_abi(5))))
+            and not (identity == 7 and abi in map(radio_abi, RADIO_ABIS)))
         or not (1 <= identity <= 8 or 10 <= identity <= 14 or 21 <= identity <= 31)
     ):
         raise ValueError("unsupported package or ABI")

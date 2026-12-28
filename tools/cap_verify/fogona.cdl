@@ -251,7 +251,7 @@ objects {
   ram_radio_0x00200000 = frame (4k)
   ram_radio_0x00201000 = frame (4k)
   ram_radio_0x025f8000 = frame (32k)
-  ram_radio_0x02800000 = frame (1M)
+  ram_radio_0x02800000 = frame (12M)
   ram_runtime_0x00100000 = frame (4k)
   ram_runtime_0x00101000 = frame (8k)
   ram_runtime_0x00138000 = frame (32k)

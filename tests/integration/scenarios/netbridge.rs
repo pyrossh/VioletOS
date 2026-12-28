@@ -170,7 +170,7 @@ fn closing_after_peer_eof_waits_for_ack_or_the_existing_linger_deadline() {
         netlink::close(s);
         assert!(net::in_use(s));
         unsafe {
-            // Radio moved the final bytes from the app ring into lwIP.
+            // Radio took the final bytes from the app ring.
             net::host::word(s, 80).write_volatile(1);
             net::host::word(s, 8).write_volatile(8);
         }

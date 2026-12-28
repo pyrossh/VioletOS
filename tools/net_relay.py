@@ -1,7 +1,7 @@
 """Serve the Open Runtime's socket pages from the Mac, in QEMU.
 
-On the handset, Radio serves these pages with lwIP (targets/moto-g-pure/ip/
-sockets.c). In the emulator this thread does it with the Mac's own sockets:
+On the handset, Radio serves these pages (services/radio/ip/
+sockets.rs). In the emulator this thread does it with the Mac's own sockets:
 each slot's CONNECT opens a host TCP connection, by name or address, and bytes
 move between it and the slot's rings. The layout is in runtime/open/net.rs.
 VIOLET_NET_HOSTS maps names to "host:port" (for tests), e.g.
@@ -38,7 +38,7 @@ Nothing that can wait runs on the relay's own thread: each connect (and each
 name a UDP slot sends to) is dialled on a thread of its own and its result
 taken up on a later pass, so a host that does not answer delays no other slot.
 tools/test_net_relay.py tests this; tools/test_net_layout.py checks the layout
-against net.rs and sockets.c.
+against net.rs and page.rs.
 """
 import errno
 import json
@@ -67,7 +67,7 @@ RINGS_A, FIRST, RINGS_B = 0x5000, 9, 0x43000
 SIZE = RINGS_B + (SLOTS - FIRST) * STRIDE
 IDLE, CONNECTING, OPEN, PEER_CLOSED, FAILED = range(5)
 CMD_CONNECT, CMD_CLOSE, CMD_UDP, CMD_LISTEN, CMD_ACCEPT = range(1, 6)
-# What one listener keeps waiting (sockets.c LISTEN_BACKLOG).
+# What one listener keeps waiting (sockets.rs BACKLOG).
 LISTEN_BACKLOG = 4
 # How long a UDP datagram waits for its name to resolve.
 RESOLVE_SECONDS = 5
@@ -318,7 +318,7 @@ class Relay(threading.Thread):
             return
         wanted = self.word(slot, 6) & 0xFFFF
         if wanted and ("udp", wanted) in self.forwarded:
-            return self.fail(slot, 98)  # EADDRINUSE, as lwIP's udp_bind on a port a slot holds
+            return self.fail(slot, 98)  # EADDRINUSE, as Radio says of a port a slot holds
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             # A port VIOLET_NET_LISTEN maps is the test's, on loopback.

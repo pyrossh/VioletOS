@@ -1,6 +1,6 @@
 //! TCP and UDP for open apps, through pages shared with Radio (on the handset) or with
 //! the emulator's host relay (in QEMU). The layout ("NET2") matches
-//! targets/moto-g-pure/ip/sockets.c and tools/net_relay.py; tools/test_net_layout.py
+//! services/radio/ip/page.rs and tools/net_relay.py; tools/test_net_layout.py
 //! checks that the three agree.
 //!
 //! Page 0: word 0 the magic, word 1 how the server is online, words 2-4 the
@@ -97,8 +97,8 @@ const TX: u32 = 8192;
 #[cfg(fogona_wide_sockets)]
 const TX: u32 = 65536;
 const _: () = assert!(TX & (TX - 1) == 0);
-/// The receive ring, which is also each connection's TCP window in Radio
-/// (lwipopts.h): 256 KiB on Moto G Play 2024 (`fogona_wide_sockets`), 64 KiB
+/// The receive ring, as large as the window of a connection in Radio
+/// (services/radio/ip/mod.rs): 256 KiB on Moto G Play 2024 (`fogona_wide_sockets`), 64 KiB
 /// on Moto G Pure (`wide_sockets`), and 16 KiB elsewhere.
 #[cfg(not(any(wide_sockets, fogona_wide_sockets)))]
 const RX: u32 = 16384;
@@ -113,7 +113,7 @@ const HEADERS: usize = 0x1000;
 const HEADER: usize = 512;
 /// The name field of a header: from byte 64, NUL-terminated.
 const NAME: usize = 256;
-// After the name, Radio publishes whether lwIP still owns outgoing payload.
+// After the name, Radio publishes whether anything sent is not confirmed yet.
 const TX_PENDING: usize = (64 + NAME) / 4;
 /// Rings: the first run of slots, how many it holds, and the second run.
 const RINGS_A: usize = 0x5000;

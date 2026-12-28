@@ -105,7 +105,7 @@ fn numeric(label: &str) -> bool {
 ///
 /// None, too, for a name whose last label is a number ("10.0.0.9",
 /// "167772169", "0x0a000009", "10.9"): no top-level domain is one, and every
-/// form of an IPv4 address that a resolver (lwIP's, a phone's, the Mac's)
+/// form of an IPv4 address that a resolver (a phone's, the Mac's)
 /// takes for the address itself ends in one. Such a "name" would be checked
 /// by the Shield as a name and then dialled as an address.
 pub fn normalise(name: &str) -> Option<String> {

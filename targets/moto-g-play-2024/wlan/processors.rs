@@ -35,7 +35,6 @@ mod modem;
 mod wifi;
 
 pub use modem::network;
-pub use outside::connect;
 pub use wifi::State as Link;
 
 static mut ROOM: driver::Room = driver::Room::NONE;

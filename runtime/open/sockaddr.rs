@@ -5,7 +5,7 @@
 //! AF_INET6 socket works with the IPv6 forms of those addresses: an
 //! IPv4-mapped address (::ffff:a.b.c.d) is that IPv4 address, ::1 is
 //! 127.0.0.1 and :: is the wildcard. Any other IPv6 address has no route
-//! (ENETUNREACH; EADDRNOTAVAIL for bind): Radio's lwIP is built without IPv6.
+//! (ENETUNREACH; EADDRNOTAVAIL for bind): Radio joins no IPv6 network.
 //! Addresses given back to an AF_INET6 socket take the same forms, 127.0.0.1
 //! as ::1. Pure: tested on the host (make test-unit).
 

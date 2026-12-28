@@ -831,7 +831,7 @@ fn failed_direct_switch_reports_the_error_while_the_old_link_is_active() {
 
 #[test]
 fn the_joined_links_addresses_reach_settings_and_no_other_app() {
-    // Radio's answer as ip/client.c station_net_link and the access point's address fill it.
+    // Radio's answer as `station_net_link` (services/radio/ip/exports.rs) and the access point's address fill it.
     let lease: [u8; 19] = [24, 192, 168, 7, 23, 192, 168, 7, 1, 9, 9, 9, 9, 0x02, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e];
     let joined = Rc::new(std::cell::Cell::new(3u32));
     let (radio, with_lease) = (joined.clone(), Rc::new(std::cell::Cell::new(true)));

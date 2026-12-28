@@ -93,30 +93,6 @@ test-memory: setup
 	VIOLET_OPEN_EXTRA_APPS=$(abspath targets/qemu/memory-test-apps) $(PYTHON) tools/build_sel4.py qemu
 	$(PYTHON) targets/qemu/test_memory.py
 
-# Radio's socket code against lwIP itself, on the host (local, not in CI: it
-# needs lwIP's source, which an image build downloads). A second.
-LWIP_SRC ?= build/sel4/lwip-STABLE-2_2_1_RELEASE/src
-# Fogona's native WireGuard packet/routing edge, exercised against the same
-# pinned lwIP including IPv6 (to check the blocked native cellular path).
-.PHONY: test-vpn-lwip
-test-vpn-lwip:
-	@test -f $(LWIP_SRC)/core/tcp.c || { echo "no lwIP source at $(LWIP_SRC): build an image first, or set LWIP_SRC"; exit 1; }
-	@mkdir -p build/tests/netcaps
-	cc -std=gnu11 -O1 -w -DFOGONA_CELL_IPV6 -DVIOLET_FOGONA_WIDE_SOCKETS -DVIOLET_NATIVE_VPN -DVIOLET_VPN_HOST_TEST -DMEM_ALIGNMENT=8 -I targets/moto-g-pure/ip -I $(LWIP_SRC)/include -I $(LWIP_SRC) $(addprefix targets/moto-g-pure/ip/,test/real/test_vpn.c vpn_netif.c cell_netif.c clat464.c dns_ext.c) $(addprefix $(LWIP_SRC)/core/,init.c def.c inet_chksum.c ip.c mem.c memp.c netif.c pbuf.c sys.c tcp.c tcp_in.c tcp_out.c timeouts.c udp.c ipv4/acd.c ipv4/dhcp.c ipv4/etharp.c ipv4/icmp.c ipv4/ip4.c ipv4/ip4_addr.c ipv6/icmp6.c ipv6/ip6.c ipv6/ip6_addr.c ipv6/ip6_frag.c ipv6/inet6.c ipv6/nd6.c) $(LWIP_SRC)/netif/ethernet.c -o build/tests/netcaps/vpn_lwip
-	build/tests/netcaps/vpn_lwip
-	build/tests/netcaps/vpn_lwip restart
-
-.PHONY: test-net-lwip
-test-net-lwip: test-vpn-lwip
-	@test -f $(LWIP_SRC)/core/tcp.c || { echo "no lwIP source at $(LWIP_SRC): build an image first, or set LWIP_SRC"; exit 1; }
-	@mkdir -p build/tests/netcaps
-	cc -std=gnu11 -O1 -w -I targets/moto-g-pure/ip/test/real -I targets/moto-g-pure/ip -I $(LWIP_SRC)/include targets/moto-g-pure/ip/test/real/test_lwip.c $(addprefix $(LWIP_SRC)/core/,def.c dns.c inet_chksum.c init.c ip.c mem.c memp.c netif.c pbuf.c tcp.c tcp_in.c tcp_out.c timeouts.c udp.c ipv4/acd.c ipv4/dhcp.c ipv4/etharp.c ipv4/icmp.c ipv4/ip4.c ipv4/ip4_addr.c) $(LWIP_SRC)/netif/ethernet.c -o build/tests/netcaps/sockets_lwip
-	build/tests/netcaps/sockets_lwip
-	cc -DVIOLET_WIDE_SOCKETS -std=gnu11 -O1 -w -I targets/moto-g-pure/ip/test/real -I targets/moto-g-pure/ip -I $(LWIP_SRC)/include targets/moto-g-pure/ip/test/real/test_lwip.c $(addprefix $(LWIP_SRC)/core/,def.c dns.c inet_chksum.c init.c ip.c mem.c memp.c netif.c pbuf.c tcp.c tcp_in.c tcp_out.c timeouts.c udp.c ipv4/acd.c ipv4/dhcp.c ipv4/etharp.c ipv4/icmp.c ipv4/ip4.c ipv4/ip4_addr.c) $(LWIP_SRC)/netif/ethernet.c -o build/tests/netcaps/sockets_lwip_wide
-	build/tests/netcaps/sockets_lwip_wide
-	cc -DVIOLET_WIDE_SOCKETS -DVIOLET_FOGONA_WIDE_SOCKETS -std=gnu11 -O1 -w -I targets/moto-g-pure/ip/test/real -I targets/moto-g-pure/ip -I $(LWIP_SRC)/include targets/moto-g-pure/ip/test/real/test_lwip.c $(addprefix $(LWIP_SRC)/core/,def.c dns.c inet_chksum.c init.c ip.c mem.c memp.c netif.c pbuf.c tcp.c tcp_in.c tcp_out.c timeouts.c udp.c ipv4/acd.c ipv4/dhcp.c ipv4/etharp.c ipv4/icmp.c ipv4/ip4.c ipv4/ip4_addr.c) $(LWIP_SRC)/netif/ethernet.c -o build/tests/netcaps/sockets_lwip_fogona
-	build/tests/netcaps/sockets_lwip_fogona
-
 # Radio's TLS client against a TLS server on this Mac's loopback (local, not in
 # CI: it needs BearSSL's source, which an image build downloads). Seconds.
 .PHONY: test-radio-tls
@@ -268,9 +244,10 @@ test-sae: build/sel4/$(HOSTAP)/src/rsn_supp/wpa.c
 	"$(HOST_RUSTC)" --edition=2021 --test -O --cfg hostap targets/moto-g-pure/test_sae.rs -L build/tests/bt-wifi/sae-hostap -l static=saeref -L $(OPENSSL_PREFIX)/lib -l crypto -o build/tests/bt-wifi/sae-hostap/sae
 	build/tests/bt-wifi/sae-hostap/sae
 
+# Radio's network and TLS client on the Internet, over libslirp (Homebrew's; BearSSL's source comes with an image build). Seconds.
 .PHONY: test-moto-ip-live
-test-moto-ip-live: moto
-	$(PYTHON) targets/moto-g-pure/test_ip_live.py
+test-moto-ip-live:
+	HOST_RUSTC="$(HOST_RUSTC)" python3 services/radio/test_ip_live.py
 
 # A Mac bitchat peer for over-the-air tests of apps/open/bitchat. macOS keeps
 # its Bluetooth grant across rebuilds while it is signed with one identity:

@@ -443,7 +443,7 @@ def main(use_window=False):
             until("the datagram arrives", lambda: app.word(24, 9) != 0)
             frame = app.read(24)
             assert struct.unpack_from("<HIHB", frame)[1:3] == (loopback, udp.getsockname()[1]) and frame[9:] == b"to the bound port"
-            # A port a slot holds is refused to another, as lwIP refuses it.
+            # A port a slot holds is refused to another, as Radio refuses it.
             as_owner(26, 8, net_relay.CMD_UDP, port=5353)
             until("the second bind fails", lambda: app.state(26) == net_relay.FAILED)
             assert app.word(26, 4) == 98

@@ -30,7 +30,7 @@ pub trait AudioService {
     fn set_volume(&mut self, level: u32);
 }
 
-/// `services/radio`: open Wi-Fi + TCP/UDP/DNS sockets over lwIP (no URL allowlists).
+/// `services/radio`: open Wi-Fi + TCP/UDP/DNS sockets (`ip/`, no URL allowlists).
 pub trait RadioNetService {
     fn socket_open(&mut self, app_id: u32, tcp: bool) -> Result<u32, ServiceErr>;
     fn dns_resolve(&mut self, hostname: &str) -> Result<[u8; 4], ServiceErr>;

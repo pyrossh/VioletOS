@@ -195,11 +195,11 @@ class Format(unittest.TestCase):
         for identity, size in [(7, 0x81000), (4, 0x81000), (1, 0x3F000), (3, 0x39000), (24, 0xC1000)]:
             with self.assertRaises(ValueError):
                 inspect(self.keys.dev.sign(unsigned(identity, size=size), 1))
-        # A handset's Radio is ABI 3 (128 KiB of private RAM), 4 (192 KiB) or 5 (1 MiB); nothing else is.
+        # A handset's Radio has an ABI for how much private RAM it needs; nothing else has.
         arch = package_format.ARCH_ABI
-        for abi in (3, 4, 5):
+        for abi in (3, 4, 5, 7, 8):
             self.assertEqual(inspect(self.keys.dev.sign(unsigned(7, abi=abi | arch), 1)), 7)
-        for identity, abi in [(7, 2), (7, 6), (6, 3), (6, 4), (6, 5), (24, 4)]:
+        for identity, abi in [(7, 2), (7, 6), (7, 9), (6, 3), (6, 4), (6, 5), (6, 7), (24, 4), (24, 8)]:
             with self.assertRaisesRegex(ValueError, "unsupported package or ABI"):
                 inspect(self.keys.dev.sign(unsigned(identity, abi=abi | arch), 1))
 
@@ -248,7 +248,7 @@ class Format(unittest.TestCase):
     def test_only_64_bit_packages_are_taken(self):
         # 0x64 in the ABI word's top byte, as the supervisor's package.rs and catalog.rs have it (ARCH).
         self.assertEqual([package_format.package_abi(i) for i in (1, 3, 7)], [0x64000001, 0x64000002, 0x64000001])
-        self.assertEqual([package_format.radio_abi(r) for r in (3, 4, 5)], [0x64000003, 0x64000004, 0x64000005])
+        self.assertEqual([package_format.radio_abi(r) for r in (3, 4, 5, 7, 8)], [0x64000003, 0x64000004, 0x64000005, 0x64000007, 0x64000008])
         for source in ("system/supervisor/package.rs", "system/package-manager/catalog.rs"):
             self.assertIn("const ARCH: u32 = 0x6400_0000;", (REPO / source).read_text())
         with self.assertRaises(ValueError):

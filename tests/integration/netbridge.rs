@@ -73,7 +73,7 @@ pub fn ask(op: u32, owner: u32, value: u32, arg: u32, w: &[u32]) -> Message {
     netlink::host::with(|l| l.call(proto::request(op, owner, value, arg, w)))
 }
 
-/// Radio's side of the pages: what lwIP (sockets.c) or the emulator's relay does.
+/// Radio's side of the pages: what services/radio/ip or the emulator's relay does.
 pub mod radio {
     use super::net;
     const TX: u32 = 8192;

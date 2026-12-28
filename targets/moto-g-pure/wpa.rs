@@ -298,8 +298,8 @@ extern "C" {
 }
 static mut DEVICE: *mut Axi = core::ptr::null_mut();
 static mut LINK_ERROR: bool = false;
-/// Transmit failures in a row. One full TX ring is not a dead link: lwIP
-/// retransmits. Only a run of them (or a deauthentication) ends the link.
+/// Transmit failures in a row. One full TX ring is not a dead link: TCP
+/// sends again. Only a run of them (or a deauthentication) ends the link.
 static mut TX_FAILURES: u32 = 0;
 const TX_FAILURE_LIMIT: u32 = 32;
 /// What the last join_ip saw (radio.rs records it on a stage-53 failure):

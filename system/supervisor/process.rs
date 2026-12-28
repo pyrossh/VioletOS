@@ -2,7 +2,7 @@
 //! image. The supervisor alone holds them; a process gets what it needs by name (`grant`).
 
 use crate::layout::*;
-use crate::memory::{check, own, place, Memory, PAGE, SECTION, SECTION_PAGES, SHARED};
+use crate::memory::{check, own, place, Memory, LARGE_PAGE, PAGE, SECTION, SECTION_PAGES, SHARED};
 use crate::package::Package;
 use crate::sel4::{self, first, Cap, Slot, ALL_RIGHTS, CACHED, GRANT_REPLY, READ, WORD_BITS, WRITE};
 use crate::{board::Board, hooks::Hooks, timekeeper, Supervisor};
@@ -128,9 +128,14 @@ impl Supervisor {
             p.frames[((va - BASE) / PAGE) as usize] = frame;
         }
     }
-    /// `bytes` of zeroed memory of a process's own.
+    /// `bytes` of zeroed memory of a process's own, in pages of 2 MiB as far as it goes.
     pub fn private(&mut self, id: usize, va: u64, bytes: u64) {
-        for off in (0..bytes).step_by(PAGE as usize) {
+        let large = bytes / LARGE_PAGE * LARGE_PAGE;
+        for off in (0..large).step_by(LARGE_PAGE as usize) {
+            let frame = self.memory.create(sel4::OBJECT_LARGE_PAGE);
+            self.memory.map(frame, self.processes[id].space, va + off, ALL_RIGHTS_PRIVATE, SHARED);
+        }
+        for off in (large..bytes).step_by(PAGE as usize) {
             self.private_page(id, va + off, &[], false);
         }
     }

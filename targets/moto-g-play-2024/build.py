@@ -539,10 +539,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     if wlan_firmware is not None:
         sys.path.insert(0, str(REPO / "targets/moto-g-pure"))
         from build_supplicant import objects as supplicant_objects
-        from build_ip import objects as ip_objects
         radio_objects.extend(supplicant_objects(REPO, out, common))
-        # Wide socket rings (runtime/open/net.rs `fogona_wide_sockets`, supervisor.rs).
-        radio_objects.extend(ip_objects(REPO, out, [*common, "-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS"]))
         sys.path.insert(0, str(REPO / "services/radio"))
         from build_tls import build as radio_tls
         radio_objects.extend(radio_tls(REPO, out, common))

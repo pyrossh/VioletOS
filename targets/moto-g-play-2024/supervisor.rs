@@ -332,7 +332,14 @@ impl Hooks for Board {
         &RULES
     }
     fn radio_memory(package: Package) -> u64 {
-        if cfg!(fogona_wlan) && package.abi() == 5 | ARCH { 0x10_0000 } else { 0 }
+        const ONE: u32 = 5 | ARCH;
+        // With a window of its own for each connection (services/radio/ip/mod.rs `PLAY`).
+        const WINDOWS: u32 = 8 | ARCH;
+        match package.abi() {
+            ONE if cfg!(fogona_wlan) => 0x10_0000,
+            WINDOWS if cfg!(fogona_wlan) => 0xc0_0000,
+            _ => 0,
+        }
     }
 
     // ---- Wiring ----

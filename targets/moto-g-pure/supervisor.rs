@@ -572,9 +572,12 @@ impl Hooks for Board {
     fn radio_memory(package: Package) -> u64 {
         const ONE: u32 = 3 | ARCH;
         const LARGER: u32 = 4 | ARCH;
+        // With a window of its own for each connection (services/radio/ip/mod.rs `PURE`).
+        const WINDOWS: u32 = 7 | ARCH;
         match package.abi() {
             ONE => 0x2_0000,
             LARGER => 0x3_0000,
+            WINDOWS => 0x40_0000,
             _ => 0,
         }
     }

@@ -33,10 +33,10 @@ extern "C" {
     fn station_net_join_step() -> i32;
     fn station_net_close();
     fn station_net_has_address() -> i32;
-    // The joined link's addresses (ip/client.c; runtime/protocol.rs PROFILE_LINK).
+    // The joined link's addresses (services/radio/ip; runtime/protocol.rs PROFILE_LINK).
     fn station_net_link(out: *mut u8) -> i32;
     fn station_net_poll();
-    // Frames the last station_net_poll took (ip/client.c).
+    // Frames the last station_net_poll took.
     fn station_net_frames() -> u32;
     fn yield_cpu();
     fn station_net_uuid(out: *mut u8) -> i32;
@@ -51,7 +51,7 @@ extern "C" {
     fn cell_netif_tx_frames() -> u32;
     fn open_sockets_active() -> u32;
     fn cell_netif_active_ipv4_host() -> u32;
-    fn cell_netif_get_clat_cfg(out: *mut Clat464Cfg);
+    fn cell_netif_translator(out: *mut u8) -> u32;
 }
 
 #[repr(C)]
@@ -77,20 +77,6 @@ struct CellBearerCfg {
     v6_dns1: [u8; 16],
     v6_dns2: [u8; 16],
     pco_nat64_prefix: [u8; 16],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Clat464Cfg {
-    active: u8,
-    prefix_len: u8,
-    shared_src_v6: u8,
-    pad0: u8,
-    nat64_prefix: [u8; 16],
-    src_v6: [u8; 16],
-    src_v4_be: u32,
-    mtu: u16,
-    pad1: u16,
 }
 
 fn c_zero_init<T>() -> T {
@@ -412,18 +398,16 @@ impl Radio {
                 r
             }
             4 => {
-                let mut clat: Clat464Cfg = c_zero_init();
-                unsafe { cell_netif_get_clat_cfg(&mut clat) };
-                let v = u32::from(clat.active)
-                    | (u32::from(clat.prefix_len) << 8)
-                    | (u32::from(clat.shared_src_v6) << 16);
-                let mut r = Message::result(v).with_arg(clat.src_v4_be);
-                if clat.active != 0 {
-                    r.data[0..16].copy_from_slice(&clat.nat64_prefix);
+                // The network's translator to IPv4, and the phone's address there.
+                let mut ends = [0; 32];
+                let v = unsafe { cell_netif_translator(ends.as_mut_ptr()) };
+                let mut r = Message::result(v);
+                if v == 0 {
+                    ends[..12].copy_from_slice(&st.v6.nat64.unwrap_or_default());
                 } else {
-                    r.data[0..12].copy_from_slice(&st.v6.nat64.unwrap_or_default());
+                    r.arg = unsafe { cell_netif_active_ipv4_host() };
                 }
-                r.data[16..32].copy_from_slice(&clat.src_v6);
+                r.data[..32].copy_from_slice(&ends);
                 put(&mut r.tail, st.operator.get(), 24);
                 r
             }
@@ -784,7 +768,6 @@ impl ActiveBurstGate {
 pub fn run() -> ! {
     let ready = DRIVER.prepare();
     report::stage(1);
-    processors::connect();
     let available = ready && DRIVER.start();
     if available {
         report::stage(2);

@@ -4,7 +4,7 @@
 //! for their answer (the network bridge, Bluetooth, Display, Files, Touch), Power and this
 //! supervisor (a sleep parks every other core and makes its steps on core 0,
 //! targets/moto-g-pure/sleep.rs). Storage and Radio work on their own: Storage's write-back,
-//! with XTS-AES and the integrity tags, and Radio's lwIP and Wi-Fi. At 100 on core 0 they ran
+//! with XTS-AES and the integrity tags, and Radio's network and Wi-Fi. At 100 on core 0 they ran
 //! only when the loop let them, so while an app kept the loop busy (a browser's 3,000 calls a
 //! second) the requests the loop was waiting for queued behind it.
 //!

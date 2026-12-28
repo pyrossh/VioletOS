@@ -9,7 +9,7 @@
 ## Design
 
 ```
-VioletOS app ─▶ Radio (lwIP TCP + BearSSL TLS) ─▶ VioletOS hotspot (WPA2) ─▶ iPhone app ─▶ cellular ─▶ Internet
+VioletOS app ─▶ Radio (TCP + BearSSL TLS) ─▶ VioletOS hotspot (WPA2) ─▶ iPhone app ─▶ cellular ─▶ Internet
 ```
 
 **VioletOS (Radio).**

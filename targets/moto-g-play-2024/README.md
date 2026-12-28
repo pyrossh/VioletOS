@@ -378,7 +378,7 @@ station parser and hostap supplicant.
 The build with WLAN firmware adds the Settings scan and WPA2 join path. The loader snapshots modem EFS, stages the signed image, and installs the
 WLAN DMA mapping. The supervisor requests authentication and releases the
 modem from reset once the kernel interrupt controller and Radio mappings are ready. The Radio process serves the modem and
-drives the WLAN queues, and reports a connection after lwIP acquires a DHCP
+drives the WLAN queues, and reports a connection after Radio acquires a DHCP
 lease. This path requires WPA2-Personal with CCMP and without mandatory
 management frame protection.
 
@@ -451,7 +451,7 @@ sent once when capacity returns.
 
 ### Wi-Fi throughput
 
-Measured on November 30, 2026 on ZY22N3S4JG (RAM trials with `fastboot boot`), a few meters from a dual-band WPA2 router whose 5 GHz radio sits on DFS channel 132: Radio itself downloaded 20 MB three times over one lwIP connection from a server on a Mac on the same network, which timed the transfers and read macOS's TCP_CONNECTION_INFO (a measurement-only build, not in the tree).
+Measured on November 30, 2026 on ZY22N3S4JG (RAM trials with `fastboot boot`), a few meters from a dual-band WPA2 router whose 5 GHz radio sits on DFS channel 132: Radio itself downloaded 20 MB three times over one connection (lwIP's, which Radio then used) from a server on a Mac on the same network, which timed the transfers and read macOS's TCP_CONNECTION_INFO (a measurement-only build, not in the tree).
 
 | Build | Download | Round trip | Retransmitted |
 | --- | --- | --- | --- |
@@ -461,7 +461,7 @@ Measured on November 30, 2026 on ZY22N3S4JG (RAM trials with `fastboot boot`), a
 
 - **Band.** The WMI scan ([commands.rs](wifi/commands.rs)) listens on DFS channels 52-64 and 100-144 as well (passive, DFS-flagged), Settings lists a network's 5 GHz row first, and a network saved on its 2.4 GHz radio is joined on a 5 GHz one with the same name and security ([scan.rs](wlan/scan.rs) `faster`).
 - **Receive path.** Taking a frame no longer naps 1 ms when the queue is empty (it did after every batch of frames), Radio's loop naps only when a pass took no frames ([service.rs](wlan/service.rs)), and the queue of received Ethernet frames holds 32 instead of 8 ([frames.rs](wifi/frames.rs)): one HTT indication carries many, and past the queue they were dropped and resent.
-- **Window.** Open apps' sockets have 64 KiB receive rings here too (`wide_sockets` in [net.rs](../../runtime/open/net.rs), `VIOLET_WIDE_SOCKETS` for Radio's [sockets.c](../moto-g-pure/ip/sockets.c) and lwIP's window). The 0x24d000-byte region sits in clean DRAM at `0xc4000000` (`FG_PA_NET`, below the scratch region), mapped by the first rows of `fg_ram_devices`, and the [loader](loader/main.rs) zeroes it at every boot so no slot of an earlier boot survives. With it the round trip grows to 10-15 ms with no loss: frames now queue in Radio's own receive path rather than on the air.
+- **Window.** Open apps' sockets have 256 KiB receive rings here (`fogona_wide_sockets` in [net.rs](../../runtime/open/net.rs), `PLAY` in Radio's [page.rs](../../services/radio/ip/page.rs)); when this was measured they had 64 KiB, as on the Moto G Pure. The region sits in clean DRAM at `0xc4000000` (`FG_PA_NET`, below the scratch region), mapped by the first rows of `fg_ram_devices`, and the [loader](loader/main.rs) zeroes it at every boot so no slot of an earlier boot survives. With it the round trip grows to 10-15 ms with no loss: frames now queue in Radio's own receive path rather than on the air.
 - **802.11n** (HT20 in the vdev's channel and the peer's WMI_PEER_ASSOC: QoS and HT flags, MCS 0-7, the short guard interval, values from Linux's ath10k) was tried at both windows: 21.7-23.8 Mbps at 16 KiB and 36.7-37.0 Mbps at 64 KiB, below legacy rates each time, so it is not in this build. The firmware handles block-ack sessions itself.
 
 ### Kernel console freeze

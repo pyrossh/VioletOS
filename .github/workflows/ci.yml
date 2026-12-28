@@ -56,7 +56,7 @@ jobs:
             build/tests/runtime-verify
             build/sel4/downloads
             build/downloads
-          key: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('apps/Cargo.lock', 'apps/Cargo.toml', 'runtime/verify/Cargo.lock', 'tests/formal/Cargo.toml') }}
+          key: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('apps/Cargo.lock', 'apps/Cargo.toml', 'runtime/verify/Cargo.lock', 'tests/formal/Cargo.toml', 'services/radio/build_ip.py') }}
           restore-keys: host-tests-${{ runner.os }}-${{ steps.toolchain.outputs.rustc }}-
       # What the TLA+ checker said of each model, by what it was asked: only a changed model is
       # checked again (a minute and a half for all of them); the shipped code is compared every time.

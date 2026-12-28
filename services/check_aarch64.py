@@ -11,7 +11,7 @@ What it proves, in seconds and without a kernel build or an emulator:
 2. C. What is still C in QEMU's packages (BearSSL and Radio's TLS client) compiles
    with clang for aarch64-none-elf. This and what follows are skipped, with a note,
    when the kernel's build directory (build/sel4/qemu64, made by `make kernel`) is absent.
-3. Link. Each package (but the Moto's Radio, whose firmware tools are not here) links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
+3. Link. Each package (but the handsets' Radio, whose firmware tools are not here) links at 0x100000 with component.ld, its .text starts there, and its image fits the package window
    the supervisor gives that identity (package_format.package_window).
 4. Supervisors. system/supervisor/supervisor.rs compiles for every board, with the
    options its image build passes, and links with the rest of the root task. The
@@ -133,7 +133,7 @@ def generated(out):
 OTHER_TOUCH = {"moto-g-play-2024": "fogona_board", "pixel-10a": "pixel_board"}
 
 
-def crates(target, out, with_open):
+def crates(tool, target, out, with_open):
     """(name, identity, crate text, rustc flags) for each component: build.py's table."""
     board = REPO / "targets" / ("moto-g-pure" if target == "moto" else "qemu")
     scripts = {
@@ -241,6 +241,13 @@ def crates(target, out, with_open):
             flags += ["--cfg", "device_root_key"]
         if target == "moto" and name == "storage":
             flags += ["--cfg", "boot_trace", "--cfg", "package_catalog", "--cfg", "disk_root_key"]
+        if name == "radio" and target == "moto":
+            # Either handset's, with the network stack.
+            sys.path.insert(0, str(REPO / "services/radio"))
+            from build_ip import flags as ip_flags
+            flags = ["-Copt-level=z", *flags[1:], *ip_flags(REPO, tool, "--target=" + TARGET, "-Cpanic=abort", "-Copt-level=z", "-Ccodegen-units=1")]
+            play = crate({**modules, "process": REPO / "targets/moto-g-play-2024/radio.rs"})
+            result.append(("radio-play", item["id"], play, [*flags, "--cfg", "fogona_wlan", "--cfg", "fogona_wide_sockets"]))
         result.append((name, item["id"], text, flags))
         if name == "touch" and target == "qemu":
             # The boards whose images need files that are not here have drivers of their own.
@@ -450,7 +457,7 @@ def main():
         out = OUT / target
         out.mkdir(parents=True, exist_ok=True)
         env = generated(out)
-        table = crates(target, out, options.open)
+        table = crates(tool, target, out, options.open)
         expected = {c[0] for c in table}
         for old_a in out.glob("*.a"):
             if old_a.stem not in expected:
@@ -498,7 +505,7 @@ def main():
                 for target, (folder, crate_table) in target_data.items():
                     write_if_changed(folder / "component.ld", LINK_SCRIPT.encode())
                     link_items += [(target, folder, n, i) for n, i, _, _ in crate_table
-                                   if (folder / (n + ".a")).exists() and (target, n) != ("moto", "radio")]
+                                   if (folder / (n + ".a")).exists() and not (target == "moto" and n.startswith("radio"))]
                 with ThreadPoolExecutor(min(len(link_items), os.cpu_count() or 4)) as pool:
                     verdicts = list(pool.map(
                         lambda item: (f"{item[0]} {item[2]}", link(cc, item[1], item[2], item[3], sets[item[0]][0], sets[item[0]][1].get(item[2], []))),

@@ -27,8 +27,11 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Callable
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "services/radio"))
+import build_ip
 REPO_REAL = REPO.resolve()
 HOST_SYSTEM = os.uname().sysname
 IGNORED_ENV_KEYS = frozenset({
@@ -53,7 +56,7 @@ COMPILER_ENV_KEYS = (
 NOT_HOST_TESTS = (
     "targets/qemu/",  # boot QEMU; their own make targets run them (test-system, test-open, ...)
     "targets/moto-g-pure/test_boot.py",  # boots the handset image in QEMU (make test-moto-ui, test-moto-diagnostics)
-    "targets/moto-g-pure/test_ip_live.py",  # the handset's IP stack in QEMU (make test-moto-ip-live)
+    "services/radio/test_ip_live.py",  # Radio's network on the Internet, through libslirp (make test-moto-ip-live)
     "targets/moto-g-pure/test_supplicant.py",  # needs hostap's sources, a download (make test-wpa)
     "system/package-manager/test_signed_boot.py",  # boots QEMU (make test-packages)
     "services/radio/test_tls.py",  # needs BearSSL's source from an image build (make test-radio-tls)
@@ -1053,15 +1056,15 @@ def report_failure(name: str, seconds: float, out: str) -> None:
 
 def add_rustc_test(
     dag: DAGRunner, cas: CompileCAS, rustc_bin: Path, cc_bin: str,
-    name: str, src: Path, out_bin: Path, extra_flags: list[str] | None = None,
+    name: str, src: Path, out_bin: Path, extra_flags: list[str] | Callable[[], list[str]] | None = None,
     run_args: list[str] | None = None, env_builder=None, deps: list[str] | None = None,
     priority: int = 20, compile_only: bool = False,
 ) -> None:
-    """Register compile + run node(s) for a standalone rustc test."""
-    flags = ["--edition=2021", "--test", "-O", *(extra_flags or [])]
+    """Register compile + run node(s) for a standalone rustc test; a function for `extra_flags` is called when it is compiled."""
     comp_name = f"compile:{name}"
 
     def do_compile() -> tuple[bool, str]:
+        flags = ["--edition=2021", "--test", "-O", *((extra_flags() if callable(extra_flags) else extra_flags) or [])]
         extra_env = env_builder() if env_builder else None
         ok, err, hit = cas.compile_rustc(
             rustc_bin, [*flags, str(src)], out_bin, cwd=REPO,
@@ -1584,6 +1587,13 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
             dag, cas, rustc_bin, cc_bin, name, REPO / src, REPO / outp,
             extra_flags=flags, run_args=rargs, deps=d, priority=prio,
         )
+    # Radio's network (services/radio/ip), with the library it is over compiled the same way.
+    def network() -> list[str]:
+        checks = "-Cdebug-assertions=on"
+        return [checks, *build_ip.flags(REPO, rustc_bin, "-O", checks)]
+
+    add_rustc_test(dag, cas, rustc_bin, cc_bin, "radio_ip", REPO / "services/radio/ip/tests/host.rs", REPO / "build/tests/radio-ip",
+                   extra_flags=network, priority=10)
     # test_history uses `--edition=2021 --test` (exact match to Makefile:349).
     dag.add(
         "compile:test_history",
@@ -1601,11 +1611,7 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
 
     # --- All standalone C unit tests ---
     sys_c_flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra"]
-    sock_flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", "targets/moto-g-pure/ip/test"]
     c_tests: list[tuple[str, list[str], str, list[str]]] = [
-        ("sockets_c", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c", sock_flags),
-        ("sockets_c_wide", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c_wide", ["-DVIOLET_WIDE_SOCKETS", *sock_flags]),
-        ("sockets_c_fogona", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c_fogona", ["-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS", *sock_flags]),
         ("ellis_smc", ["targets/moto-g-pure/test_ellis_smc.c"], "build/tests/bootchain/ellis-smc", [*sys_c_flags, "-Werror"]),
         ("ellis_park", ["targets/moto-g-pure/test_ellis_park.c"], "build/tests/bootchain/ellis-park", [*sys_c_flags, "-Werror", "-pthread"]),
     ]

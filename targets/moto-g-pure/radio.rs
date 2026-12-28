@@ -26,6 +26,9 @@ mod wpa;
 // WPA3-Personal and 802.1X (join.rs), with the credential Settings uploads.
 mod credential;
 mod eap;
+/// The network stack. wpa.rs and tls.c call it by the names in its exports.rs.
+#[path = "../../services/radio/ip/mod.rs"]
+mod ip;
 mod join;
 mod sae;
 /// The network credential the Open Runtime uploaded (WIFI_SECRET), kept so
@@ -39,7 +42,7 @@ static mut JOIN_TIME: u64 = 0;
 static mut JOINED_KEYS: (u8, u8) = (0, 0);
 extern "C" {
     fn radio_tls_memory(size: *mut usize) -> *mut u8;
-    // The joined link's addresses (ip/client.c; runtime/protocol.rs PROFILE_LINK).
+    // The joined link's addresses (services/radio/ip; runtime/protocol.rs PROFILE_LINK).
     fn station_net_link(out: *mut u8) -> i32;
 }
 /// What join.rs needs from Radio.
@@ -803,9 +806,9 @@ pub fn run() -> ! {
     };
     extern "C" {
         fn ipc_try_receive(slot: u32, m: *mut Message) -> u32;
-        // Open apps' TCP sockets (ip/sockets.c), in pages shared with the Open Runtime.
+        // Open apps' TCP sockets (services/radio/ip), in pages shared with the Open Runtime.
         fn open_sockets_poll(base: *mut u8, online: u32);
-        // Frames the last station poll took (ip/client.c).
+        // Frames the last station poll took.
         fn station_net_frames() -> u32;
         fn yield_cpu();
     }

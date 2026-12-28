@@ -352,7 +352,7 @@ impl Link {
 impl Message {
     /// A GET PROFILE answer with the link's addresses: `net` is the prefix
     /// length, the address, the router, the DNS server and the station's
-    /// address in that order (ip/client.c station_net_link), `ap` the access
+    /// address in that order (services/radio/ip/exports.rs `station_net_link`), `ap` the access
     /// point's address, `mode` the link's (`Link::mode_of`; zeros when not known).
     pub fn with_link(mut self, net: &[u8; 19], ap: &[u8; 6], mode: [u8; 2]) -> Self {
         self.arg |= PROFILE_LINK;

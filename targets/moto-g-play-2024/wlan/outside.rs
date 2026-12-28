@@ -1,6 +1,6 @@
 //! What Radio's driver asks of code that is not its own, and what that asks of the driver: the
-//! network stack (lwIP, targets/moto-g-pure/ip) has the packets, hostap's supplicant agrees on
-//! the keys of a network. All of it is C, and runs on Radio's one thread.
+//! network stack (services/radio/ip) has the packets, hostap's supplicant, which is C, agrees on
+//! the keys of a network. All of it runs on Radio's one thread.
 use super::wlan::meter;
 use super::{poll_sound, DRIVER};
 use core::ffi::c_void;
@@ -38,11 +38,6 @@ unsafe extern "C" fn radio_random(out: *mut u8, bytes: usize) -> i32 {
 
 extern "C" {
     fn cell_netif_rx_l3(connection: u8, packet: *const u8, bytes: u16) -> i32;
-    fn cell_netif_set_io(
-        send: Option<unsafe extern "C" fn(u8, *const u8, u16) -> i32>,
-        take: Option<unsafe extern "C" fn(*mut u8, *mut u8, u16, *mut u16) -> i32>,
-        ready: Option<unsafe extern "C" fn() -> i32>,
-    );
 }
 /// Whether a packet of the mobile network may still go, or come, today.
 pub fn admit(bytes: usize, going: bool) -> bool {
@@ -52,16 +47,15 @@ pub fn admit(bytes: usize, going: bool) -> bool {
 pub fn packet(connection: u8, packet: &[u8]) -> bool {
     u16::try_from(packet.len()).is_ok_and(|bytes| unsafe { cell_netif_rx_l3(connection, packet.as_ptr(), bytes) == 0 })
 }
-unsafe extern "C" fn send_mobile(connection: u8, packet: *const u8, bytes: u16) -> i32 {
-    let packet = unsafe { slice::from_raw_parts(packet, bytes as usize) };
-    if DRIVER.send_mobile(connection, packet) { 0 } else { -1 }
+/// A packet of the network stack's for the mobile network: 0 if it goes.
+#[no_mangle]
+unsafe extern "C" fn radio_l3_send(connection: u8, packet: *const u8, bytes: usize) -> i32 {
+    if DRIVER.send_mobile(connection, unsafe { slice::from_raw_parts(packet, bytes) }) { 0 } else { -1 }
 }
-unsafe extern "C" fn mobile_ready() -> i32 {
+/// Whether packets can go there now.
+#[no_mangle]
+extern "C" fn radio_l3_ready() -> i32 {
     DRIVER.data().ready() as i32
-}
-/// The network stack knows the way to the mobile network.
-pub fn connect() {
-    unsafe { cell_netif_set_io(Some(send_mobile), None, Some(mobile_ready)) }
 }
 
 /// A frame of the network stack's for the access point.

@@ -82,7 +82,6 @@ mod processors {
         }
         pub fn pin(&self, pin: &[u8]) { with(|h| h.pin = pin.to_vec()) }
     }
-    pub fn connect() {}
 }
 
 mod hardware {
@@ -143,7 +142,7 @@ mod hardware {
     }
     #[no_mangle]
     extern "C" fn station_net_close() {}
-    /// A lease as ip/client.c reports it: 192.168.7.23/24, router and DNS .1, the station's address.
+    /// A lease as services/radio/ip reports it: 192.168.7.23/24, router and DNS .1, the station's address.
     #[no_mangle]
     unsafe extern "C" fn station_net_link(out: *mut u8) -> i32 {
         if with(|h| h.dhcp) != 1 {
@@ -199,9 +198,7 @@ mod hardware {
         with(|h| if h.cell_clat { 0xc0000004 } else { h.cell.v4.address })
     }
     #[no_mangle]
-    unsafe extern "C" fn cell_netif_get_clat_cfg(out: *mut Clat464Cfg) {
-        if !out.is_null() { *out = c_zero_init(); }
-    }
+    extern "C" fn cell_netif_translator(_: *mut u8) -> u32 { 0 }
 }
 
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());

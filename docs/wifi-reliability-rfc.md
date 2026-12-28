@@ -1,7 +1,7 @@
 # RFC: Sticky, Reliable Wi-Fi & Persistent Credentials on Pure seL4
 
 **Status:** Phase 1 and parts of phases 2 and 3 implemented (see [Implementation status](#implementation-status)). Auto-join and storage across flashes are confirmed on the XT2163DL; rejoining after a link drop and open networks are not yet tested there.  
-**Targets:** Moto G Pure (`XT2163DL`, MT6765 Gen4m/Connac WLAN + lwIP) and QEMU.
+**Targets:** Moto G Pure (`XT2163DL`, MT6765 Gen4m/Connac WLAN + lwIP, since replaced by [services/radio/ip](../services/radio/ip/mod.rs)) and QEMU.
 
 ## Motivation
 
