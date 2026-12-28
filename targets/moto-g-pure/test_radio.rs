@@ -135,14 +135,19 @@ fn rejected_configuration_sends_no_firmware() {
 fn passive_scan_request_and_received_beacon() {
     let wire = passive_scan::request(71);
     assert_eq!(wire.len(), 0x4a4);
-    assert_eq!((wire[0], wire[2], wire[5], wire[159]), (71, 0, 0, 20));
+    assert_eq!((wire[0], wire[2], wire[5], wire[159]), (71, 0, 0, 32));
     for (i, ch) in wire[160..182].chunks_exact(2).enumerate() {
         assert_eq!(ch, [1, i as u8 + 1]);
     }
+    // 5 GHz: 36-48 and 149-165, then 100-144, which is shared with radar as 52-64 is; those four
+    // are in the request's second list.
+    let five = |list: &[u8]| list.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect::<Vec<_>>();
+    let on = |channels: &[u8]| channels.iter().map(|channel| (2, *channel)).collect::<Vec<_>>();
     assert_eq!(
-        &wire[182..200],
-        &[2, 36, 2, 40, 2, 44, 2, 48, 2, 149, 2, 153, 2, 157, 2, 161, 2, 165]
+        five(&wire[182..224]),
+        on(&[36, 40, 44, 48, 149, 153, 157, 161, 165, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144])
     );
+    assert_eq!((wire[826], five(&wire[830..840])), (4, [on(&[52, 56, 60, 64]), vec![(0, 0)]].concat()));
     let mut results = passive_scan::Results::default();
     let mut beacon = [0u8; 61];
     beacon[..4].copy_from_slice(&[61, 0, 1, 224]);
@@ -155,10 +160,13 @@ fn passive_scan_request_and_received_beacon() {
     done[16..20].copy_from_slice(&[20, 0, 0, 224]);
     done[20] = 13;
     done[28] = 71;
-    done[32] = 20;
     done[33] = 7;
-    assert!(!results.receive(&done, 72));
-    assert!(results.receive(&done, 71));
+    // Done when it heard every channel, or all but the second list, and it is this scan.
+    for (channels, whole) in [(36, true), (32, true), (20, false)] {
+        done[32] = channels;
+        assert!(!results.receive(&done, 72));
+        assert_eq!(results.receive(&done, 71), whole);
+    }
     assert_eq!(results.frames, 1);
 }
 
@@ -336,13 +344,16 @@ fn wmt_programmed_io_and_radio_profiles() {
         ] {
             events.extend(reply_frame(event, None));
         }
-        let mut after = vec![&configured[..], &[2, 2, 1, 0, 0], &[2, 16, 1, 0, 0]];
-        if profile == 2 {
-            after.push(&[2, 16, 1, 0, 0]);
-        }
+        // The chip's number is taken, the analog die named, the transmit power's reference taken;
+        // then the coexistence table: one entry, or four with an external amplifier.
+        let coex = &[2, 16, 1, 0, 0][..];
+        let mut after = vec![&configured[..], &[2, 2, 1, 0, 0], &[2, 2, 5, 0, 0, 0x31, 0x66, 0, 0], &[2, 2, 1, 0, 0]];
+        after.extend(vec![coex; if profile == 2 { 4 } else { 1 }]);
         let mut calibration = [0u8; 454];
         calibration[..8].copy_from_slice(&[2, 20, 0xc2, 1, 0, 1, 1, 0x15]);
-        after.extend([&calibration[..], &[2, 6, 1, 0, 0]]);
+        after.push(&calibration);
+        after.extend(vec![coex; if profile == 2 { 3 } else { 0 }]);
+        after.push(&[2, 6, 1, 0, 0]);
         for (i, event) in after.into_iter().enumerate() {
             events.extend(reply_frame(event, Some(i as u8)));
         }
