@@ -14,6 +14,8 @@ mod shared;
 #[allow(dead_code)]
 #[path = "../../../targets/moto-g-play-2024/smem.rs"]
 mod smem;
+#[path = "../../../targets/moto-g-play-2024/text.rs"]
+mod text;
 #[path = "../../../targets/moto-g-play-2024/wcd937x.rs"]
 mod wcd937x;
 // Two parts of `dsp` by themselves.

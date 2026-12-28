@@ -1,5 +1,5 @@
 //! The page that tells the GPU service how fast the GPU may run (gpu_limits.rs decides), and the
-//! request for its supply votes, which only Radio can hold (wlan/gpu_votes.h). The timekeeper
+//! request for its supply votes, which only Radio can hold (gpu_votes.rs). The timekeeper
 //! comes by at least every 5 ms; the page is renewed twice a second, or at once when the answer
 //! about the supply changes.
 use super::gpu_limits::{self as limits, Ceiling, Input, Page, Use};

@@ -1597,44 +1597,12 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
     )
 
     # --- All standalone C unit tests ---
-    wlan_c_flags = ["-std=c11", "-Wall", "-Wextra", "-O2"]
     sys_c_flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra"]
     sock_flags = ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", "targets/moto-g-pure/ip/test"]
     c_tests: list[tuple[str, list[str], str, list[str]]] = [
-        ("fogona_scan_timing", ["targets/moto-g-play-2024/wlan/test_scan_timing.c"], "build/tests/fogona-scan-timing", wlan_c_flags),
-        ("fogona_scan_request", ["targets/moto-g-play-2024/wlan/test_scan_request.c"], "build/tests/fogona-scan-request", wlan_c_flags),
-        ("fogona_htt_tx", ["targets/moto-g-play-2024/wlan/test_htt_tx.c"], "build/tests/fogona-htt-tx", wlan_c_flags),
-        ("fogona_htt_rx", ["targets/moto-g-play-2024/wlan/test_htt_rx.c"], "build/tests/fogona-htt-rx", wlan_c_flags),
-        ("fogona_gtk_witness", ["targets/moto-g-play-2024/wlan/test_gtk_witness.c"], "build/tests/fogona-gtk-witness", wlan_c_flags),
-        ("fogona_ce_rx", ["targets/moto-g-play-2024/wlan/test_ce_rx.c"], "build/tests/fogona-ce-rx", wlan_c_flags),
-        (
-            "fogona_ipa_qmap",
-            [
-                "targets/moto-g-play-2024/wlan/test_ipa_qmap.c",
-                "targets/moto-g-play-2024/wlan/qmap.c",
-                "targets/moto-g-play-2024/wlan/ipa_gsi.c",
-                "targets/moto-g-play-2024/wlan/qmi_cellular.c",
-            ],
-            "build/tests/fogona-ipa-qmap",
-            ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-DFG_HOST_TEST=1", "-I", "targets/moto-g-play-2024/wlan"],
-        ),
-        (
-            "fogona_cellular_qmi",
-            [
-                "targets/moto-g-play-2024/wlan/test_cellular_qmi.c",
-                "targets/moto-g-play-2024/wlan/qmi_cellular.c",
-                "targets/moto-g-play-2024/wlan/firmware_services.c",
-                "targets/moto-g-play-2024/wlan/modem_smem.c",
-                "targets/moto-g-play-2024/wlan/radio_platform.c",
-            ],
-            "build/tests/fogona-cellular-qmi",
-            ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O2", "-DFG_HOST_TEST=1", "-I", "targets/moto-g-play-2024/wlan"],
-        ),
         ("sockets_c", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c", sock_flags),
         ("sockets_c_wide", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c_wide", ["-DVIOLET_WIDE_SOCKETS", *sock_flags]),
         ("sockets_c_fogona", ["targets/moto-g-pure/ip/test/test_sockets.c"], "build/tests/netcaps/sockets_c_fogona", ["-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS", *sock_flags]),
-        ("gpu_votes", ["targets/moto-g-play-2024/wlan/test_gpu_votes.c"], "build/tests/gpu-votes", [*sys_c_flags, "-Werror"]),
-        ("power_left", ["targets/moto-g-play-2024/wlan/test_power_left.c"], "build/tests/power-left", [*sys_c_flags, "-Werror", "-DFOGONA_RADIO", "-DFOGONA_GPU_GOVERNOR", "-I", "targets/moto-g-play-2024/wlan"]),
         ("ellis_smc", ["targets/moto-g-pure/test_ellis_smc.c"], "build/tests/bootchain/ellis-smc", [*sys_c_flags, "-Werror"]),
         ("ellis_park", ["targets/moto-g-pure/test_ellis_park.c"], "build/tests/bootchain/ellis-park", [*sys_c_flags, "-Werror", "-pthread"]),
     ]

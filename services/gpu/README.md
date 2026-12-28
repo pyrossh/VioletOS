@@ -13,7 +13,7 @@ There are three steps: 320, 600 and 1,114.8 MHz. Who decides what:
 - **The policy** ([governor.rs](governor.rs), no hardware) says which step is wanted. It sees two things, both from the service itself: how long the GPU worked for a client, and when that client's frame went to the display (by the copying present, or by `OP_VK_SHOWN` when the game drew into the screen surface itself). Only the app in front can present, so only its frames count.
 - **The supervisor** ([gpu_limits.rs](../../targets/moto-g-play-2024/gpu_limits.rs)) says which step is allowed: heat, battery, whether the supplies are voted for, and the chip's speed grade. It knows nothing about games. Its word always wins.
 - **The mechanism** ([gpu_clock.rs](../../targets/moto-g-play-2024/gpu_clock.rs)) moves the clock, only between jobs, and reads where it is from the registers every time.
-- **Radio** ([gpu_votes.h](../../targets/moto-g-play-2024/wlan/gpu_votes.h)) sends the four supply votes when the supervisor asks, because it owns the channel to the power processor. The request is one bit; the values are constants there.
+- **Radio** ([gpu_votes.rs](../../targets/moto-g-play-2024/gpu_votes.rs)) sends the four supply votes when the supervisor asks, because it owns the channel to the power processor. The request is one bit; the values are constants there.
 
 ### How the policy works
 

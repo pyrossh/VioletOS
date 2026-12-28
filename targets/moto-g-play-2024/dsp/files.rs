@@ -5,7 +5,7 @@
 //! A call is a word that says which it is and how many pieces it takes and returns, and a buffer
 //! with the pieces. The audio processor can change that memory at any time: every byte of it is
 //! read once.
-use super::{fixed_files::FIXED, Shared};
+use super::{fixed_files::FIXED, text::Text, Shared};
 
 /// Whom a call is for.
 const OPENER: u32 = 0;
@@ -654,10 +654,10 @@ fn tidy(path: impl Iterator<Item = u8>) -> Option<Text<PATH>> {
             tidy.push(c)?;
         }
     }
-    while tidy.len > 1 && tidy.get().ends_with(b"/") {
-        tidy.len -= 1;
+    while tidy.get().ends_with(b"/") {
+        tidy.pop();
     }
-    if tidy.len == 0 {
+    if tidy.get().is_empty() {
         tidy.push(b'/')?;
     }
     Some(tidy)
@@ -665,42 +665,6 @@ fn tidy(path: impl Iterator<Item = u8>) -> Option<Text<PATH>> {
 /// Text with a zero behind it, as far as there is room.
 fn put(to: Memory, text: &[u8]) {
     to.iter().zip(text.iter().chain(&[0])).for_each(|(to, c)| to.set(*c));
-}
-
-#[derive(Clone, Copy)]
-struct Text<const N: usize> {
-    bytes: [u8; N],
-    len: u8,
-}
-impl<const N: usize> Text<N> {
-    const EMPTY: Self = Text { bytes: [0; N], len: 0 };
-    const fn of(text: &[u8]) -> Self {
-        let mut to = Self::EMPTY;
-        while (to.len as usize) < text.len() {
-            to.bytes[to.len as usize] = text[to.len as usize];
-            to.len += 1;
-        }
-        to
-    }
-    fn new(mut text: impl Iterator<Item = u8>) -> Option<Self> {
-        let mut to = Self::EMPTY;
-        text.try_for_each(|c| to.push(c))?;
-        Some(to)
-    }
-    /// As much of it as there is room for.
-    fn cut(text: impl Iterator<Item = u8>) -> Self {
-        let mut to = Self::EMPTY;
-        text.take(N).for_each(|c| to.push(c).unwrap_or_default());
-        to
-    }
-    fn push(&mut self, c: u8) -> Option<()> {
-        *self.bytes.get_mut(self.len as usize)? = c;
-        self.len += 1;
-        Some(())
-    }
-    fn get(&self) -> &[u8] {
-        &self.bytes[..self.len as usize]
-    }
 }
 
 /// A call and its pieces: what is given, and the room for the answer.

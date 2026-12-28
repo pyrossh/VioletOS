@@ -584,7 +584,10 @@ def components(repo, out, cc, common, incs, rustc, only=None, selected=None, sto
             *(["--cfg", "fogona_vulkan"] if play and name in ("open", "gpu", "procmgr", "files") else []),
             *(["--cfg", "gpu_async_meter"] if rate_diag and name == "open" else []),
             *(["--cfg", "gpu_submit_" + gpu_submit] if gpu_submit and name == "open" else []),
-            *(["--cfg", "fogona_gpu_governor"] if governor and name == "gpu" else []),
+            # Radio sends the GPU's supply votes.
+            *(["--cfg", "fogona_gpu_governor"] if governor and name in ("gpu", "radio") else []),
+            *(["--cfg", "fogona_gpu_vote_release"] if name == "radio" and env_snapshot.get("VIOLET_GPU_VOTE_RELEASE") == "1" else []),
+            *(["--cfg", "fogona_meter"] if name == "radio" and env_snapshot.get("VIOLET_METER_DIR") else []),
             *(["--cfg", "gpu_cycle" if governor == "cycle" else "gpu_fixed_" + governor] if governor not in ("", "auto") and name == "gpu" else []),
             *(["--cfg", "fogona_gpu_rate_diag"] if rate_diag and name in ("gpu", "display") else []),
             f"-Copt-level={open_opt}" if name == "open" and open_opt else

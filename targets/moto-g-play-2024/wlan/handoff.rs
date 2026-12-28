@@ -1,6 +1,6 @@
-//! The page the loader, Radio and the supervisor share at 0xc6802000, as memory.h and
-//! qmi_cellular.h describe it for the C that writes it: what the loader staged, how Wi-Fi, the
-//! modem and sound do, and what USB shows of it (usb_status.rs).
+//! The page the loader, Radio and the supervisor share at 0xc6802000: what the loader staged, how
+//! Wi-Fi, the modem and sound do, and what USB shows of it (usb_status.rs). "0-7: a" says that the
+//! bits 0 to 7 of a word are a.
 #![allow(dead_code)]
 use super::shared::Shared;
 use core::mem::offset_of;
@@ -69,7 +69,7 @@ pub struct Handoff {
     pub cell: Cell,
     after_cell: [U8; 104],
     pub ipa: Ipa,
-    /// The request for the GPU's supply votes, and Radio's answer (gpu_votes.h).
+    /// The request for the GPU's supply votes, and Radio's answer (gpu_votes.rs).
     after_ipa: [U8; 20],
     pub votes_wanted: U32,
     pub votes: Votes,
@@ -140,7 +140,7 @@ pub struct Wifi {
     pub keepalive_interval: U32,
     pub link_sample: U32,
     /// The last scan in one word: valid (8 bits), results (8), and in 16 bits each its time in
-    /// ms, the visits it was measured by and the longest of them (scan_timing.h).
+    /// ms, the visits it was measured by and the longest of them (wifi/scan.rs).
     pub last_scan_sample: U64,
     pub gtk_install_seen: U32,
     pub rx_wpa2_ccmp_confirmed: U32,
@@ -151,6 +151,7 @@ pub struct Wifi {
 #[repr(C)]
 pub struct Firmware {
     pub magic: U32,
+    /// 1: in the image, 2: the phone's own, 3: that of its other slot.
     pub source: U8,
     /// Which entry of the manifest matched; -1: none.
     pub matched_entry: U8,
@@ -168,6 +169,7 @@ pub const FIRMWARE: u32 = 0x4657_4931;
 #[repr(C)]
 pub struct Crash {
     pub magic: U32,
+    /// What is known of it (modem/crash.rs).
     pub flags: U32,
     pub smem611_len: U32,
     pub uptime_ms: U32,
@@ -175,24 +177,37 @@ pub struct Crash {
     pub smem611: [U8; 232],
 }
 pub const CRASH: u32 = 0x4352_5348;
-/// The mobile network (what is packed into which bits: qmi_cellular.h).
+/// The mobile network and the modem's programs, as driver/show.rs writes it.
 #[repr(C)]
 pub struct Cell {
     pub magic: U32,
     pub state: U32,
+    /// 0-7: the card, 8-15: its program, 16-19: an error, 20-23: a lock on it, 24-31: the program's
+    /// kind.
     pub sim_state: U32,
+    /// 0-7: the modem's mode, 8-15: how often it did not go online, 16-31: the last error of that.
     pub dms_mode: U32,
     pub nas_reg: U32,
     pub rat: U32,
     pub rsrp_dbm: U32,
     pub signal_bars: U32,
+    /// 1: IPv4, 2: IPv6.
     pub wds_up: U32,
     pub ipv4_addr: U32,
+    /// Its settings. 0-15: how many it has, 16: one is chosen, 17-18: told, 19-20: taken, 21-23:
+    /// how they were chosen, 24-31: an error.
     pub pdc_info: U32,
+    /// 0-6: what is known, 8-16: which services are there, 17-19: packets that found no room,
+    /// 20-23: the last error, 24-31: rooms the modem has free.
     pub flags: U32,
+    /// 0-15: messages from the modem, 16-31: to it.
     pub tx_rx: U32,
     pub last_wds_err: U32,
+    /// 0-7: files it wrote, 8-19: blocks of Wi-Fi's program, 20: all of them went, 21: they began,
+    /// 22-26: how far Wi-Fi's firmware is, 27-31: its restarts, and packets dropped.
     pub tftp_rw_files: U32,
+    /// 0-15: the bytes in those files, 16-21: which ones it wrote, 22-27: which it did not find,
+    /// 28-31: how often it did not find one.
     pub tftp_rw_bytes: U32,
     pub memshare_non1: U32,
     pub qrtr_services_seen: U32,
@@ -205,20 +220,32 @@ pub struct Cell {
     pub crash_reason: [U8; 128],
     pub qrtr_svc_mask_lo: U64,
     pub qrtr_extra_svcs: [U16; 6],
+    /// 0-15: the last port that nobody has, 16-23: how often, 24-31: channels for others.
     pub qrtr_drop_diag: U32,
+    /// 0-15: the last service that was looked for, 16-31: how often.
     pub qrtr_lookup_diag: U32,
+    /// 0-7: files it opened, a bit each, 8-15: the last question, 16-23: reads and writes, 24-31:
+    /// refused.
     pub rmtfs_diag: U32,
+    /// 0-7: how often it got memory, 8-15 and 16-23: for whom, 24-31: how often it asked how much.
     pub memshare_diag: U32,
     pub memshare_last_bytes: U32,
+    /// 0-14: the state it is in, 15: known, 16-22: what its cards can do, 23: known, 24-27: what
+    /// its data can, 28-31: kinds of networks.
     pub dms_cap_diag: U32,
     pub glink_other_ch: [U8; 16],
     pub pdc_label: [U8; 32],
     pub dms_band_cap: U64,
     pub dms_lte_bands: U64,
+    /// 0-7 and 8-15: errors of the choice for software and hardware, 16-21: how far those are,
+    /// 24-31: settings for the hardware.
     pub pdc_diag2: U32,
     pub mtu: U32,
+    /// 0-7: RSSI in dBm, 8-15: RSRQ in dB, 16-31: the noise distance in tenths of a dB, all signed.
     pub rf_qual_diag: U32,
+    /// 0-15: the band, 16-31: the modem's number for it.
     pub lte_band_info: U32,
+    /// 0-7: its width in tenths of a MHz, 8: the band is known, 9: the speeds are.
     pub lte_bw_flags: U32,
     pub lte_earfcn: U32,
     pub wds_cur_tx_bps: U32,
@@ -227,10 +254,12 @@ pub struct Cell {
     pub wds_max_rx_bps: U32,
 }
 pub const CELL: u32 = 0x4c4c_4543;
-/// The modem's own way to memory (ipa_gsi.c; the words' bits: memory.h).
+/// The way of mobile packets (modem/data). Four rings: 0 packets to the modem, 1 commands, 2 what
+/// has no way, 3 packets from the modem.
 #[repr(C)]
 pub struct Ipa {
     pub magic: U32,
+    /// 1: waits for its clock, 2: set up, 3: speaks with the modem, 4: packets go.
     pub state: U32,
     pub clock_active: U32,
     pub modem_resetting: U32,
@@ -240,25 +269,41 @@ pub struct Ipa {
     pub tx_ok: U32,
     pub rx_ok: U32,
     pub errors: U32,
+    /// 0-15: the last error of the modem's driver, 16-31: of its data service.
     pub last_qmi_err: U32,
+    /// The end it told the modem of. 0-15: its number, 16-31: its kind.
     pub wda_mode: U32,
+    /// What the power processor said to each vote (rpm.rs).
     pub rpm_diag: U32,
+    /// Registers: where its memory is and how much, and what it has to be compatible with.
     pub smem_reg: U32,
     pub bcr_val: U32,
+    /// What the loader found of its memory's tables and its firmware. Radio leaves it as it is.
     pub loader_diag: U32,
+    /// 0-7: the service that is its driver, 8-15: what is agreed on, 16-19: the modem's rings that
+    /// run, 20-23: Radio's, 24-31: the last step of its setting up.
     pub qmi_diag: U32,
+    /// 0-15: an error of the rings, 16-19: its own processor's answer, 20-23: that one's state,
+    /// 24-31: interrupts.
     pub hw_diag: U32,
+    /// The bits about its clock. 0-15: the modem's, 16-31: Radio's.
     pub smp2p_diag: U32,
+    /// 0-7: what the modem's driver said, 8-15: how often, 16-31: the port that wants to hear.
     pub qmi_rx_diag: U32,
+    /// A byte for each ring: how far the hardware read it and may read it, and the same of its
+    /// events. 0xfe: not there, 0xff: beyond its end.
     pub gsi_ch_rp: U32,
     pub gsi_ch_wp: U32,
     pub gsi_ev_rp: U32,
     pub gsi_ev_wp: U32,
+    /// Four bits each: 0-15 the rings' states, 16-31 their events'.
     pub gsi_ch_state: U32,
+    /// Places the hardware is done with, a byte each: 0-7 commands, 8-15 packets from the modem,
+    /// 16-23 others, 24-31 packets to it.
     pub gsi_rx_diag: U32,
 }
 pub const IPA: u32 = 0x4150_4946;
-/// Radio's answer about the GPU's supply (gpu_votes.h): an even serial when it is whole.
+/// Radio's answer about the GPU's supply (gpu_votes.rs): an even serial when it is whole.
 #[repr(C)]
 pub struct Votes {
     pub magic: U32,

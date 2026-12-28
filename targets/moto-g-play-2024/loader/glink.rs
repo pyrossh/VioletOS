@@ -70,8 +70,8 @@ impl Link {
 
     /// Open the commands' channel: its number there.
     fn connect(&self) -> Option<u32> {
-        put(self.queues.places + 4, 0);
-        put(self.queues.places + 8, 0);
+        put(self.queues.places[0] + 4, 0);
+        put(self.queues.places[1], 0);
         if !self.send(VERSION, 1, 0, &[]) {
             line("modem: cannot send GLINK version ", 0);
             return None;
@@ -407,7 +407,7 @@ impl Talk<'_> {
 
     fn hand_over(&self, receive: Item, sound: u32) {
         let to = &wlan::handoff().dsp;
-        to.places.set(self.link.queues.places as u64);
+        to.places.set(self.link.queues.places[0] as u64);
         for (to, from) in [(&to.send, self.link.queues.send), (&to.receive, receive)] {
             to.at.set(from.at as u64);
             to.bytes.set(from.bytes);
@@ -461,7 +461,7 @@ pub fn start() -> u32 {
     ring(10);
 
     // Its queue to this side is not there yet.
-    let queues = Queues { places: places.at, send, receive: Item { at: 0, bytes: 0 }, bell: BELL };
+    let queues = Queues { places: [places.at, places.at + 8], send, receive: Item { at: 0, bytes: 0 }, bell: Some(BELL) };
     let link = Link { heap, queues };
     let Some(channel) = link.connect() else { return 0 };
     line("adsp: GPR adsp_apps channel open ", channel as u64);

@@ -1,7 +1,10 @@
 # Fogona Wi-Fi hardware diagnostic
 
-This standalone RAM image exercises the Moto G Play 2024 radio before the
-driver is integrated into VioletOS's seL4 Radio service. It boots the signed
+This standalone RAM image exercised the Moto G Play 2024 radio before its
+driver went into VioletOS's Radio service. That driver is in Rust now
+([wifi](../../targets/moto-g-play-2024/wifi/mod.rs),
+[modem](../../targets/moto-g-play-2024/modem/mod.rs)); the C in this folder is
+the older one, as far as the diagnostic needs it. The image boots the signed
 Motorola modem and WLAN firmware, then exercises passive scan, station
 association, the WPA2 four-way exchange and IPv4 provisioning. The hardware
 trial found 11 access points, joined the selected WPA2 network, installed

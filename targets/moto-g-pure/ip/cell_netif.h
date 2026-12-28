@@ -51,7 +51,7 @@ int cell_netif_apply_config(const struct cell_bearer_cfg *cfg);
 void cell_netif_close(void);
 
 /* Inject an incoming raw IPv4/IPv6 QMAP L3 packet into cell_iface (handles CLAT 6->4).
- * Returns 0 if accepted, -1 if invalid/dropped (matches ipa_gsi.h). */
+ * Returns 0 if accepted, -1 if invalid/dropped. */
 int cell_netif_rx_l3(uint8_t mux_id, const uint8_t *pkt, uint16_t len);
 
 /* Drain RX queue if rx_pop_fn registered and drive ipv4only.arpa discovery / lwIP timers. */

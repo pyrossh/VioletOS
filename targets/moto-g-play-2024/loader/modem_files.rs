@@ -7,7 +7,7 @@ use super::handoff::{Files, FILES};
 use super::partitions::{Disk, Name, Partition, Partitions, Within};
 use super::word::characters;
 
-// What was found, for USB (memory.h FG_RFS_FLAG_*).
+// What was found, for USB.
 const PERSIST: u32 = 1 << 0;
 const PERSIST_FILES: u32 = 1 << 1;
 const HOB: u32 = 1 << 2;

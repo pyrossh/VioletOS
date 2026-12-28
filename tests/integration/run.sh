@@ -56,7 +56,7 @@ small=$!
 # The 64 KiB build also turns on the serve loop's meter (runtime/open/meter.rs), so both forms build and its report is tested.
 # It is also a Vulkan image's (scenarios/gpu_joined.rs, gpu_parked.rs), so those run on every `make test-unit`.
 build "$out/integration-page64" --cfg page64 --cfg loop_meter --cfg fogona_vulkan --cfg fogona_gpu_governor \
-  --cfg fogona_gpu_rate_diag --cfg gpu_async_meter &
+  --cfg fogona_gpu_vote_release --cfg fogona_gpu_rate_diag --cfg gpu_async_meter &
 large=$!
 status=0
 wait "$small" || status=1

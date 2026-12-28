@@ -1,12 +1,19 @@
+// Radio's loop and what the apps ask of it: Wi-Fi's networks and joining them, the mobile network,
+// and the packets of both. The driver (processors.rs) does what these need of the modem.
 #[path = "meter.rs"]
-mod meter;
+pub mod meter;
 #[path = "scan.rs"]
-mod scan;
+pub mod scan;
 #[path = "../../moto-g-pure/station.rs"]
-mod station;
+pub mod station;
 
 use crate::protocol::*;
-use core::{ptr::addr_of_mut, slice};
+use core::ptr::addr_of_mut;
+// A test has its own (service_host.rs).
+#[cfg(not(test))]
+use super::processors;
+use processors::network::{self, Status, Wanted};
+use processors::{report, Link, DRIVER};
 use scan::passive_scan::AccessPoint;
 use scan::Results;
 use scan::{scan_entry, select};
@@ -20,27 +27,11 @@ static mut PREVIOUS_COUNT: usize = 0;
 static mut SELECTED: AccessPoint = unsafe { core::mem::zeroed() };
 
 extern "C" {
-    fn fg_platform_init() -> i32;
-    fn fg_driver_available() -> i32;
-    fn fg_driver_start() -> i32;
-    fn fg_driver_poll();
-    fn fg_location_query(owner: u32, out: *mut u8) -> i32;
-    fn fg_driver_rx_ready() -> i32;
-    fn fg_driver_scan_started() -> i32;
-    fn fg_driver_scan(start: i32) -> i32;
-    fn fg_driver_join(pmk: *const u8, open: u32) -> i32;
-    fn fg_driver_link() -> i32;
-    fn fg_driver_leave_step() -> i32;
-    fn fg_driver_mac(mac: *mut u8);
-    fn fg_radio_stage(stage: u32);
-    fn fg_wifi_signal(channel: u32, rssi: i32);
     fn ipc_try_receive(slot: u32, message: *mut Message) -> u32;
     fn open_sockets_poll(base: *mut u8, online: u32);
     fn station_net_begin_join(mac: *const u8) -> i32;
     fn station_net_join_step() -> i32;
     fn station_net_close();
-    fn fg_wifi_counts(rekeys: *mut u32, reason: *mut u32) -> u32;
-    fn fg_wifi_event(code: u32, detail: u32);
     fn station_net_has_address() -> i32;
     // The joined link's addresses (ip/client.c; runtime/protocol.rs PROFILE_LINK).
     fn station_net_link(out: *mut u8) -> i32;
@@ -49,22 +40,6 @@ extern "C" {
     fn station_net_frames() -> u32;
     fn yield_cpu();
     fn station_net_uuid(out: *mut u8) -> i32;
-    fn fg_cell_qmi_poll();
-    fn fg_cell_bearer_generation() -> u32;
-    fn fg_cell_qmi_status(out: *mut FgCellQmiStatus) -> i32;
-    fn fg_cell_set_enabled(en: i32);
-    fn fg_cell_set_apn(apn: *const u8, ip_family: i32);
-    fn fg_cell_set_pin(pin: *const u8);
-    fn fg_cell_ipa_poll();
-    fn fg_cell_ipa_ready() -> i32;
-    fn fg_cell_ipa_tx_batch(begin: i32);
-    fn fg_cell_ipa_tx_pending() -> i32;
-    fn fg_cell_qmap_tx(mux_id: u8, ip_pkt: *const u8, len: u16) -> i32;
-    fn cell_netif_set_io(
-        tx_fn: Option<unsafe extern "C" fn(u8, *const u8, u16) -> i32>,
-        rx_pop_fn: Option<unsafe extern "C" fn(*mut u8, *mut u8, u16, *mut u16) -> i32>,
-        ready_fn: Option<unsafe extern "C" fn() -> i32>,
-    );
     fn cell_netif_apply_config(cfg: *const CellBearerCfg) -> i32;
     fn cell_netif_close();
     fn cell_netif_sync_route(wifi_online: i32, wifi_hosting: i32) -> i32;
@@ -78,74 +53,6 @@ extern "C" {
     fn cell_netif_active_ipv4_host() -> u32;
     fn cell_netif_get_clat_cfg(out: *mut Clat464Cfg);
 }
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct FgCellQmiStatus {
-    state: u8,
-    sim_state: u8,
-    dms_mode: u8,
-    probe_only: u8,
-    enabled: u8,
-    nas_registered: u8,
-    ps_attached: u8,
-    roaming: u8,
-    rat: u8,
-    signal_bars: u8,
-    wds_up: u8,
-    mux_id: u8,
-    ip_family: u8,
-    ipv6_prefix_len: u8,
-    pco_nat64_valid: u8,
-    mnc_len: u8,
-    mtu: u16,
-    last_wds_err: u16,
-    rssi_dbm: i16,
-    rsrp_dbm: i16,
-    rsrq_db: i8,
-    pin_retries: i8,
-    snr_tenth_db: i16,
-    ipv4_addr: u32,
-    ipv4_gw: u32,
-    ipv4_dns1: u32,
-    ipv4_dns2: u32,
-    ipv6_addr: [u8; 16],
-    ipv6_gw: [u8; 16],
-    ipv6_dns1: [u8; 16],
-    ipv6_dns2: [u8; 16],
-    pco_nat64_prefix: [u8; 12],
-    imei: [u8; 16],
-    iccid: [u8; 24],
-    imsi: [u8; 16],
-    mcc: [u8; 4],
-    mnc: [u8; 4],
-    operator_name: [u8; 32],
-    apn: [u8; 64],
-    imei_valid: u8,
-    iccid_valid: u8,
-    imsi_valid: u8,
-    slot_present: u8,
-    pdc_configs_seen: u16,
-    pdc_selected_ok: u8,
-    pdc_tmo_matched: u8,
-    pdc_selected_label: [u8; 32],
-    qmi_tx_count: u32,
-    qmi_rx_count: u32,
-    qmi_err_count: u32,
-    lte_band: u16,
-    lte_qmi_band: u16,
-    lte_earfcn: u32,
-    lte_dl_bw_tenths: u8,
-    rf_band_valid: u8,
-    chan_rate_valid: u8,
-    card_known: u8,
-    wds_cur_tx_bps: u32,
-    wds_cur_rx_bps: u32,
-    wds_max_tx_bps: u32,
-    wds_max_rx_bps: u32,
-}
-
-const _: () = assert!(core::mem::size_of::<FgCellQmiStatus>() == 360);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -190,70 +97,60 @@ fn c_zero_init<T>() -> T {
     unsafe { core::mem::zeroed() }
 }
 
-fn bearer_from_qmi(st: &FgCellQmiStatus) -> CellBearerCfg {
+/// The connection's addresses, for the network stack.
+fn bearer(st: &Status) -> CellBearerCfg {
     let mut cfg: CellBearerCfg = c_zero_init();
-    cfg.wds_up = st.wds_up;
-    cfg.mux_id = if st.mux_id != 0 { st.mux_id } else { 1 };
-    cfg.has_v4 = ((st.wds_up & 1) != 0 && st.ipv4_addr != 0) as u8;
-    cfg.has_v6 = ((st.wds_up & 2) != 0 && st.ipv6_addr != [0; 16]) as u8;
-    cfg.v6_prefix_len = if st.ipv6_prefix_len != 0 { st.ipv6_prefix_len } else { 64 };
-    cfg.pco_nat64_valid = st.pco_nat64_valid;
+    cfg.wds_up = st.up;
+    // The modem has one, of both kinds.
+    cfg.mux_id = 1;
+    cfg.has_v4 = (st.up & 1 != 0 && st.v4.address != 0) as u8;
+    cfg.has_v6 = (st.up & 2 != 0 && st.v6.address != [0; 16]) as u8;
+    cfg.v6_prefix_len = if st.v6.prefix != 0 { st.v6.prefix } else { 64 };
     cfg.pco_nat64_prefix_len = 96;
     cfg.mtu = st.mtu;
-    cfg.v4_addr_host = st.ipv4_addr;
-    cfg.v4_gw_host = st.ipv4_gw;
-    cfg.v4_dns1_host = st.ipv4_dns1;
-    cfg.v4_dns2_host = st.ipv4_dns2;
-    cfg.v6_addr = st.ipv6_addr;
-    cfg.v6_gw = st.ipv6_gw;
-    cfg.v6_dns1 = st.ipv6_dns1;
-    cfg.v6_dns2 = st.ipv6_dns2;
-    cfg.pco_nat64_prefix[..12].copy_from_slice(&st.pco_nat64_prefix);
+    cfg.v4_addr_host = st.v4.address;
+    cfg.v4_gw_host = st.v4.gateway;
+    [cfg.v4_dns1_host, cfg.v4_dns2_host] = st.v4.dns;
+    cfg.v6_addr = st.v6.address;
+    cfg.v6_gw = st.v6.gateway;
+    [cfg.v6_dns1, cfg.v6_dns2] = st.v6.dns;
+    if let Some(prefix) = st.v6.nat64 {
+        cfg.pco_nat64_valid = 1;
+        cfg.pco_nat64_prefix[..12].copy_from_slice(&prefix);
+    }
     cfg
 }
+/// Text from there on, as much of it as there is room for.
+fn put(to: &mut [u8], text: &[u8], from: usize) {
+    let text = text.get(from..).unwrap_or(&[]);
+    let bytes = text.len().min(to.len());
+    to[..bytes].copy_from_slice(&text[..bytes]);
+}
 
-// The Radio process serves IPC and invokes the firmware driver on one thread.
-// Only the callbacks below borrow mutable scan state.
-#[no_mangle]
-unsafe extern "C" fn fogona_station_beacon(data: *const u8, count: usize, rssi: i32, active: *const [u8; 6]) {
-    if (36..=768).contains(&count) {
-        (*addr_of_mut!(RESULTS)).frame_with_signal(slice::from_raw_parts(data, count), rssi as i8, active.as_ref().copied());
+/// The networks that the driver hears. Radio is one thread, and only this module has the table.
+pub mod networks {
+    use super::*;
+    /// `joined`: the access point that the phone is with stays in the table.
+    pub fn heard(frame: &[u8], dbm: i32, joined: Option<[u8; 6]>) {
+        if (36..=768).contains(&frame.len()) {
+            unsafe { (*addr_of_mut!(RESULTS)).frame_with_signal(frame, dbm as i8, joined) };
+        }
     }
-}
-
-// Snapshot exactly the bounded scan table that supplies Settings' network list.
-#[no_mangle]
-unsafe extern "C" fn fg_station_scan_result_count() -> u8 {
-    (*addr_of_mut!(RESULTS)).ap_count as u8
-}
-
-#[no_mangle]
-unsafe extern "C" fn fg_station_clear() {
-    let results = &mut *addr_of_mut!(RESULTS);
-    PREVIOUS_COUNT = results.ap_count;
-    for (slot, ap) in (*addr_of_mut!(PREVIOUS)).iter_mut().zip(&results.aps[..results.ap_count]) {
-        *slot = scan::ScanIdentity::from_ap(ap);
+    /// As many as Settings lists.
+    pub fn count() -> u8 {
+        unsafe { (*addr_of_mut!(RESULTS)).ap_count as u8 }
     }
-    results.clear();
-}
-
-#[no_mangle]
-unsafe extern "C" fn fg_station_pick(bssid: *mut u8, mhz: *mut u32, ssid: *mut u8) -> u32 {
-    let ap = &*addr_of_mut!(SELECTED);
-    let Some(frequency) = scan::frequency(ap) else { return 0 };
-    core::ptr::copy_nonoverlapping(ap.bssid.as_ptr(), bssid, ap.bssid.len());
-    core::ptr::copy_nonoverlapping(ap.ssid.as_ptr(), ssid, ap.ssid_len);
-    *mhz = frequency;
-    ap.ssid_len as u32
-}
-
-#[no_mangle]
-unsafe extern "C" fn fg_station_security(rsn: *mut u8, rsnxe: *mut u8, ext_len: *mut u32) -> u32 {
-    let ap = &*addr_of_mut!(SELECTED);
-    core::ptr::copy_nonoverlapping(ap.rsne.as_ptr(), rsn, ap.rsne_len);
-    core::ptr::copy_nonoverlapping(ap.rsnxe.as_ptr(), rsnxe, ap.rsnxe_len);
-    *ext_len = ap.rsnxe_len as u32;
-    ap.rsne_len as u32
+    /// A new look begins. Who was there before stays known: an app may still name one of them.
+    pub fn forget() {
+        unsafe {
+            let results = &mut *addr_of_mut!(RESULTS);
+            PREVIOUS_COUNT = results.ap_count;
+            for (slot, ap) in (*addr_of_mut!(PREVIOUS)).iter_mut().zip(&results.aps[..results.ap_count]) {
+                *slot = scan::ScanIdentity::from_ap(ap);
+            }
+            results.clear();
+        }
+    }
 }
 
 struct ActiveKey([u8; 32]);
@@ -264,48 +161,6 @@ impl Drop for ActiveKey {
             unsafe { core::ptr::write_volatile(byte, 0) };
         }
     }
-}
-
-// fogona-station-wire.inc's frame buffer (STATION_REQUEST_MAX), which it
-// stages in a 256-byte DMA slot.
-const _: () = assert!(station::REQUEST_MAX == 192 && station::REQUEST_MAX <= 256);
-
-#[no_mangle]
-unsafe extern "C" fn fogona_station_request(
-    mac: *const [u8; 6],
-    associate: u32,
-    out: *mut [u8; station::REQUEST_MAX],
-) -> usize {
-    // WMI configures this peer for legacy rates and non-QoS data.
-    let mut ap = *addr_of_mut!(SELECTED);
-    ap.wmm = false;
-    station::request(&ap, *mac, associate != 0, &mut *out)
-}
-
-#[no_mangle]
-unsafe extern "C" fn fogona_station_response(
-    data: *const u8,
-    count: usize,
-    mac: *const [u8; 6],
-    associate: u32,
-) -> u32 {
-    match station::response(
-        slice::from_raw_parts(data, count),
-        &*addr_of_mut!(SELECTED),
-        *mac,
-        associate != 0,
-    ) {
-        Some(Ok(aid)) => 1 + u32::from(aid),
-        Some(Err(_)) => u32::MAX,
-        None => 0,
-    }
-}
-
-#[no_mangle]
-unsafe extern "C" fn fogona_station_rates(out: *mut u8) -> usize {
-    let ap = &*addr_of_mut!(SELECTED);
-    core::ptr::copy_nonoverlapping(ap.rates.as_ptr(), out, ap.rate_count);
-    ap.rate_count
 }
 
 #[no_mangle]
@@ -322,6 +177,18 @@ fn join_error(op: u32, reason: u32) -> Message {
     let mut reply = Message::error(op);
     reply.value = reason;
     reply
+}
+
+/// Why it was not joined. USB counts the wrong keys.
+fn link_error(link: Link) -> u32 {
+    match link {
+        Link::WrongKey => {
+            report::event(report::Event::WrongKey, 0);
+            JOIN_AUTH
+        }
+        Link::Lost => JOIN_NO_ANSWER,
+        _ => JOIN_HANDSHAKE_TIMEOUT,
+    }
 }
 
 fn elapsed(start: u32, now: u32, ms: u32) -> bool {
@@ -378,7 +245,7 @@ impl Radio {
             }
             (ap.channel, ap.rssi)
         };
-        unsafe { fg_wifi_signal(u32::from(sample.0), i32::from(sample.1)); }
+        report::signal(sample.0.into(), sample.1.into());
         sample
     }
 
@@ -390,7 +257,7 @@ impl Radio {
             if self.connected != 0 {
                 self.close_link();
             } else {
-                unsafe { fg_radio_stage(1) };
+                report::stage(1);
             }
             unsafe {
                 if cell_netif_is_online() != 0 {
@@ -412,34 +279,31 @@ impl Radio {
             cell_netif_sync_route(0, 0);
             let cell_up = (self.available && cell_netif_is_online() != 0) as u32;
             open_sockets_poll(SOCKETS, cell_up);
-            fg_radio_stage(if self.available { 2 } else { 1 });
         }
+        report::stage(if self.available { 2 } else { 1 });
     }
 
     fn sync_cellular(&mut self) {
+        if meter::resumes() {
+            DRIVER.want(Wanted::On);
+        }
+        DRIVER.poll_mobile();
+        let st = DRIVER.status();
         unsafe {
-            if let Some(mode) = meter::transition() { fg_cell_set_enabled(mode); }
-            fg_cell_qmi_poll();
-            let gen = fg_cell_bearer_generation();
-            let mut st: FgCellQmiStatus = c_zero_init();
-            let have_st = fg_cell_qmi_status(&mut st) != 0;
-            if have_st && meter::stop_if_full(st.enabled == 1) {
-                fg_cell_set_enabled(0);
+            if meter::stop_if_full(st.wanted == Wanted::On) {
+                DRIVER.want(Wanted::Off);
                 cell_netif_close();
                 cell_netif_sync_route((self.connected != 0 && station_net_has_address() != 0) as i32, 0);
                 return;
             }
-            if !self.available || (have_st && st.state == 6) {
+            if !self.available || st.state == network::State::Failed {
                 if cell_netif_is_online() != 0 {
                     cell_netif_close();
                 }
-                self.cell_gen = gen;
-            } else if gen != self.cell_gen {
-                if have_st {
-                    let cfg = bearer_from_qmi(&st);
-                    cell_netif_apply_config(&cfg);
-                    self.cell_gen = gen;
-                }
+                self.cell_gen = st.generation;
+            } else if st.generation != self.cell_gen {
+                cell_netif_apply_config(&bearer(&st));
+                self.cell_gen = st.generation;
             }
             if self.connected == 0 && cell_netif_is_online() != 0 {
                 cell_netif_poll();
@@ -450,107 +314,101 @@ impl Radio {
     }
 
     fn handle_cellular(&mut self, m: &Message) -> Message {
-        let mut st: FgCellQmiStatus = c_zero_init();
-        if unsafe { fg_cell_qmi_status(&mut st) } == 0 {
-            return Message::error(OFFLINE);
-        }
         if m.op == EXECUTE {
             match m.value {
                 CELL_CMD_METER => return meter::command(m),
                 CELL_CMD_SET_ENABLED if m.arg <= 2 => {
-                    unsafe { fg_cell_set_enabled(meter::enable(m.arg) as i32) };
+                    DRIVER.want(match meter::enable(m.arg) {
+                        0 => Wanted::Off,
+                        1 => Wanted::On,
+                        _ => Wanted::Look,
+                    });
                     self.sync_cellular();
                     return Message::result(m.arg);
                 }
                 CELL_CMD_SET_APN => {
                     let text = m.text();
-                    let n = text.iter().position(|&b| b == 0).unwrap_or(text.len()).min(39);
-                    let mut apn = [0u8; 40];
-                    apn[..n].copy_from_slice(&text[..n]);
-                    let fam = match m.arg { 4 => 4, 6 => 6, 46 => 46, _ => 46 };
-                    unsafe { fg_cell_set_apn(apn.as_ptr(), fam) };
+                    let name = text.split(|b| *b == 0).next().unwrap_or_default();
+                    let fam = match m.arg { 4 => 4, 6 => 6, _ => 46 };
+                    DRIVER.access_point(&name[..name.len().min(39)], fam);
                     self.sync_cellular();
-                    return Message::result(fam as u32);
+                    return Message::result(fam.into());
                 }
                 CELL_CMD_SET_PIN => {
-                    let mut pin = [0u8; 16];
-                    pin.copy_from_slice(&m.data[..16]);
-                    pin[15] = 0;
-                    unsafe { fg_cell_set_pin(pin.as_ptr()) };
+                    DRIVER.pin(m.data[..15].split(|b| *b == 0).next().unwrap_or_default());
                     return Message::result(1);
                 }
                 _ => return Message::error(INVALID),
             }
         }
+        let st = DRIVER.status();
         match m.value {
             0 => {
-                let fam_bits = match st.ip_family { 4 => 1u32, 6 => 2, 46 => 3, _ => 0 };
+                let fam_bits = match st.family { 4 => 1u32, 6 => 2, 46 => 3, _ => 0 };
                 let clat = unsafe { cell_netif_clat_active() != 0 };
                 let cell_def = unsafe { cell_netif_is_default() != 0 };
                 let v4_active = unsafe { cell_netif_active_ipv4_host() };
-                let flags = u32::from(st.sim_state & 0xf)
-                    | (u32::from(st.signal_bars.min(4)) << 4)
+                let flags = st.sim as u32
+                    | (u32::from(st.bars.min(4)) << 4)
                     | CELL_FLAG_AVAILABLE
-                    | if st.enabled == 1 { CELL_FLAG_ENABLED } else { 0 }
-                    | if st.nas_registered == 1 { CELL_FLAG_NAS_REG } else { 0 }
-                    | if st.ps_attached != 0 { CELL_FLAG_PS } else { 0 }
-                    | if st.wds_up & 1 != 0 { CELL_FLAG_WDS_V4 } else { 0 }
-                    | if st.wds_up & 2 != 0 { CELL_FLAG_WDS_V6 } else { 0 }
+                    | if st.wanted == Wanted::On { CELL_FLAG_ENABLED } else { 0 }
+                    | if st.registered == 1 { CELL_FLAG_NAS_REG } else { 0 }
+                    | if st.attached { CELL_FLAG_PS } else { 0 }
+                    | if st.up & 1 != 0 { CELL_FLAG_WDS_V4 } else { 0 }
+                    | if st.up & 2 != 0 { CELL_FLAG_WDS_V6 } else { 0 }
                     | if clat { CELL_FLAG_CLAT } else { 0 }
                     | if cell_def { CELL_FLAG_DEFAULT } else { 0 }
-                    | if st.probe_only != 0 || st.enabled == 2 { CELL_FLAG_PROBE_ONLY } else { 0 }
+                    | if st.wanted == Wanted::Look { CELL_FLAG_PROBE_ONLY } else { 0 }
                     | (fam_bits << 16)
-                    | (u32::from(st.state & 0xf) << 18)
-                    | (u32::from(st.rat & 0xf) << 22)
-                    | if st.roaming != 0 { 1 << 26 } else { 0 }
-                    | if st.slot_present != 0 { 1 << 27 } else { 0 }
-                    | if st.card_known != 0 { CELL_FLAG_SIM_KNOWN } else { 0 };
+                    | ((st.state as u32) << 18)
+                    | (u32::from(st.technology & 0xf) << 22)
+                    | if st.roaming { 1 << 26 } else { 0 }
+                    | if st.slot_used { 1 << 27 } else { 0 }
+                    | if st.sim_known { CELL_FLAG_SIM_KNOWN } else { 0 };
                 let mut r = Message::result(flags);
-                r.arg = u32::from(st.rsrp_dbm as u16) | (u32::from(st.mtu) << 16);
-                r.data[0..3].copy_from_slice(&st.mcc[0..3]);
-                r.data[3] = st.mnc_len;
-                r.data[4..7].copy_from_slice(&st.mnc[0..3]);
-                r.data[7] = st.nas_registered;
-                r.data[8..32].copy_from_slice(&st.operator_name[0..24]);
-                let ip4 = if v4_active != 0 { v4_active } else { st.ipv4_addr };
+                r.arg = u32::from(st.signal.rsrp as u16) | (u32::from(st.mtu) << 16);
+                put(&mut r.data[0..3], st.mcc.get(), 0);
+                r.data[3] = st.mnc.get().len() as u8;
+                put(&mut r.data[4..7], st.mnc.get(), 0);
+                r.data[7] = st.registered;
+                put(&mut r.data[8..32], st.operator.get(), 0);
+                let ip4 = if v4_active != 0 { v4_active } else { st.v4.address };
                 r.tail[0..4].copy_from_slice(&ip4.to_le_bytes());
-                r.tail[4..6].copy_from_slice(&st.rssi_dbm.to_le_bytes());
-                r.tail[6..8].copy_from_slice(&st.last_wds_err.to_le_bytes());
+                r.tail[4..6].copy_from_slice(&st.signal.rssi.to_le_bytes());
+                r.tail[6..8].copy_from_slice(&st.refused.to_le_bytes());
                 r
             }
             1 => {
-                let mut r = Message::result(
-                    u32::from(st.dms_mode) | (u32::from(st.pin_retries as u8) << 8),
-                );
-                r.arg = u32::from(st.pdc_configs_seen)
-                    | (u32::from(st.pdc_selected_ok) << 16)
-                    | (u32::from(st.pdc_tmo_matched) << 17);
-                r.data.copy_from_slice(&st.apn[0..32]);
-                r.tail.copy_from_slice(&st.apn[32..40]);
+                let mut r = Message::result(u32::from(st.mode) | (u32::from(st.pin_tries) << 8));
+                r.arg = u32::from(st.profiles)
+                    | (u32::from(st.profile_chosen) << 16)
+                    | (u32::from(st.profile_fits) << 17);
+                put(&mut r.data, st.apn.get(), 0);
+                put(&mut r.tail, st.apn.get(), 32);
                 r
             }
             2 => {
-                let v = u32::from(st.iccid_valid & 1)
-                    | (u32::from(st.imsi_valid & 1) << 1)
-                    | (u32::from(st.imei_valid & 1) << 2)
-                    | (u32::from(st.sim_state) << 8);
+                let v = u32::from(!st.iccid.get().is_empty())
+                    | (u32::from(!st.imsi.get().is_empty()) << 1)
+                    | (u32::from(st.imei_fits()) << 2)
+                    | ((st.sim as u32) << 8);
                 let mut r = Message::result(v);
-                r.data[0..24].copy_from_slice(&st.iccid);
-                r.data[24..32].copy_from_slice(&st.imsi[0..8]);
-                r.tail.copy_from_slice(&st.imsi[8..16]);
+                put(&mut r.data[0..24], st.iccid.get(), 0);
+                put(&mut r.data[24..32], st.imsi.get(), 0);
+                put(&mut r.tail, st.imsi.get(), 8);
                 r
             }
             3 => {
                 let clat = unsafe { cell_netif_clat_active() != 0 };
-                let v = u32::from(st.wds_up)
-                    | (u32::from(st.ipv6_prefix_len) << 8)
+                let v = u32::from(st.up)
+                    | (u32::from(st.v6.prefix) << 8)
                     | (u32::from(clat as u8) << 16)
-                    | (u32::from(st.pco_nat64_valid & 1) << 17);
-                let mut r = Message::result(v).with_arg(st.ipv4_dns1);
-                r.data[0..16].copy_from_slice(&st.ipv6_addr);
-                r.data[16..32].copy_from_slice(&st.ipv6_dns1);
-                r.tail[0..4].copy_from_slice(&st.ipv4_gw.to_le_bytes());
-                r.tail[4..8].copy_from_slice(&st.ipv4_dns2.to_le_bytes());
+                    | (u32::from(st.v6.nat64.is_some()) << 17);
+                let mut r = Message::result(v).with_arg(st.v4.dns[0]);
+                r.data[0..16].copy_from_slice(&st.v6.address);
+                r.data[16..32].copy_from_slice(&st.v6.dns[0]);
+                r.tail[0..4].copy_from_slice(&st.v4.gateway.to_le_bytes());
+                r.tail[4..8].copy_from_slice(&st.v4.dns[1].to_le_bytes());
                 r
             }
             4 => {
@@ -563,10 +421,10 @@ impl Radio {
                 if clat.active != 0 {
                     r.data[0..16].copy_from_slice(&clat.nat64_prefix);
                 } else {
-                    r.data[0..12].copy_from_slice(&st.pco_nat64_prefix);
+                    r.data[0..12].copy_from_slice(&st.v6.nat64.unwrap_or_default());
                 }
                 r.data[16..32].copy_from_slice(&clat.src_v6);
-                r.tail.copy_from_slice(&st.operator_name[24..32]);
+                put(&mut r.tail, st.operator.get(), 24);
                 r
             }
             _ => Message::error(INVALID),
@@ -660,8 +518,8 @@ impl Radio {
 
     fn advance(&mut self, now: u32) {
         if self.draining {
-            let step = unsafe { fg_driver_leave_step() };
-            self.draining = self.available && step != 1;
+            let gone = DRIVER.leave();
+            self.draining = self.available && !gone;
         }
         if !self.available {
             self.recovery = None;
@@ -686,14 +544,17 @@ impl Radio {
             }
             Operation::Scan { mut started, mut scanning } => {
                 if !self.draining {
-                    let status = unsafe { fg_driver_scan((!started) as i32) };
+                    let done = DRIVER.look(!started);
                     started = true;
-                    if status == 1 {
-                        self.publish_signal();
-                        return self.finish(Message::result(1));
+                    match done {
+                        Some(true) => {
+                            self.publish_signal();
+                            return self.finish(Message::result(1));
+                        }
+                        Some(false) => {}
+                        None => return self.finish(Message::error(OFFLINE)),
                     }
-                    if status < 0 { return self.finish(Message::error(OFFLINE)); }
-                    if !scanning && unsafe { fg_driver_scan_started() } != 0 {
+                    if !scanning && DRIVER.looks() {
                         scanning = true;
                         since = now;
                     }
@@ -730,27 +591,25 @@ impl Radio {
                     Phase::Drain => {
                         profile.ap.mfp = 0;
                         unsafe { *addr_of_mut!(SELECTED) = profile.ap; }
-                        if unsafe { fg_driver_join(profile.key.0.as_ptr(), profile.ap.open as u32) } == 0 {
+                        if !DRIVER.join(&profile.ap, &profile.key.0) {
                             return self.failed_attempt(profile, purpose, JOIN_NO_ANSWER, now);
                         }
-                        unsafe { fg_radio_stage(4); }
+                        report::stage(4);
                         since = now;
                         Phase::Link
                     }
                     Phase::Link => {
-                        let link = unsafe { fg_driver_link() };
-                        if link == 1 {
-                            let mut mac = [0; 6];
-                            unsafe { fg_radio_stage(5); fg_driver_mac(mac.as_mut_ptr()); }
-                            if unsafe { station_net_begin_join(mac.as_ptr()) } == 0 {
-                                unsafe { fg_wifi_event(8, 0); }
+                        let link = DRIVER.state();
+                        if link == Link::Up {
+                            report::stage(5);
+                            if unsafe { station_net_begin_join(DRIVER.own().as_ptr()) } == 0 {
+                                report::event(report::Event::NoAddress, 0);
                                 return self.failed_attempt(profile, purpose, JOIN_NO_ADDRESS, now);
                             }
                             since = now;
                             Phase::Address
-                        } else if link < 0 || elapsed(since, now, 16000) {
-                            if link == -3 { unsafe { fg_wifi_event(6, 0); } }
-                            let code = match link { -3 => JOIN_AUTH, -1 => JOIN_NO_ANSWER, _ => JOIN_HANDSHAKE_TIMEOUT };
+                        } else if link != Link::Joins || elapsed(since, now, 16000) {
+                            let code = link_error(link);
                             return self.failed_attempt(profile, purpose, code, now);
                         } else { Phase::Link }
                     }
@@ -758,30 +617,24 @@ impl Radio {
                         let status = unsafe { station_net_join_step() };
                         // Polling DHCP can also process a link-loss event on the receive
                         // path. Only commit the target while the association is still up.
-                        let link = unsafe { fg_driver_link() };
-                        if link != 1 {
-                            let code = match link {
-                                -3 => { unsafe { fg_wifi_event(6, 0); } JOIN_AUTH }
-                                -2 => JOIN_HANDSHAKE_TIMEOUT,
-                                _ => JOIN_NO_ANSWER,
-                            };
+                        let link = DRIVER.state();
+                        if link != Link::Up {
+                            let code = if link == Link::Joins { JOIN_NO_ANSWER } else { link_error(link) };
                             return self.failed_attempt(profile, purpose, code, now);
                         }
                         if status == 1 {
                             self.connected = profile.id;
                             self.key = Some(profile.key);
                             self.publish_signal();
-                            unsafe {
-                                cell_netif_sync_route(1, 0);
-                                fg_wifi_event(7, 0);
-                                fg_radio_stage(6);
-                            }
+                            unsafe { cell_netif_sync_route(1, 0) };
+                            report::event(report::Event::Address, 0);
+                            report::stage(6);
                             let mut reply = Message::result(self.connected);
                             reply.data[0] = if profile.ap.open { 0 } else { 2 };
                             return self.finish(match purpose { Purpose::Rollback(original) => original, _ => reply });
                         }
                         if status < 0 || elapsed(since, now, 30000) {
-                            unsafe { fg_wifi_event(8, 0); }
+                            report::event(report::Event::NoAddress, 0);
                             return self.failed_attempt(profile, purpose, JOIN_NO_ADDRESS, now);
                         }
                         Phase::Address
@@ -822,11 +675,12 @@ impl Radio {
         match (m.op, m.key) {
             (GET, LOCATION_FIX) => {
                 let mut fix = Message::result(0);
-                match unsafe { fg_location_query(m.value, fix.data.as_mut_ptr()) } {
-                    1 => { fix.value = 1; fix },
-                    0 => fix,
-                    _ => Message::error(OFFLINE),
+                let Some(place) = DRIVER.place(m.value) else { return Message::error(OFFLINE) };
+                if let Some(place) = place {
+                    fix.value = 1;
+                    fix.data[..16].copy_from_slice(&place);
                 }
+                fix
             }
             (GET, RADIO) => {
                 let mut r = Message::result((self.available && self.enabled) as u32);
@@ -854,8 +708,8 @@ impl Radio {
                 r.data[2] = (self.recovery.is_some() || matches!(self.job.as_ref().map(|j| &j.op),
                     Some(Operation::Join { purpose: Purpose::Recover(_) | Purpose::Rollback(_), .. }))) as u8;
                 r.data[3] = self.available as u8;
-                let (mut rekeys, mut reason) = (0, 0);
-                r.data[12] = unsafe { fg_wifi_counts(&mut rekeys, &mut reason) } as u8;
+                let (rekeys, reason, new_key) = report::counts();
+                r.data[12] = new_key as u8;
                 r.data[4..8].copy_from_slice(&rekeys.to_le_bytes());
                 r.data[8..12].copy_from_slice(&reason.to_le_bytes());
                 // The link's addresses for Settings' page, once there is a lease.
@@ -928,18 +782,12 @@ impl ActiveBurstGate {
 }
 
 pub fn run() -> ! {
-    let ready = unsafe { fg_platform_init() } != 0;
-    unsafe {
-        fg_radio_stage(1);
-        cell_netif_set_io(
-            Some(fg_cell_qmap_tx),
-            None,
-            Some(fg_cell_ipa_ready),
-        );
-    }
-    let available = ready && unsafe { fg_driver_start() } != 0;
+    let ready = DRIVER.prepare();
+    report::stage(1);
+    processors::connect();
+    let available = ready && DRIVER.start();
     if available {
-        unsafe { fg_radio_stage(2) };
+        report::stage(2);
     }
     let mut state = Radio {
         available,
@@ -956,10 +804,10 @@ pub fn run() -> ! {
     loop {
         let now = unsafe { ticks() };
         let cell_online = unsafe {
-            fg_driver_poll();
-            state.sync_transport_available(available && fg_driver_available() != 0);
+            DRIVER.poll();
+            state.sync_transport_available(available && DRIVER.available());
             if state.connected != 0 {
-                if fg_driver_link() == 1 {
+                if DRIVER.state() == Link::Up {
                     station_net_poll();
                     if station_net_has_address() == 0 {
                         state.lost_link(now);
@@ -972,11 +820,11 @@ pub fn run() -> ! {
             if state.connected == 0
                 && state.available
                 && cell_up_before
-                && fg_cell_ipa_ready() != 0
-                && fg_cell_bearer_generation() == state.cell_gen
+                && DRIVER.data().ready()
+                && DRIVER.status().generation == state.cell_gen
                 && now.wrapping_sub(last_qmi_ticks) < one_ms_ticks
             {
-                fg_cell_ipa_poll();
+                DRIVER.data().poll(&DRIVER);
                 cell_netif_poll();
             } else {
                 state.sync_cellular();
@@ -986,11 +834,11 @@ pub fn run() -> ! {
             let cell_up = state.available && cell_netif_is_online() != 0;
             let online = state.available && (state.connected != 0 || cell_up);
             if cell_up {
-                fg_cell_ipa_tx_batch(1);
+                DRIVER.data().together(true);
             }
             open_sockets_poll(SOCKETS, online as u32);
             if cell_up {
-                fg_cell_ipa_tx_batch(0);
+                DRIVER.data().together(false);
             }
             cell_up
         };
@@ -1000,13 +848,13 @@ pub fn run() -> ! {
             let cell_tx = if cell_online { unsafe { cell_netif_tx_frames() } } else { 0 };
             let sock_act = unsafe { open_sockets_active() };
             if cell_tx != 0 {
-                unsafe { fg_cell_ipa_poll() };
+                DRIVER.data().poll(&DRIVER);
             }
-            let busy_now = (state.connected != 0 && unsafe { station_net_frames() != 0 || fg_driver_rx_ready() != 0 })
+            let busy_now = (state.connected != 0 && (unsafe { station_net_frames() } != 0 || DRIVER.ready()))
                 || cell_rx != 0
                 || cell_tx != 0
                 || sock_act != 0
-                || (cell_online && unsafe { fg_cell_ipa_tx_pending() != 0 });
+                || (cell_online && DRIVER.data().busy());
             // Keep polling across short active-traffic bursts (TX completions, 1 ms LTE TTIs,
             // and immediate app follow-ups) without burning CPU when idle.
             if burst_gate.should_yield(busy_now, unsafe { ticks() }, burst_grace_ticks) {

@@ -7,13 +7,90 @@ mod protocol;
 mod router;
 include!("service.rs");
 
+#[path = "../text.rs"]
+mod text;
+use text::Text;
+#[path = "../modem/network/status.rs"]
+pub mod status;
+
+/// The driver, as the service sees it.
+mod processors {
+    use super::hardware::with;
+    use super::{AccessPoint, Status, Text, Wanted};
+    pub use super::status as network;
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Link {
+        Joins,
+        Up,
+        Lost,
+        NoKeys,
+        WrongKey,
+    }
+    pub mod report {
+        use super::with;
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        pub enum Event {
+            WrongKey,
+            Address,
+            NoAddress,
+        }
+        pub fn stage(stage: u32) {
+            with(|h| h.stage = stage);
+        }
+        pub fn signal(channel: u32, dbm: i32) {
+            with(|h| h.signal = (channel, dbm));
+        }
+        pub fn counts() -> (u32, u32, bool) {
+            with(|h| (0, 0, h.gtk_install_seen))
+        }
+        pub fn event(what: Event, _: u32) {
+            with(|h| h.events.push(what));
+        }
+    }
+    pub struct Data;
+    impl Data {
+        pub fn ready(&self) -> bool { false }
+        pub fn busy(&self) -> bool { false }
+        pub fn together(&self, _: bool) {}
+        pub fn poll(&self, _: &Driver) {}
+    }
+    pub struct Driver(Data);
+    pub static DRIVER: Driver = Driver(Data);
+    impl Driver {
+        pub fn prepare(&self) -> bool { true }
+        pub fn start(&self) -> bool { true }
+        pub fn available(&self) -> bool { true }
+        pub fn poll(&self) {}
+        pub fn poll_mobile(&self) {}
+        pub fn ready(&self) -> bool { false }
+        pub fn data(&self) -> &Data { &self.0 }
+        pub fn place(&self, _: u32) -> Option<Option<[u8; 16]>> { None }
+        pub fn own(&self) -> [u8; 6] { [0; 6] }
+        pub fn leave(&self) -> bool { with(|h| h.stopped) }
+        pub fn join(&self, ap: &AccessPoint, _: &[u8; 32]) -> bool {
+            with(|h| h.attempts.push(ap.bssid[5]));
+            true
+        }
+        pub fn look(&self, _: bool) -> Option<bool> { Some(false) }
+        pub fn looks(&self) -> bool { with(|h| h.scanning) }
+        pub fn state(&self) -> Link { with(|h| h.link) }
+        pub fn status(&self) -> Status { with(|h| h.cell) }
+        pub fn want(&self, wanted: Wanted) { with(|h| h.cell.wanted = wanted) }
+        pub fn access_point(&self, name: &[u8], family: u8) {
+            with(|h| (h.cell.apn, h.cell.family) = (Text::cut(name.iter().copied()), family));
+        }
+        pub fn pin(&self, pin: &[u8]) { with(|h| h.pin = pin.to_vec()) }
+    }
+    pub fn connect() {}
+}
+
 mod hardware {
     use super::*;
     use std::cell::RefCell;
     pub struct Fake {
-        pub link: i32,
+        pub link: Link,
         pub dhcp: i32,
-        pub scan: i32,
         pub scanning: bool,
         pub stopped: bool,
         pub attempts: Vec<u8>,
@@ -21,7 +98,9 @@ mod hardware {
         pub signal: (u32, i32),
         pub gtk_install_seen: bool,
         pub now: u32,
-        pub cell_qmi: FgCellQmiStatus,
+        pub cell: Status,
+        pub pin: Vec<u8>,
+        pub events: Vec<report::Event>,
         pub cell_online: bool,
         pub cell_default: bool,
         pub cell_clat: bool,
@@ -32,9 +111,9 @@ mod hardware {
     impl Default for Fake {
         fn default() -> Self {
             Self {
-                link: 0, dhcp: 0, scan: 0, scanning: false, stopped: false,
+                link: Link::Joins, dhcp: 0, scanning: false, stopped: false,
                 attempts: Vec::new(), stage: 0, signal: (0, 0), gtk_install_seen: false,
-                now: 0, cell_qmi: c_zero_init(), cell_online: false, cell_default: false,
+                now: 0, cell: Status { generation: 1, ..Status::NEW }, pin: Vec::new(), events: Vec::new(), cell_online: false, cell_default: false,
                 cell_clat: false, cell_sync_calls: 0, cell_route_calls: Vec::new(),
                 sockets_online_calls: Vec::new(),
             }
@@ -50,29 +129,6 @@ mod hardware {
     extern "C" fn ticks() -> u32 {
         with(|h| h.now)
     }
-    #[no_mangle]
-    extern "C" fn fg_driver_leave_step() -> i32 {
-        with(|h| h.stopped as i32)
-    }
-    #[no_mangle]
-    unsafe extern "C" fn fg_driver_join(_: *const u8, _: u32) -> i32 {
-        with(|h| h.attempts.push((*addr_of_mut!(SELECTED)).bssid[5]));
-        1
-    }
-    #[no_mangle]
-    extern "C" fn fg_driver_scan(_: i32) -> i32 {
-        with(|h| h.scan)
-    }
-    #[no_mangle]
-    extern "C" fn fg_driver_scan_started() -> i32 {
-        with(|h| h.scanning as i32)
-    }
-    #[no_mangle]
-    extern "C" fn fg_driver_link() -> i32 {
-        with(|h| h.link)
-    }
-    #[no_mangle]
-    extern "C" fn fg_driver_mac(_: *mut u8) {}
     #[no_mangle]
     extern "C" fn station_net_begin_join(_: *const u8) -> i32 {
         1
@@ -106,56 +162,7 @@ mod hardware {
         with(|h| h.sockets_online_calls.push(online));
     }
     #[no_mangle]
-    extern "C" fn fg_cell_qmi_poll() {}
-    #[no_mangle]
-    extern "C" fn fg_cell_bearer_generation() -> u32 { 1 }
-    #[no_mangle]
     extern "C" fn open_sockets_active() -> u32 { 0 }
-    #[no_mangle]
-    unsafe extern "C" fn fg_cell_qmi_status(out: *mut FgCellQmiStatus) -> i32 {
-        if out.is_null() { return 0; }
-        with(|h| *out = h.cell_qmi);
-        1
-    }
-    #[no_mangle]
-    extern "C" fn fg_cell_set_enabled(en: i32) {
-        with(|h| {
-            h.cell_qmi.enabled = en as u8;
-            h.cell_qmi.probe_only = (en == 2) as u8;
-        });
-    }
-    #[no_mangle]
-    unsafe extern "C" fn fg_cell_set_apn(apn: *const u8, ip_family: i32) {
-        with(|h| {
-            h.cell_qmi.apn.fill(0);
-            for i in 0..63 {
-                let b = *apn.add(i);
-                h.cell_qmi.apn[i] = b;
-                if b == 0 { break; }
-            }
-            h.cell_qmi.ip_family = ip_family as u8;
-        });
-    }
-    #[no_mangle]
-    unsafe extern "C" fn fg_cell_set_pin(_: *const u8) {}
-    #[no_mangle]
-    extern "C" fn fg_cell_ipa_poll() {}
-    #[no_mangle]
-    extern "C" fn fg_cell_ipa_ready() -> i32 { 0 }
-    #[no_mangle]
-    extern "C" fn fg_cell_ipa_tx_batch(_: i32) {}
-    #[no_mangle]
-    extern "C" fn fg_cell_ipa_tx_pending() -> i32 { 0 }
-    #[no_mangle]
-    unsafe extern "C" fn fg_cell_qmap_tx(_: u8, _: *const u8, _: u16) -> i32 { -1 }
-    #[no_mangle]
-    unsafe extern "C" fn fg_cell_qmap_rx_pop(_: *mut u8, _: *mut u8, _: u16, _: *mut u16) -> i32 { 0 }
-    #[no_mangle]
-    extern "C" fn cell_netif_set_io(
-        _: Option<unsafe extern "C" fn(u8, *const u8, u16) -> i32>,
-        _: Option<unsafe extern "C" fn(*mut u8, *mut u8, u16, *mut u16) -> i32>,
-        _: Option<unsafe extern "C" fn() -> i32>,
-    ) {}
     #[no_mangle]
     extern "C" fn cell_netif_apply_config(_: *const CellBearerCfg) -> i32 { 0 }
     #[no_mangle]
@@ -189,27 +196,11 @@ mod hardware {
     extern "C" fn cell_netif_tx_frames() -> u32 { 0 }
     #[no_mangle]
     extern "C" fn cell_netif_active_ipv4_host() -> u32 {
-        with(|h| if h.cell_clat { 0xc0000004 } else { h.cell_qmi.ipv4_addr })
+        with(|h| if h.cell_clat { 0xc0000004 } else { h.cell.v4.address })
     }
     #[no_mangle]
     unsafe extern "C" fn cell_netif_get_clat_cfg(out: *mut Clat464Cfg) {
         if !out.is_null() { *out = c_zero_init(); }
-    }
-    #[no_mangle]
-    extern "C" fn fg_radio_stage(stage: u32) {
-        with(|h| h.stage = stage);
-    }
-    #[no_mangle]
-    extern "C" fn fg_wifi_signal(channel: u32, rssi: i32) {
-        with(|h| h.signal = (channel, rssi));
-    }
-    #[no_mangle]
-    extern "C" fn fg_wifi_counts(_: *mut u32, _: *mut u32) -> u32 { with(|h| h.gtk_install_seen as u32) }
-    #[no_mangle]
-    extern "C" fn fg_wifi_event(_: u32, _: u32) {}
-    #[no_mangle]
-    extern "C" fn fg_location_query(_: u32, _: *mut u8) -> i32 {
-        -1
     }
 }
 
@@ -317,7 +308,7 @@ fn advance(r: &mut Radio, t: u32) {
 }
 fn complete(r: &mut Radio, t: u32) {
     hardware::with(|h| {
-        h.link = 1;
+        h.link = Link::Up;
         h.dhcp = 1;
     });
     for dt in 0..3 {
@@ -357,12 +348,12 @@ fn failed_switch_tries_an_alternate_and_returns_original_error_after_rollback() 
     assert_eq!(r.dispatch(&token).op, RADIO_PENDING);
     hardware::with(|h| {
         h.stopped = true;
-        h.link = -1;
+        h.link = Link::Lost;
     });
     advance(&mut r, 6);
     advance(&mut r, 7);
     advance(&mut r, 8);
-    hardware::with(|h| h.link = -3);
+    hardware::with(|h| h.link = Link::WrongKey);
     advance(&mut r, 9);
     assert_eq!(r.dispatch(&Message::new(GET, PROFILE, 0)).data[2], 1);
     assert!(r.dispatch(&Message::new(GET, RADIO, 0)).text().starts_with(b"WIFI RECONNECTING"));
@@ -390,10 +381,10 @@ fn rollback_recovers_the_old_network_on_another_ap_after_returning_the_target_er
 
     let ticket = join(&mut r, target);
     advance(&mut r, 4);
-    hardware::with(|h| h.link = -3);
+    hardware::with(|h| h.link = Link::WrongKey);
     advance(&mut r, 5); // The requested profile refuses authentication.
     advance(&mut r, 6);
-    hardware::with(|h| h.link = -1);
+    hardware::with(|h| h.link = Link::Lost);
     advance(&mut r, 7); // The previously connected AP is unavailable.
     let reply = r.dispatch(&ticket);
     assert_eq!((reply.op, reply.value), (OFFLINE, JOIN_AUTH));
@@ -414,7 +405,7 @@ fn dhcp_timeout_and_status_read_while_acquiring() {
     let a = ap(1, 1, 6);
     let mut r = radio(&[a]);
     let token = join(&mut r, a);
-    hardware::with(|h| h.link = 1);
+    hardware::with(|h| h.link = Link::Up);
     advance(&mut r, 1);
     advance(&mut r, 2);
     advance(&mut r, 30_001);
@@ -433,7 +424,7 @@ fn relink_falls_back_to_another_radio_without_an_external_ticket() {
     complete(&mut r, 1);
     assert_eq!(r.dispatch(&token).op, OK);
     r.lost_link(5);
-    hardware::with(|h| h.link = -1);
+    hardware::with(|h| h.link = Link::Lost);
     advance(&mut r, 505);
     advance(&mut r, 506);
     assert_eq!(r.dispatch(&Message::new(GET, PROFILE, 0)).data[2], 1);
@@ -502,7 +493,7 @@ fn a_dhcp_offer_at_link_loss_does_not_complete_a_switch() {
     advance(&mut r, 4);
     advance(&mut r, 5);
     hardware::with(|h| {
-        h.link = -1;
+        h.link = Link::Lost;
         h.dhcp = 1;
     });
     advance(&mut r, 6);
@@ -525,7 +516,7 @@ fn user_disconnect_cancels_a_deferred_rollback_after_target_failure() {
     let next = join(&mut r, b);
     advance(&mut r, 4);
     hardware::with(|h| {
-        h.link = -3;
+        h.link = Link::WrongKey;
         h.stopped = false;
     });
     advance(&mut r, 5);
@@ -546,11 +537,9 @@ fn user_disconnect_cancels_a_deferred_rollback_after_target_failure() {
 fn completed_scan_count_uses_the_current_access_point_table() {
     let _lock = SERIAL.lock().unwrap();
     let _r = radio(&[ap(1, 1, 6), ap(2, 1, 36)]);
-    unsafe {
-        assert_eq!(fg_station_scan_result_count(), 2);
-        fg_station_clear();
-        assert_eq!(fg_station_scan_result_count(), 0);
-    }
+    assert_eq!(networks::count(), 2);
+    networks::forget();
+    assert_eq!(networks::count(), 0);
 }
 
 #[test]
@@ -628,25 +617,25 @@ fn cellular_ipc_and_wifi_failover_keep_sockets_online() {
     let a = ap(1, 1, 6);
     let mut r = radio(&[a]);
     hardware::with(|h| {
-        h.cell_qmi = c_zero_init();
-        h.cell_qmi.sim_state = 4;
-        h.cell_qmi.enabled = 1;
-        h.cell_qmi.nas_registered = 1;
-        h.cell_qmi.ps_attached = 1;
-        h.cell_qmi.rat = 8;
-        h.cell_qmi.signal_bars = 3;
-        h.cell_qmi.wds_up = 2;
-        h.cell_qmi.ip_family = 6;
-        h.cell_qmi.mtu = 1420;
-        h.cell_qmi.rsrp_dbm = -95;
-        h.cell_qmi.rssi_dbm = -72;
-        h.cell_qmi.mcc[..3].copy_from_slice(b"310");
-        h.cell_qmi.mnc[..3].copy_from_slice(b"260");
-        h.cell_qmi.mnc_len = 3;
-        h.cell_qmi.operator_name[..8].copy_from_slice(b"T-Mobile");
-        h.cell_qmi.apn[..17].copy_from_slice(b"fast.t-mobile.com");
-        h.cell_qmi.iccid_valid = 1;
-        h.cell_qmi.iccid[..6].copy_from_slice(b"890126");
+        h.cell = Status {
+            wanted: Wanted::On,
+            sim: network::Sim::Ready,
+            registered: 1,
+            attached: true,
+            technology: 8,
+            bars: 3,
+            up: 2,
+            family: 6,
+            mtu: 1420,
+            signal: network::Signal { rsrp: -95, rssi: -72, ..network::Signal::NONE },
+            mcc: Text::of(b"310"),
+            mnc: Text::of(b"260"),
+            operator: Text::of(b"T-Mobile USA by any other name."),
+            apn: Text::of(b"fast.t-mobile.com"),
+            iccid: Text::of(b"89012600000000000001"),
+            imsi: Text::of(b"310260123456789"),
+            ..Status::NEW
+        };
         h.cell_online = true;
         h.cell_default = true;
         h.cell_clat = true;
@@ -674,7 +663,10 @@ fn cellular_ipc_and_wifi_failover_keep_sockets_online() {
 
     let p2 = r.dispatch(&Message::new(GET, CELLULAR, 2));
     assert_eq!(p2.op, OK);
-    assert_eq!(&p2.data[0..6], b"890126");
+    assert_eq!(&p2.data[0..24], b"89012600000000000001\0\0\0\0");
+    assert_eq!((&p2.data[24..32], &p2.tail[..]), (&b"31026012"[..], &b"3456789\0"[..]));
+    // The rest of the operator's name.
+    assert_eq!(&r.dispatch(&Message::new(GET, CELLULAR, 4)).tail[..], b"r name.\0");
 
     let mut set_apn = Message::new(EXECUTE, CELLULAR, CELL_CMD_SET_APN).with_arg(6);
     set_apn.put_text(b"wholesale");
@@ -718,10 +710,7 @@ fn modem_fatal_ssr_tears_down_wifi_and_cellular_to_offline() {
     let a = ap(1, 1, 6);
     let mut r = radio(&[a]);
     hardware::with(|h| {
-        h.cell_qmi = c_zero_init();
-        h.cell_qmi.enabled = 1;
-        h.cell_qmi.state = 5;
-        h.cell_qmi.wds_up = 2;
+        h.cell = Status { wanted: Wanted::On, state: network::State::Online, up: 2, ..Status::NEW };
         h.cell_online = true;
         h.cell_default = false;
         h.cell_clat = true;
@@ -739,8 +728,7 @@ fn modem_fatal_ssr_tears_down_wifi_and_cellular_to_offline() {
     r.recovery = Some((r.active_profile().unwrap(), 0, 2));
     hardware::with(|h| {
         h.stopped = false;
-        h.cell_qmi.state = 6; /* FG_CELL_STATE_ERROR */
-        h.cell_qmi.wds_up = 0;
+        (h.cell.state, h.cell.up) = (network::State::Failed, 0);
     });
     assert!(r.sync_transport_available(false));
     assert!(!r.available);
@@ -772,9 +760,7 @@ fn daily_cellular_limit_stops_the_bearer_and_respects_manual_off() {
     let _lock = SERIAL.lock().unwrap();
     let mut r = radio(&[]);
     hardware::with(|h| {
-        h.cell_qmi.enabled = 1;
-        h.cell_qmi.sim_state = 4;
-        h.cell_qmi.state = 5;
+        (h.cell.wanted, h.cell.sim, h.cell.state) = (Wanted::On, network::Sim::Ready, network::State::Online);
         h.cell_online = true;
         h.cell_default = true;
     });
@@ -788,47 +774,47 @@ fn daily_cellular_limit_stops_the_bearer_and_respects_manual_off() {
         let m = budget(100, step * 500_000);
         assert_eq!(r.dispatch(&m).op, OK);
         for _ in 0..499 {
-            assert_eq!(meter::fg_admit_ip(750, 0), 1);
-            assert_eq!(meter::fg_admit_ip(250, 1), 1);
+            assert!(meter::admit(750, false));
+            assert!(meter::admit(250, true));
         }
         if step == 200 {
             break;
         }
-        assert_eq!(meter::fg_admit_ip(1000, 1), 1);
-        assert_eq!(meter::fg_admit_ip(1, 0), 0);
+        assert!(meter::admit(1000, true));
+        assert!(!meter::admit(1, false));
         assert_eq!(r.dispatch(&m).data[0], 0);
     }
     let m = budget(100, 100_000_000);
     // A packet larger than the balance is rejected whole.
     let before = r.dispatch(&m);
     assert_eq!(before.value + before.arg, 99_999_000);
-    assert_eq!(meter::fg_admit_ip(1001, 0), 0);
-    assert_eq!(meter::fg_admit_ip(1, 1), 0);
+    assert!(!meter::admit(1001, false));
+    assert!(!meter::admit(1, true));
     r.sync_cellular();
     let paused = r.dispatch(&m);
     assert_eq!(paused.value + paused.arg, 99_999_000);
     assert_eq!(paused.data[0], 1);
     hardware::with(|h| {
-        assert_eq!(h.cell_qmi.enabled, 0);
+        assert_eq!(h.cell.wanted, Wanted::Off);
         assert!(!h.cell_online)
     });
     let enable = Message::new(EXECUTE, CELLULAR, CELL_CMD_SET_ENABLED).with_arg(1);
     r.dispatch(&enable);
-    hardware::with(|h| assert_eq!(h.cell_qmi.enabled, 0));
+    hardware::with(|h| assert_eq!(h.cell.wanted, Wanted::Off));
     // An automatic stop resumes tomorrow. A manual stop stays off.
     r.dispatch(&budget(101, 100_000_000));
     r.sync_cellular();
-    hardware::with(|h| assert_eq!(h.cell_qmi.enabled, 1));
+    hardware::with(|h| assert_eq!(h.cell.wanted, Wanted::On));
     for _ in 0..100_000 {
-        assert_eq!(meter::fg_admit_ip(1000, 1), 1);
+        assert!(meter::admit(1000, true));
     }
     r.sync_cellular();
     let exact = r.dispatch(&budget(101, 100_000_000));
     assert_eq!(exact.value + exact.arg, 100_000_000);
-    assert_eq!(meter::fg_admit_ip(1, 0), 0);
-    hardware::with(|h| assert_eq!(h.cell_qmi.enabled, 0));
+    assert!(!meter::admit(1, false));
+    hardware::with(|h| assert_eq!(h.cell.wanted, Wanted::Off));
     r.dispatch(&Message::new(EXECUTE, CELLULAR, CELL_CMD_SET_ENABLED).with_arg(0));
     r.dispatch(&budget(102, 500_000));
     r.sync_cellular();
-    hardware::with(|h| assert_eq!(h.cell_qmi.enabled, 0));
+    hardware::with(|h| assert_eq!(h.cell.wanted, Wanted::Off));
 }

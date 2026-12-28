@@ -8,6 +8,7 @@ use super::smem::Item;
 pub const VERSION: u32 = 0;
 pub const VERSION_TAKEN: u32 = 1;
 pub const OPEN: u32 = 2;
+pub const CLOSE: u32 = 3;
 pub const OPENED: u32 = 4;
 /// Room for messages: how long, and a number for it.
 pub const OFFERS: u32 = 5;
@@ -15,6 +16,7 @@ pub const DONE: u32 = 6;
 pub const ASK_OFFER: u32 = 7;
 pub const OFFER_ANSWER: u32 = 8;
 pub const DATA: u32 = 9;
+pub const CLOSED: u32 = 11;
 pub const MORE_DATA: u32 = 12;
 pub const RING_WHEN_READ: u32 = 13;
 /// And the room is offered again.
@@ -30,11 +32,12 @@ pub fn ring(bit: u32) {
 
 #[derive(Clone, Copy)]
 pub struct Queues {
-    /// Four words: how far this side's queue is read and written, and the other side's.
-    pub places: usize,
+    /// Two words for this side's queue and two for the other side's: how far it is read and written.
+    pub places: [usize; 2],
     pub send: Item,
     pub receive: Item,
-    pub bell: u32,
+    /// None: who sends rings, once for several messages.
+    pub bell: Option<u32>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Broken {
@@ -58,43 +61,52 @@ impl Message {
     pub fn word(&self, i: u32) -> u32 {
         get(self.queue.at + ((self.at + 8 + 4 * i) % self.queue.bytes) as usize)
     }
+    /// The bytes behind so many of these words.
+    pub fn load(&self, skip: u32, to: &mut [u8]) {
+        for (i, piece) in (skip..).zip(to.chunks_mut(4)) {
+            piece.copy_from_slice(&self.word(i).to_le_bytes()[..piece.len()]);
+        }
+    }
+    /// The name of a channel that opens.
+    pub fn name(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..self.value & 0xffff).map(|i| (self.word(i / 4) >> (8 * (i % 4))) as u8)
+    }
     /// The name of a channel that opens is this one. A zero may end it.
     pub fn names(&self, name: &str) -> bool {
-        let byte = |i: u32| (self.word(i / 4) >> (8 * (i % 4))) as u8;
-        let (bytes, n) = (self.value & 0xffff, name.len() as u32);
-        (bytes == n || bytes == n + 1 && byte(n) == 0) && name.bytes().zip(0..).all(|(c, i)| byte(i) == c)
+        self.name().eq(name.bytes()) || self.name().eq(name.bytes().chain([0]))
     }
 }
 
 impl Queues {
     /// False if there is no room for it now.
     pub fn send(&self, what: u32, channel: u32, value: u32, body: &[u32]) -> bool {
-        self.send_both(what, channel, value, body, &[])
+        self.send_words(what, channel, value, body.len(), body.iter().copied())
     }
     /// How many bytes the queue still takes.
     pub fn room(&self) -> u32 {
-        let (read, written, all) = (get(self.places), get(self.places + 4), self.send.bytes);
+        let (read, written, all) = (get(self.places[0]), get(self.places[0] + 4), self.send.bytes);
         if (read | written) % 8 != 0 || read >= all || written >= all {
             return 0;
         }
         if written < read { read - written } else { all - written + read }
     }
-    fn send_both(&self, what: u32, channel: u32, value: u32, first: &[u32], second: &[u32]) -> bool {
-        let (free, written, room) = (self.room(), get(self.places + 4), self.send.bytes);
-        let words = 2 + (first.len() + second.len()).next_multiple_of(2);
+    /// The same with a body of so many words.
+    pub fn send_words(&self, what: u32, channel: u32, value: u32, count: usize, body: impl Iterator<Item = u32>) -> bool {
+        let (free, written, room) = (self.room(), get(self.places[0] + 4), self.send.bytes);
+        let words = 2 + count.next_multiple_of(2);
         // The other side may still have to ask for a ring.
         if free < 4 * words as u32 + 16 {
             return false;
         }
-        let all = [channel << 16 | what, value].into_iter().chain(first.iter().chain(second).copied()).chain([0]);
+        let all = [channel << 16 | what, value].into_iter().chain(body.take(count)).chain([0]);
         let mut at = written;
         for word in all.take(words) {
             put(self.send.at + at as usize, word);
             at = (at + 4) % room;
         }
         barrier();
-        put(self.places + 4, at);
-        ring(self.bell);
+        put(self.places[0] + 4, at);
+        self.bell.into_iter().for_each(ring);
         true
     }
     /// Open a channel by a name of at most 31 letters.
@@ -112,7 +124,7 @@ impl Queues {
     /// The next one: Ok(None) if it is not there yet.
     pub fn next(&self) -> Result<Option<Message>, Broken> {
         let queue = self.receive;
-        let (at, written) = (get(self.places + 8), get(self.places + 12));
+        let (at, written) = (get(self.places[1]), get(self.places[1] + 4));
         if at == written {
             return Ok(None);
         }
@@ -139,9 +151,9 @@ impl Queues {
     /// Its place in the queue is free.
     pub fn taken(&self, m: &Message) {
         barrier();
-        put(self.places + 8, (m.at + m.bytes) % m.queue.bytes);
+        put(self.places[1], (m.at + m.bytes) % m.queue.bytes);
         if m.what == RING_WHEN_READ {
-            ring(self.bell);
+            self.bell.into_iter().for_each(ring);
         }
     }
 }
@@ -219,7 +231,8 @@ impl<const N: usize> Channel<N> {
             return false;
         }
         let Some(offer) = self.offers.take(|o| o.bytes >= bytes) else { return false };
-        let sent = link.send_both(DATA, self.ours, offer.number, &[bytes, 0], message);
+        let words = [bytes, 0].into_iter().chain(message.iter().copied());
+        let sent = link.send_words(DATA, self.ours, offer.number, 2 + message.len(), words);
         if sent { self.used.add(offer) } else { self.offers.add(offer) }
         sent
     }

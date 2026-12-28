@@ -532,7 +532,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     # 1. Build all AArch64 VioletOS components (with Fogona's Rust Touch backend).
     os.environ["VIOLET_CATALOG_VOLUME_RS"] = str(REPO / "system/package-manager/catalog_volume.rs")
 
-    wlan = HERE / "wlan"
     if len({given is None for given in (wlan_firmware, audio_firmware, speaker_acdb, speaker_profile)}) != 1:
         # The microphone, speakers and headphones all run on the audio DSP. A
         # Wi-Fi image without it boots fine and silently has no microphone.
@@ -545,14 +544,6 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
         sys.path.insert(0, str(REPO / "targets/moto-g-pure"))
         from build_supplicant import objects as supplicant_objects
         from build_ip import objects as ip_objects
-        for source in ["modem_smem.c", "firmware_services.c", "radio_platform.c", "qmi_cellular.c", "qmap.c", "ipa_gsi.c"]:
-            src_path = wlan / source
-            obj = out / (source + ".o")
-            run(common + (["-DFOGONA_GPU_GOVERNOR"] if governor else []) + (["-DFG_GPU_VOTE_RELEASE=1"] if vote_release else []) + (["-DFOGONA_METER"] if meter_enabled else [])
-                + ["-DFOGONA_RADIO", "-DFOGONA_JOIN", "-DFOGONA_WPA",
-                          "-I", bearssl / "inc", "-I", REPO / "services/radio/freestanding",
-                          "-I", wlan, "-I", HERE, "-c", src_path, "-o", obj])
-            radio_objects.append(obj)
         radio_objects.extend(supplicant_objects(REPO, out, common))
         # Wide socket rings (runtime/open/net.rs `fogona_wide_sockets`, supervisor.rs).
         radio_objects.extend(ip_objects(REPO, out, [*common, "-DVIOLET_WIDE_SOCKETS", "-DVIOLET_FOGONA_WIDE_SOCKETS"]))

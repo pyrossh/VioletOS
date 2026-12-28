@@ -60,3 +60,10 @@ pub fn until(us: u64, mut so: impl FnMut() -> bool) -> bool {
 pub fn wait_us(us: u64) {
     until(us, || false);
 }
+/// Let the other programs run for a millisecond.
+pub fn nap() {
+    extern "C" {
+        fn delay_ms(ms: u32);
+    }
+    unsafe { delay_ms(1) }
+}

@@ -3,7 +3,7 @@
 //! the channel for sound; Radio owns the queues to it from then on, and all it is told.
 use super::queues::{self, Broken, Queues};
 use super::shared::{characters, Shared};
-use super::{handoff, handoff::Handoff, machine, qmi, smem::Item};
+use super::{handoff, handoff::Handoff, machine, qmi, smem::Item, text};
 
 mod calls;
 mod codec;
@@ -68,7 +68,8 @@ impl Dsp {
     fn start(&mut self, page: &Handoff, motion: &motion::Page) -> Queues {
         let queue = |queue: &handoff::Queue| Item { at: queue.at.get() as usize, bytes: queue.bytes.get() };
         let dsp = &page.dsp;
-        let link = Queues { places: dsp.places.get() as usize, send: queue(&dsp.send), receive: queue(&dsp.receive), bell: BELL };
+        let places = dsp.places.get() as usize;
+        let link = Queues { places: [places, places + 8], send: queue(&dsp.send), receive: queue(&dsp.receive), bell: Some(BELL) };
         self.link = Some(link);
         self.sound.start(page);
         self.motion.start(motion);

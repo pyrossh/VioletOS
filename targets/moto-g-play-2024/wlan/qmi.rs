@@ -53,6 +53,17 @@ impl<'a> Values<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
         Values { rest: bytes, cut: false }
     }
+    /// The values with numbers below `N`, by their number. None if one of them comes twice, or if
+    /// the message ends within a value.
+    pub fn numbered<const N: usize>(mut self) -> Option<[Option<&'a [u8]>; N]> {
+        let mut found = [None; N];
+        for (number, value) in &mut self {
+            if let Some(place) = found.get_mut(number as usize) {
+                place.is_none().then(|| *place = Some(value))?;
+            }
+        }
+        (!self.cut && self.rest.is_empty()).then_some(found)
+    }
 }
 impl<'a> Iterator for Values<'a> {
     type Item = (u8, &'a [u8]);

@@ -31,7 +31,7 @@ fn same(entry: u32, id: u32) -> bool {
 pub const TABLES: Range<u64> = 0xc690_0000..0xc691_0000;
 /// Pages for tables, empty.
 fn empty<const N: usize>(at: [u64; N]) -> [&'static mut [u64]; N] {
-    // SAFETY: each of these is named once in this file, and is nobody else's (docs of memory.h).
+    // SAFETY: each of these is within `TABLES`, is named once in this file, and is nobody else's.
     at.map(|at| {
         let table = unsafe { words(at, 512) };
         table.fill(0);

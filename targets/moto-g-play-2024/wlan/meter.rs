@@ -1,5 +1,5 @@
 //! Radio owns the byte gate, including when every open app is suspended.
-//! The raw-IP callbacks and the IPC handler run on the same Radio thread.
+//! The packets and the IPC handler run on the same Radio thread.
 use crate::protocol::*;
 const LIMIT: u32 = 100_000_000;
 #[derive(Default)]
@@ -65,9 +65,8 @@ static mut GATE: Gate = Gate {
 fn gate() -> &'static mut Gate {
     unsafe { &mut *core::ptr::addr_of_mut!(GATE) }
 }
-#[no_mangle]
-pub extern "C" fn fg_admit_ip(len: u32, tx: i32) -> i32 {
-    gate().admit(len, tx != 0) as i32
+pub fn admit(len: u32, tx: bool) -> bool {
+    gate().admit(len, tx)
 }
 pub fn command(m: &Message) -> Message {
     let g = gate();
@@ -92,13 +91,10 @@ pub fn enable(mode: u32) -> u32 {
         mode
     }
 }
-pub fn transition() -> Option<i32> {
+/// There is room again after it was full, and mobile data was on then.
+pub fn resumes() -> bool {
     let g = gate();
-    if !g.full && g.resume {
-        g.resume = false;
-        return Some(1);
-    }
-    None
+    !g.full && core::mem::take(&mut g.resume)
 }
 pub fn stop_if_full(enabled: bool) -> bool {
     let g = gate();
