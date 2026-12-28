@@ -10,7 +10,7 @@ From the repository root, with the Android NDK and project Rust toolchain availa
 umask 077
 mkdir -m 700 -p build/fogona-migration-private
 python3 targets/moto-g-play-2024/build_backup.py build/sel4/fogona-migration-backup
-cc -O2 targets/moto-g-play-2024/backup_host.c $(pkg-config --cflags --libs libusb-1.0) -o build/sel4/fogona-migration-backup/backup-host
+python3 tools/usb_tools.py backup-host
 ```
 
 From **bootloader** Fastboot on the identified Fogona, temporarily boot the backup image with `fastboot -s SERIAL boot build/sel4/fogona-migration-backup/boot.img`. The splash stays still while it serves reads. Its USB product name is `VioletOS Fogona Backup`. The image checks the GPT and Android logical partition metadata using the same code as Storage. Its read command only accepts 4 KiB blocks within `violetdata`. It accepts no write commands. Retail fastbootd on the test Moto refused partition fetches.

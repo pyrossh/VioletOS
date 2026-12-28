@@ -88,10 +88,10 @@ An already extracted copy can go in
 For a temporary trial on a handset with a known bootable fallback, check for
 `product: fogona` with `fastboot getvar product`, then run
 `fastboot boot build/sel4/fogona/boot.img`. The timed build requests a reset
-after the trial. Build the host reader with libusb installed.
+after the trial. Build the host reader with Rust, libusb and pkg-config installed.
 
 ```sh
-cc -O2 targets/moto-g-play-2024/fogona_host.c $(pkg-config --cflags --libs libusb-1.0) -o build/sel4/fogona/fogona-host
+python3 tools/usb_tools.py fogona-host
 build/sel4/fogona/fogona-host log
 build/sel4/fogona/fogona-host status
 ```

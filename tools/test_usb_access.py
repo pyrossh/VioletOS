@@ -4,6 +4,7 @@ when the phone keeps it out, and that a phone nobody has set up still takes its 
 fogona-host and moto-package are built from their own sources against a pretend phone
 (fake_usb/fake_phone.rs), which refuses by the USB worker's own check. No USB, no libusb.
 """
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -22,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import locomo_usb_sync as locomo  # noqa: E402
 import moto  # noqa: E402
-from run_unit_tests import resolve_rustc  # noqa: E402
 import usb_access as say  # noqa: E402
+import usb_tools  # noqa: E402
 import violet_dev  # noqa: E402
 
 loader = importlib.machinery.SourceFileLoader("violet_moto", str(ROOT / "violet-moto"))
@@ -39,16 +40,20 @@ STARTING = "0"
 
 
 def setUpModule():
-    global BUILD, FOGONA, PACKAGE
+    """The tools, and each tool's own tests, against the pretend phone."""
+    global BUILD, FOGONA, PACKAGE, TESTS
     BUILD = tempfile.TemporaryDirectory()
     out = Path(BUILD.name)
-    FOGONA, PACKAGE, phone = out / "fogona-host", out / "moto-package", out / "libphone.a"
-    subprocess.run([resolve_rustc(os.environ.get("HOST_RUSTC")), "--edition=2021", "--crate-type=staticlib", "-Cpanic=abort", "-Cdebuginfo=0",
+    phone = out / "libfake_phone.rlib"
+    subprocess.run([usb_tools.rustc(), "--edition=2021", "--crate-type=rlib", "--crate-name=fake_phone", "-Cdebuginfo=0",
                     ROOT / "tools/fake_usb/fake_phone.rs", "-o", phone], check=True)
-    for source, binary in ((ROOT / "targets/moto-g-play-2024/fogona_host.c", FOGONA),
-                           (ROOT / "services/usb-diagnostics/host/moto_package.c", PACKAGE)):
-        subprocess.run([os.environ.get("CC") or "cc", "-std=gnu11", "-O1", "-Wall", "-Wextra",
-                        "-Dusleep=fake_usleep", "-I", ROOT / "tools/fake_usb", source, phone, "-lpthread", "-ldl", "-lm", "-o", binary], check=True)
+    options = ("--cfg=fake_phone", f"--extern=fake_phone={phone}")
+    FOGONA, PACKAGE, TESTS = out / "fogona-host", out / "moto-package", {tool: out / f"test-{tool}" for tool in usb_tools.TOOLS}
+    with ThreadPoolExecutor() as pool:
+        jobs = [pool.submit(usb_tools.build, tool, binary, options=options) for tool, binary in (("fogona-host", FOGONA), ("moto-package", PACKAGE))]
+        jobs += [pool.submit(usb_tools.build, tool, binary, session="VioletOS Test", options=(*options, "--test")) for tool, binary in TESTS.items()]
+        for job in jobs:
+            job.result()
 
 
 def tearDownModule():
@@ -73,6 +78,14 @@ class Phone:
                      if l and not l.startswith(("Connected", "Sending over"))]
         done.requests = self.log.read_text().splitlines()
         return done
+
+
+class OwnTests(unittest.TestCase):
+    def test_the_tools_own_tests(self):
+        for tool, binary in TESTS.items():
+            with self.subTest(tool=tool):
+                done = subprocess.run([binary], capture_output=True, text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class FogonaHost(unittest.TestCase):
@@ -124,8 +137,18 @@ class FogonaHost(unittest.TestCase):
             out.write_bytes(b"an earlier one")
             self.refused(say.OFF, Phone(ON, off_at="55"), "screenshot", out)
             self.assertEqual(out.read_bytes(), b"an earlier one")
-            self.assertEqual(Phone(ON).run(FOGONA, "screenshot", out).returncode, 0)
-            self.assertEqual(out.stat().st_size, 360 * 800 * 3 + len("P6\n360 800\n255\n"))
+            # an older phone answers half a row: that is no picture of the full size
+            done = Phone(ON, half="1").run(FOGONA, "screenshot-full", out)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn("phone needs full-resolution screenshot support", done.said[0])
+            self.assertEqual(out.read_bytes(), b"an earlier one")
+            for command, width, height, step in (("screenshot", 360, 800, 2), ("screenshot-full", 720, 1600, 1)):
+                self.assertEqual(Phone(ON).run(FOGONA, command, out).returncode, 0)
+                kind, size, most, pixels = out.read_bytes().split(b"\n", 3)
+                self.assertEqual((kind, size, most, len(pixels)), (b"P6", b"%d %d" % (width, height), b"255", width * height * 3))
+                for x, y in ((0, 0), (1, 1), (width - 1, height - 1)):
+                    at = (y * width + x) * 3
+                    self.assertEqual(pixels[at:at + 3], bytes(v & 255 for v in (x * step, y * step, (x ^ y) * step)))
 
     def test_the_pad_and_questions_are_answered_by_hand(self):
         self.refused(say.PRIVATE, Phone(PAD), "touch", "1", "2", "1")
@@ -248,14 +271,15 @@ class Provisioning(unittest.TestCase):
     def test_violet_moto_wants_the_fogona_host_of_this_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
-            for name in (violet_moto.ADAPTER, violet_moto.HOST, violet_moto.HOST_SOURCE):
+            for name in (violet_moto.ADAPTER, violet_moto.HOST, *violet_moto.HOST_SOURCES):
                 (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 (repo / name).write_text("")
                 (repo / name).chmod(0o755)
-            os.utime(repo / violet_moto.HOST_SOURCE, (1000, 1000))
+            for source in violet_moto.HOST_SOURCES:
+                os.utime(repo / source, (1000, 1000))
             os.utime(repo / violet_moto.HOST, (2000, 2000))
             self.assertEqual(violet_moto.publisher_tools(repo)[1], repo.resolve() / violet_moto.HOST)
-            os.utime(repo / violet_moto.HOST_SOURCE, (3000, 3000))
+            os.utime(repo / violet_moto.HOST_SOURCES[-1], (3000, 3000))
             with self.assertRaisesRegex(violet_moto.CliError, "older than its source"):
                 violet_moto.publisher_tools(repo)
 

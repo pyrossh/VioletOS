@@ -541,7 +541,7 @@ def discover_app(repo_root: Path, app_arg: str) -> AppSpec:
 
 
 def validate_data_relpath(relpath: str) -> str:
-    """Validate `/data/<relpath>` matching `fogona_host.c::valid_data_relpath`."""
+    """Validate `/data/<relpath>` matching `data` in tools/usb/push.rs."""
     if not relpath or relpath.startswith("/") or relpath.startswith("."):
         raise DevToolError(f"Invalid /data relative path: {relpath!r}")
     parts = relpath.split("/")
@@ -558,7 +558,7 @@ def validate_data_relpath(relpath: str) -> str:
 
 
 def format_usb_location(bus: int, ports: Sequence[int]) -> Tuple[str, int]:
-    """Compute `(BUS-PORT[.PORT], locationID)` matching IOKit & `fogona_host.c`."""
+    """Compute `(BUS-PORT[.PORT], locationID)` matching IOKit & tools/usb/libusb.rs."""
     loc = (bus & 0xFF) << 24
     parts = [str(bus)]
     for i, p in enumerate(ports[:6]):
@@ -796,29 +796,6 @@ def select_fogona_device(
 # ---------------------------------------------------------------------------
 
 
-def _find_static_libusb(repo_root: Path) -> Optional[Tuple[Path, Path]]:
-    candidates: List[Path] = []
-    env_dir = os.environ.get("VIOLET_LIBUSB_DIR")
-    if env_dir:
-        candidates.append(Path(env_dir))
-    candidates.append(repo_root.parent / "toolchain" / "bottles" / "libusb" / "1.0.30")
-    for ht in (
-        repo_root / "build" / "host-tools",
-        repo_root.parent / "VioletOS" / "build" / "host-tools",
-    ):
-        if ht.is_dir():
-            for child in sorted(ht.glob("libusb-1.0*"), reverse=True):
-                candidates.append(child)
-    for base in candidates:
-        for inc, arc in (
-            (base / "include" / "libusb-1.0", base / "lib" / "libusb-1.0.a"),
-            (base / "libusb", base / "libusb" / ".libs" / "libusb-1.0.a"),
-        ):
-            if (inc / "libusb.h").is_file() and arc.is_file():
-                return inc, arc
-    return None
-
-
 def find_fogona_host(
     *,
     repo_root: Optional[Path] = None,
@@ -845,7 +822,7 @@ def ensure_fogona_host(
     repo_root: Optional[Path] = None,
     explicit: Optional[str] = None,
 ) -> Path:
-    """Locate `fogona-host`, compiling `targets/moto-g-play-2024/fogona_host.c` if needed."""
+    """Locate `fogona-host`, or build it (tools/usb_tools.py)."""
     existing = find_fogona_host(repo_root=repo_root, explicit=explicit)
     if existing is not None:
         return existing
@@ -853,56 +830,15 @@ def ensure_fogona_host(
         raise DevToolError(f"fogona-host not found or not executable: {explicit}")
 
     root = repo_root or find_repo_root()
-    src = root / "targets" / "moto-g-play-2024" / "fogona_host.c"
-    cc = shutil.which("cc")
-    if not src.is_file() or not cc:
-        raise DevToolError(
-            "fogona-host not found and cannot be compiled (missing fogona_host.c or cc)."
-        )
-
     out = root / "build" / "fogona-tools" / "fogona-host"
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    static_libusb = _find_static_libusb(root)
-    if static_libusb is not None:
-        inc_dir, archive = static_libusb
-        cmd = [
-            cc,
-            "-O2",
-            str(src),
-            f"-I{inc_dir}",
-            str(archive),
-            "-framework",
-            "IOKit",
-            "-framework",
-            "CoreFoundation",
-            "-framework",
-            "Security",
-            "-o",
-            str(out),
-        ]
-    else:
-        pkg = shutil.which("pkg-config")
-        if not pkg:
-            raise DevToolError(
-                "fogona-host not found and neither static libusb nor pkg-config is available."
-            )
-        flags = subprocess.run(
-            [pkg, "--cflags", "--libs", "libusb-1.0"],
-            capture_output=True,
-            text=True,
-        )
-        if flags.returncode != 0:
-            raise DevToolError(
-                "fogona-host not found and `pkg-config libusb-1.0` failed. "
-                "Install libusb (`brew install libusb`) or pass --fogona-host PATH."
-            )
-        cmd = [cc, "-O2", str(src), *shlex.split(flags.stdout), "-o", str(out)]
-
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(
+        [sys.executable, str(root / "tools" / "usb_tools.py"), "fogona-host", str(out)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
     if proc.returncode != 0 or not out.is_file():
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise DevToolError(f"Failed compiling fogona-host: {err}")
+        raise DevToolError(f"fogona-host not found and could not be built: {(proc.stderr or proc.stdout).strip()}")
     return out
 
 

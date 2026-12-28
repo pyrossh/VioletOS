@@ -41,12 +41,12 @@ import time
 from pathlib import Path
 
 import usb_access
+import usb_tools
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT.parent
 FASTBOOT = WORK / "platform-tools/fastboot"
 HOST = ROOT / "build/fogona-tools/fogona-host"
-HOST_SOURCE = ROOT / "targets/moto-g-play-2024/fogona_host.c"
 FIRMWARE = WORK / "VioletOS/build/moto-fogona"
 STATE = ROOT / "build/moto-state.json"
 SERIAL = os.environ.get("MOTO_SERIAL", "").strip()
@@ -65,7 +65,7 @@ def run(cmd, timeout=60, check=False, quiet=False):
 
 
 def host(*args, timeout=25):
-    if not HOST.exists() or HOST.stat().st_mtime < HOST_SOURCE.stat().st_mtime:
+    if not HOST.exists() or HOST.stat().st_mtime < max(source.stat().st_mtime for source in usb_tools.sources("fogona-host")):
         build_host()
     code, out = run([str(HOST), *map(str, args)], timeout=timeout)
     refused = usb_access.refusal(code, out)
@@ -75,12 +75,11 @@ def host(*args, timeout=25):
 
 
 def build_host():
-    """fogona-host from this branch's own source (it has `screenshot`), linked with the
-    toolchain's libusb."""
-    usb = WORK / "toolchain/bottles/libusb/1.0.30"
-    HOST.parent.mkdir(parents=True, exist_ok=True)
-    run(["cc", "-O2", str(HOST_SOURCE), f"-I{usb}/include/libusb-1.0", f"-I{usb}/include",
-         str(usb / "lib/libusb-1.0.a"), "-framework", "IOKit", "-framework", "CoreFoundation", "-framework", "Security", "-o", str(HOST)], check=True)
+    """fogona-host from this branch's own source (it has `screenshot`)."""
+    try:
+        usb_tools.build("fogona-host", HOST)
+    except usb_tools.BuildError as error:
+        raise SystemExit(str(error))
 
 
 def fastboot(*args, timeout=60):

@@ -31,7 +31,7 @@ BUILDER = Path("targets/moto-g-play-2024/build.py")
 DEFAULT_IMAGE = Path("build/sel4/fogona/boot.img")
 BUILD_CACHE = DEFAULT_IMAGE.with_name(".violet-moto-cache.json")
 HOST = Path("build/sel4/fogona/fogona-host")
-HOST_SOURCE = Path("targets/moto-g-play-2024/fogona_host.c")
+HOST_SOURCES = [Path("targets/moto-g-play-2024/fogona_host.rs"), *(Path("tools/usb") / name for name in ("libusb.rs", "push.rs", "say.rs"))]
 ADAPTER = Path("services/usb-diagnostics/host/provision-publisher")
 KEY_PATTERN = re.compile(r"[0-9a-f]{32}\.[0-9a-f]{32}")
 ENTITLEMENTS_URL = "https://publish.apps.chariots.sh/fulfillment/entitlements"
@@ -858,7 +858,7 @@ def publisher_tools(repo):
     if not adapter.is_file() or not host.is_file() or not os.access(host, os.X_OK):
         raise CliError("Build fogona-host in the VioletOS checkout as shown in the board guide.")
     # An older one cannot wait for a phone that is starting, nor say what to turn on.
-    if host.stat().st_mtime < (repo / HOST_SOURCE).stat().st_mtime:
+    if host.stat().st_mtime < max((repo / source).stat().st_mtime for source in HOST_SOURCES):
         raise CliError("fogona-host is older than its source. Build it again as shown in the board guide.")
     return adapter, host
 
@@ -981,7 +981,7 @@ review both Android lpdump slot layouts for free space and an absent violetdata.
 After creating the volume, verify its extents in Android before booting VioletOS.
 For an existing development phone, run flash --apply to build or reuse the
 current checkout's image, validate storage and both boot chains with a read-only RAM boot, and replace
-the boot image on active slot A. The check requires libusb and pkg-config.
+the boot image on active slot A. The check requires Rust, libusb and pkg-config.
 Developer flash on A requires an existing VioletOS installation.
 Use --slot b for a handset with a working B bootloader. An active, successful
 slot B can be updated directly. The optional trial command boots from RAM.

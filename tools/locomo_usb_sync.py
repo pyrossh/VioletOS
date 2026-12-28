@@ -1182,31 +1182,6 @@ def _fogona_host_supports_generic_data_push(binary: Path) -> bool:
         return False
 
 
-def _find_static_libusb_paths() -> Optional[Tuple[Path, Path]]:
-    """Locate `(include_dir, libusb_a)` for compiling `fogona_host.c` locally on macOS."""
-    root = _repo_root()
-    candidates: List[Path] = []
-    env_dir = os.environ.get("VIOLET_LIBUSB_DIR")
-    if env_dir:
-        candidates.append(Path(env_dir))
-    candidates.append(root.parent / "toolchain" / "bottles" / "libusb" / "1.0.30")
-    for ht_root in (root / "build" / "host-tools", root.parent / "VioletOS" / "build" / "host-tools"):
-        rustup_link = ht_root / "rustup"
-        resolved_ht = rustup_link.resolve().parent if rustup_link.exists() else ht_root
-        if resolved_ht.is_dir():
-            for child in sorted(resolved_ht.glob("libusb-1.0*"), reverse=True):
-                candidates.append(child)
-
-    for base in candidates:
-        for inc, archive in (
-            (base / "include" / "libusb-1.0", base / "lib" / "libusb-1.0.a"),
-            (base / "libusb", base / "libusb" / ".libs" / "libusb-1.0.a"),
-        ):
-            if (inc / "libusb.h").is_file() and archive.is_file():
-                return inc, archive
-    return None
-
-
 def find_fogona_host(
     explicit: Optional[str] = None,
     *,
@@ -1243,31 +1218,13 @@ def ensure_fogona_host(explicit: Optional[str] = None) -> Optional[Path]:
         return find_fogona_host(explicit, require_generic_data_push=False)
 
     root = _repo_root()
-    src = root / "targets" / "moto-g-play-2024" / "fogona_host.c"
-    libusb_paths = _find_static_libusb_paths()
-    cc = shutil.which("cc")
-    if not src.is_file() or libusb_paths is None or not cc:
-        return find_fogona_host(None, require_generic_data_push=False)
-
-    inc_dir, archive = libusb_paths
     out = root / "build" / "sel4" / "fogona" / "fogona-host"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        cc,
-        "-O2",
-        str(src),
-        f"-I{inc_dir}",
-        str(archive),
-        "-framework",
-        "IOKit",
-        "-framework",
-        "CoreFoundation",
-        "-framework",
-        "Security",
-        "-o",
-        str(out),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(
+        [sys.executable, str(root / "tools" / "usb_tools.py"), "fogona-host", str(out)],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
     if proc.returncode == 0 and out.is_file():
         return out
     return find_fogona_host(None, require_generic_data_push=False)

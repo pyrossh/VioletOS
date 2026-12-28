@@ -250,7 +250,7 @@ fn the_bluetooth_seed_lets_the_services_on_its_core_run_and_gathers_their_jitter
     assert!(core.at(seed::GATHERING) > 0);
     assert_eq!(core.priority, seed::SERVING, "back at its own priority to serve");
     // The services' work was done while it gathered, within a few of its
-    // yields, not after it: the host's request is answered in time (moto_package.c: 3 s).
+    // yields, not after it: the host's request is answered in time (moto_package.rs: 3 s).
     for name in ["usb-diagnostics", "supervisor", "storage"] {
         let done = core.other(name).done_ns.unwrap_or_else(|| panic!("{name} never ran during the seed"));
         assert!(done - start < 1_000_000, "{name} waited {} us for the seed", (done - start) / 1000);

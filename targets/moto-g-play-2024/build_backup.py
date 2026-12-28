@@ -4,11 +4,11 @@ from pathlib import Path
 import os
 import subprocess
 import re
-import shlex
 import sys
 from build import REPO, find_rustc, pack_boot_v4
-sys.path.insert(0, str(REPO / "platform/sel4"))
+sys.path[:0] = [str(REPO / "platform/sel4"), str(REPO / "tools")]
 import sel4_numbers
+import usb_tools
 
 def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage=False, diagnose_id=None):
     if diagnose_id is not None and (not re.fullmatch(r"[a-f0-9]{16}", diagnose_id)
@@ -28,15 +28,15 @@ def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage
     rustflags = []
     source = board / "backup.rs"
     if diagnose_id is not None:
-        product = f'-DFOGONA_DIAGNOSE_PRODUCT="VioletOS Diagnose {diagnose_id}"'
-        cflags.append(product)
+        session = f"VioletOS Diagnose {diagnose_id}"
+        cflags.append(f'-DFOGONA_DIAGNOSE_PRODUCT="{session}"')
         source = board / "diagnose.rs"
         rustflags.append("--cfg=fogona_diagnose")
     elif reset_id is not None:
         if not re.fullmatch(r"[a-f0-9]{16}", reset_id) or (not check_storage and (not userdata_bytes or userdata_bytes <= 0)):
             raise ValueError("expected a reset session ID and userdata size")
-        product = f'-DFOGONA_RESET_PRODUCT="VioletOS Reset {reset_id}"'
-        cflags.append(product)
+        session = f"VioletOS Reset {reset_id}"
+        cflags.append(f'-DFOGONA_RESET_PRODUCT="{session}"')
         if check_storage:
             rustflags.append("--cfg=storage_check")
         if apply:
@@ -44,10 +44,8 @@ def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage
         source = board / "reset_image.rs"
         (out / "size.rs").write_text(str(userdata_bytes or 0) + "u64")
     if reset_id is not None or diagnose_id is not None:
-        host, binary = ("diagnose_host.c", "diagnose-host") if diagnose_id else ("fogona_host.c", "reset-host")
-        usb_flags = shlex.split(subprocess.check_output(
-            ["pkg-config", "--cflags", "--libs", "libusb-1.0"], text=True))
-        subprocess.run(["cc", "-O2", product, board / host, *usb_flags, "-o", out / binary], check=True)
+        tool, binary = ("diagnose-host", "diagnose-host") if diagnose_id else ("fogona-host", "reset-host")
+        usb_tools.build(tool, out / binary, session=session)
     subprocess.run([find_rustc(arch), "--edition=2021", "--target", arch, "-O", "--cfg", "fogona_backup",
                     "-C", "relocation-model=pic", "-C", "panic=abort", "--crate-type=staticlib",
                     *rustflags, source, "-o", archive], check=True,

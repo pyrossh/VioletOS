@@ -22,9 +22,10 @@ import sys
 import time
 
 repo = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(repo / "tools"), str(repo / "image/packages")]
+sys.path[:0] = [str(repo / "tools"), str(repo / "image/packages"), str(repo / "platform/sel4")]
 from run import finish
 from package_format import HANDSET_LIMIT, HEADER, code_word, pack, unpack
+import sel4_numbers
 import sign
 
 moto = repo / "build/sel4/moto-aarch64"
@@ -89,11 +90,10 @@ def edited(blob, code=None, first=None):
 
 
 def confirming_code(out):
-    """services/usb-diagnostics/tests/confirmation.c, linked as a package's code."""
+    """services/usb-diagnostics/tests/confirmation.rs, linked as a package's code."""
     packages = moto / "packages"
-    run(cc, "--target=aarch64-none-elf", "-mcpu=cortex-a53", "-mgeneral-regs-only", "-mstrict-align", "-Oz",
-        "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-        "-fno-pic", "-c", repo / "services/usb-diagnostics/tests/confirmation.c", "-o", "confirm.o", cwd=out)
+    rustc = module("violet_stack64", repo / "targets/qemu64/stack.py").find_rustc("aarch64-unknown-none")
+    run(*sel4_numbers.glue(rustc, repo / "services/usb-diagnostics/tests/confirmation.rs", "confirm.o", "confirm.d"), cwd=out)
     run(cc.with_name("ld.lld"), "--gc-sections", "-z", "max-page-size=4096", "-T", packages / "component.ld",
         packages / "transport.o", "confirm.o", packages / "strings.o", "-o", "confirm.elf", cwd=out)
     run(cc.with_name("llvm-objcopy"), "-O", "binary", "-j", ".text", "confirm.elf", "confirm.bin", cwd=out)

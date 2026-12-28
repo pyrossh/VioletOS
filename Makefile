@@ -27,15 +27,16 @@ print(ok)' ); \
 		$(VENV)/bin/python -m pip install -q -r $<; \
 	fi
 	touch $@
-build/sel4/viewer: tools/emulator/viewer.c
+# A program for this computer, with SDL2 and what else it links.
+SDL_PROGRAM = "$(HOST_RUSTC)" --edition=2021 -O $< -o $@ $(addprefix -Clink-arg=,$(shell sdl2-config --libs))
+build/sel4/viewer: tools/emulator/viewer.rs $(wildcard tools/emulator/*.rs)
 	mkdir -p $(@D)
-	$(CC) $(VIEWER_FLAGS) -std=c11 -O2 -Wall -Wextra $(shell sdl2-config --cflags) $< -o $@ $(shell sdl2-config --libs) $(VIEWER_LIBS)
+	$(SDL_PROGRAM) $(VIEWER_LIBS)
 VIEWER := build/sel4/viewer
 ifeq ($(shell uname -s),Darwin)
-VIEWER_FLAGS := -x objective-c
-# viewer.c sets the Dock icon with AppKit; link it explicitly, since sdl2-config
+# The viewer sets the Dock icon with AppKit; link it explicitly, since sdl2-config
 # --libs names no frameworks for a shared SDL2 such as Homebrew's.
-VIEWER_LIBS := -framework AppKit -framework Foundation
+VIEWER_LIBS := -Clink-arg=-framework -Clink-arg=AppKit
 VIEWER := build/sel4/VioletOS.app/Contents/MacOS/viewer
 $(VIEWER): build/sel4/viewer tools/emulator/Info.plist tools/emulator/VioletOS.icns
 	mkdir -p $(@D)
@@ -59,9 +60,9 @@ test-emulator: qemu-image
 	@set -e; for mode in normal delayed drop-before drop-after stuck setup reset1 reset2; do \
 	  $(PYTHON) targets/qemu/test_guest.py --spi $$mode --watchdog-enabled; \
 	done
-build/simulator: src/screen.c src/screen.h src/glyphs.h targets/mac-simulator/simulator.c
+build/simulator: targets/mac-simulator/simulator.rs targets/mac-simulator/screen.rs tools/emulator/sdl.rs src/glyphs.h
 	mkdir -p $(@D)
-	$(CC) -std=c11 -O2 -Wall -Wextra $(shell sdl2-config --cflags) -Isrc src/screen.c targets/mac-simulator/simulator.c -o $@ $(shell sdl2-config --libs)
+	$(SDL_PROGRAM)
 sim: build/simulator
 	./build/simulator
 
@@ -223,9 +224,9 @@ test-moto-ui: moto
 moto-debug: build/moto-debug
 	@$<
 
-build/moto-debug: services/usb-diagnostics/host/moto_debug.c
-	@mkdir -p build
-	$(CC) -Wall -Wextra -Werror -std=c11 $< $$(pkg-config --cflags --libs libusb-1.0) -o $@
+USB_TOOL := tools/usb_tools.py $(wildcard tools/usb/*.rs services/usb-diagnostics/host/*.rs)
+build/moto-debug build/moto-package: $(USB_TOOL)
+	$(PYTHON) tools/usb_tools.py $(@F) $@
 
 .PHONY: test-moto-radio
 MOTO_WIFI_STOCK ?= build/xt2163dl/S3RHS32.20-42-13-2-3-2/stock/wifi
@@ -281,10 +282,6 @@ build/BitchatPeer.app/Contents/MacOS/bitchat-peer: tools/bitchat-peer/main.swift
 	cp tools/bitchat-peer/Info.plist build/BitchatPeer.app/Contents/Info.plist
 	swiftc -O $< -o $@
 	codesign --force -s "$${BITCHAT_PEER_IDENTITY:-$$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/{print $$2; exit}')}" build/BitchatPeer.app 2>/dev/null || codesign --force -s - build/BitchatPeer.app
-
-build/moto-package: services/usb-diagnostics/host/moto_package.c
-	@mkdir -p build
-	$(CC) -Wall -Wextra -Werror -std=c11 $< $$(pkg-config --cflags --libs libusb-1.0) -o $@
 
 .PHONY: moto-component
 moto-component: setup

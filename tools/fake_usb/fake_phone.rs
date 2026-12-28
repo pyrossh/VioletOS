@@ -1,16 +1,17 @@
-//! A pretend phone behind libusb.h, for tools/test_usb_access.py. It answers as the Moto G Play's
+//! A pretend phone in libusb's place, for tools/test_usb_access.py. It answers as the Moto G Play's
 //! USB worker does, by the worker's own check (usb_rules.rs), or as the Moto G Pure's where the
 //! tool needs it; the tools under test are the real ones.
 //!
 //!   FAKE_PRODUCT   "VioletOS Fogona" (default) or "VioletOS Diagnostics"
 //!   FAKE_STATES    MS:WORD:HEALTHY,...: Display's word (hex) and the health flag from
-//!                  each moment on, by the clock that the tool's own usleep moves
+//!                  each moment on, by the clock that the tool's own waiting moves
 //!   FAKE_OLD       an image from before USB access: no such lines, and nothing asked
 //!   FAKE_TEST      the status says it is a test image (VIOLET_TEST_USB_PROMPTS)
 //!   FAKE_KEY       the phone has a publishing key already
 //!   FAKE_SAME_KEY  and it is the one it is given
 //!   FAKE_STALL     no status
 //!   FAKE_OFF_AT    HEX or HEX:N: USB access goes off with the Nth request of that number
+//!   FAKE_HALF      the screen in half its size only, whatever is asked
 //!   FAKE_NO_BULK   control writes only
 //!   FAKE_LOG       a file with one line for every request, and every block taken
 use std::ffi::{c_char, c_int, c_uint, c_void};
@@ -178,6 +179,16 @@ impl Phone {
                 data[..n].copy_from_slice(&part[..n]);
                 return n as c_int;
             }
+            // A pixel says where it is on the glass.
+            (READ, rules::SCREEN) if !pure() => {
+                let step = if index == 1 && !has("HALF") { 1 } else { 2 };
+                let n = data.len().min(720 / step * 3);
+                for (x, pixel) in data[..n].chunks_mut(3).enumerate() {
+                    let (x, y) = ((x * step) as u32, value);
+                    pixel.copy_from_slice(&[x, y, x ^ y].map(|part| part as u8));
+                }
+                return n as c_int;
+            }
             // No audio bench in this image.
             (WRITE, rules::AUDIO_BENCH) => return PIPE,
             (WRITE, rules::DATA) => self.landed += data.len() as u32,
@@ -194,54 +205,37 @@ impl Phone {
     }
 }
 
-// ---- libusb.h ----
+// ---- libusb ----
 
-#[repr(C)]
-pub struct DeviceDescriptor {
-    vendor: u16,
-    product: u16,
-    product_name: u8,
-}
-#[repr(C)]
-pub struct EndpointDescriptor {
-    address: u8,
-    attributes: u8,
-    packet: u16,
-}
-#[repr(C)]
-pub struct InterfaceDescriptor {
-    endpoints: u8,
-    endpoint: *const EndpointDescriptor,
-}
-#[repr(C)]
-pub struct Interface {
-    settings: *const InterfaceDescriptor,
-    count: c_int,
-}
-#[repr(C)]
-pub struct ConfigDescriptor {
-    interfaces: u8,
-    interface: *const Interface,
-}
+#[allow(clashing_extern_declarations)]
+#[path = "../usb/libusb.rs"]
+mod libusb;
+use libusb::{ConfigDescriptor, DeviceDescriptor, EndpointDescriptor, Interface, InterfaceDescriptor};
 struct Constant<T>(T);
 // SAFETY: nobody writes them.
 unsafe impl<T> Sync for Constant<T> {}
 /// The one phone: a device and its handle are this address.
 static DEVICE: u8 = 0;
 static DEVICES: Constant<[*const u8; 2]> = Constant([addr_of!(DEVICE), null()]);
-static BULK: EndpointDescriptor = EndpointDescriptor { address: 1, attributes: 2, packet: 512 };
+static BULK: Constant<EndpointDescriptor> =
+    Constant(EndpointDescriptor { length: 7, kind: 5, address: 1, attributes: 2, packet: 512, others: [0; 3], extra: null(), extra_length: 0 });
 const fn setting(endpoints: u8) -> Constant<InterfaceDescriptor> {
-    Constant(InterfaceDescriptor { endpoints, endpoint: addr_of!(BULK) })
+    let endpoint = addr_of!(BULK.0);
+    Constant(InterfaceDescriptor {
+        length: 9, kind: 4, number: 0, setting: 0, endpoints, class: [0xff, 0, 0], name: 0, endpoint, extra: null(), extra_length: 0,
+    })
+}
+const fn configuration(interface: *const Interface) -> Constant<ConfigDescriptor> {
+    Constant(ConfigDescriptor {
+        length: 9, kind: 2, total: 25, interfaces: 1, value: 1, name: 0, attributes: 0xc0, power: 250, interface, extra: null(), extra_length: 0,
+    })
 }
 static SETTINGS: [Constant<InterfaceDescriptor>; 2] = [setting(0), setting(1)];
 static INTERFACES: [Constant<Interface>; 2] =
     [Constant(Interface { settings: addr_of!(SETTINGS[0].0), count: 1 }), Constant(Interface { settings: addr_of!(SETTINGS[1].0), count: 1 })];
-static CONFIGURATIONS: [Constant<ConfigDescriptor>; 2] = [
-    Constant(ConfigDescriptor { interfaces: 1, interface: addr_of!(INTERFACES[0].0) }),
-    Constant(ConfigDescriptor { interfaces: 1, interface: addr_of!(INTERFACES[1].0) }),
-];
+static CONFIGURATIONS: [Constant<ConfigDescriptor>; 2] = [configuration(addr_of!(INTERFACES[0].0)), configuration(addr_of!(INTERFACES[1].0))];
 
-/// usleep, in every file of the tool (-Dusleep=fake_usleep).
+/// The tool waits (libusb.rs `pause`).
 #[no_mangle]
 pub extern "C" fn fake_usleep(us: c_uint) -> c_int {
     PHONE.lock().unwrap().now_us += us as u64;
@@ -276,7 +270,7 @@ pub unsafe extern "C" fn libusb_get_device_list(_: *mut c_void, list: *mut *cons
 pub extern "C" fn libusb_free_device_list(_: *const *const u8, _: c_int) {}
 #[no_mangle]
 pub unsafe extern "C" fn libusb_get_device_descriptor(_: *const u8, out: *mut DeviceDescriptor) -> c_int {
-    *out = DeviceDescriptor { vendor: 0x1209, product: 1, product_name: 2 };
+    *out = DeviceDescriptor { vendor: 0x1209, product: 1, product_name: 2, ..Default::default() };
     0
 }
 #[no_mangle]

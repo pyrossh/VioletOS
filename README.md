@@ -48,7 +48,7 @@ The look is dark layered paper with cream icons pressed into it ([paper.rs](apps
 
 ### Prerequisites
 
-On an Apple Silicon Mac, install the Xcode command-line tools, Python 3 and these Homebrew packages. The native simulator needs only the host C toolchain, Make and SDL2.
+On an Apple Silicon Mac, install the Xcode command-line tools, Python 3 and these Homebrew packages. The native simulator needs only Rust, Make and SDL2.
 
 ```sh
 brew install qemu sdl2 cmake ninja dtc
@@ -184,8 +184,8 @@ Code that differs between QEMU and the handset lives under `targets/` behind a c
 | Watchdog behavior | [watchdog.rs](services/touch/watchdog.rs) | Moto and QEMU |
 | Where seL4 comes from and how it boots | [kernel/sel4/build.py](kernel/sel4/build.py), the [board configuration](platform/sel4/board/) and the [loader](boot/loader/). | Build host and early ARM boot |
 | The handset image layout | [build64.py](targets/moto-g-pure/build64.py) links the Moto G Pure's loader and payload, and [phone_image.py](tools/phone_image.py) writes its Android v2 boot format, with the `/apps` image as its ramdisk; the Moto G Play 2024 has a [build.py](targets/moto-g-play-2024/build.py) of its own. | Build host |
-| How the Mac window talks to the guest | [run.py](tools/run.py) starts QEMU and the Mac-side helpers; [viewer.c](tools/emulator/viewer.c) shows the 720 × 1600 framebuffer, plays and records sound, and turns mouse events into touch reports. | Mac |
-| The native simulator | [screen.c](src/screen.c) and [simulator.c](targets/mac-simulator/simulator.c). | Native host process |
+| How the Mac window talks to the guest | [run.py](tools/run.py) starts QEMU and the Mac-side helpers; [viewer.rs](tools/emulator/viewer.rs) shows the 720 × 1600 framebuffer, plays and records sound, and turns mouse events into touch reports. | Mac |
+| The native simulator | [simulator.rs](targets/mac-simulator/simulator.rs) and its [screens](targets/mac-simulator/screen.rs). | Native host process |
 
 For example, change a label in `apps/open/settings/src/pages.rs` to update both seL4 targets. Change `spi_mmio.rs` and only the handset build changes.
 
@@ -230,8 +230,7 @@ Public OS 18 cannot apply the new checks to its own first upgrade.
 Run the CLI from the repository root with Python 3.11 or newer and Android Platform-Tools on your PATH. Prepare the [build dependencies and factory firmware](targets/moto-g-play-2024/README.md#reproduce-the-image). Install `libusb` and `pkg-config` for the storage preflight. Before writing a boot image, `flash --apply` boots a read-only check of the storage map, UFS selection, slot attributes and firmware headers, then returns to Fastboot. Missing or invalid storage blocks installation. Both legacy and large storage layouts are supported. If you plan to provision a Chariot key, build the USB helper.
 
 ```sh
-mkdir -p build/sel4/fogona
-cc -O2 targets/moto-g-play-2024/fogona_host.c $(pkg-config --cflags --libs libusb-1.0) -o build/sel4/fogona/fogona-host
+python3 tools/usb_tools.py fogona-host
 ```
 
 Connect one unlocked XT2413-2 RETUS in bootloader Fastboot. For an already provisioned development handset on A, test the image in RAM and return to Fastboot before applying it.

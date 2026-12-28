@@ -1,5 +1,5 @@
 //! The viewer's touch reports as the fixture reads them from UART0: six bytes each, a press {9, x,
-//! y, low bits, 1, 1} or a release of six zeros (tools/emulator/viewer.c send_report). Nothing
+//! y, low bits, 1, 1} or a release of six zeros (tools/emulator/viewer.rs report). Nothing
 //! marks where one starts, so a lost byte would put every later report out of step; this finds its
 //! place again.
 
