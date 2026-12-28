@@ -228,7 +228,7 @@ class UsbTestImageTests(unittest.TestCase):
 
 class ReleaseBuildGuardrailsTests(unittest.TestCase):
     """Release-only guardrails across real build entry points: refuse --audio-bench,
-    --timeout-sec, --fp-probe, private test env vars, and accidental local development
+    --timeout-sec, private test env vars, and accidental local development
     companion keys in VIOLET_RELEASE=1 while preserving normal developer builds."""
 
     FOGONA_BUILD = REPO_ROOT / "targets/moto-g-play-2024/build.py"
@@ -259,14 +259,14 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
         )
         return priv, pub
 
-    def test_release_refuses_audio_bench_timeout_sec_and_fp_probe_while_dev_keeps_them(self) -> None:
+    def test_release_refuses_audio_bench_and_timeout_sec_while_dev_keeps_them(self) -> None:
         board = self._load("violet_fogona_guardrails", self.FOGONA_BUILD)
         with tempfile.TemporaryDirectory() as tmp:
             _, pub = self._make_disposable_p256(Path(tmp))
             rel_env = {"VIOLET_RELEASE": "1", "VIOLET_SHIELD_KEY": str(pub), "VIOLET_SYSTEM_VERSION": "22"}
 
             # Positive release check: clean release options + explicit VIOLET_SYSTEM_VERSION pass guardrails.
-            board.refuse_release_options(rel_env, timeout_sec=0, audio_bench=False, fp_probe=False)
+            board.refuse_release_options(rel_env, timeout_sec=0, audio_bench=False)
             self.assertEqual(board.require_release_system_version(rel_env), 22)
             sentinel = RuntimeError("reached-downstream-board-setup")
             with mock.patch.dict(os.environ, {**rel_env, "VIOLET_TURNIP_PLAY": "1", "VIOLET_GPU_GOVERNOR": "auto"}, clear=False), \
@@ -298,7 +298,6 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
                 ({"audio_bench": True}, "--audio-bench"),
                 ({"timeout_sec": 180}, "--timeout-sec"),
                 ({"timeout_sec": -5}, "--timeout-sec"),
-                ({"fp_probe": True}, "--fp-probe"),
             ):
                 with self.assertRaisesRegex(SystemExit, needle, msg=kwargs):
                     board.refuse_release_options(rel_env, **kwargs)
@@ -315,7 +314,6 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
             for cli_args, extra_env, needle in (
                 (["--audio-bench"], {}, "--audio-bench"),
                 (["--timeout-sec", "180"], {}, "--timeout-sec"),
-                (["--fp-probe"], {"VIOLET_TURNIP_PLAY": "0"}, "--fp-probe"),
             ):
                 res = subprocess.run(
                     [sys.executable, str(self.FOGONA_BUILD), *cli_args],
@@ -327,9 +325,9 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0, cli_args)
                 self.assertIn(needle, res.stderr, cli_args)
 
-            # Positive developer checks: VIOLET_RELEASE=0 and unset keep --audio-bench, --timeout-sec, --fp-probe.
+            # Positive developer checks: VIOLET_RELEASE=0 and unset keep --audio-bench and --timeout-sec.
             for dev_env in ({"VIOLET_RELEASE": "0"}, {}):
-                board.refuse_release_options(dev_env, timeout_sec=180, audio_bench=True, fp_probe=True)
+                board.refuse_release_options(dev_env, timeout_sec=180, audio_bench=True)
             with mock.patch.dict(os.environ, {"VIOLET_RELEASE": "0"}, clear=False), \
                     mock.patch.object(board, "require_touch", side_effect=sentinel):
                 with self.assertRaisesRegex(RuntimeError, "reached-downstream-board-setup"):
@@ -447,7 +445,7 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
 
             # Positive release checks: valid complete release profiles (both default Vulkan and VIOLET_TURNIP_PLAY=0).
             board.refuse_release_options(
-                rel_env, timeout_sec=0, audio_bench=False, fp_probe=False,
+                rel_env, timeout_sec=0, audio_bench=False,
                 skip_initfs=False, no_radio=False, no_gpu=False,
             )
             for extra_env in (
@@ -509,7 +507,7 @@ class ReleaseBuildGuardrailsTests(unittest.TestCase):
                 {"VIOLET_OPEN_SKIP": "ladybird", "VIOLET_OPEN_NO_PYTHON": "1"},
             ):
                 board.refuse_release_options(
-                    dev_env, timeout_sec=60, audio_bench=True, fp_probe=True,
+                    dev_env, timeout_sec=60, audio_bench=True,
                     skip_initfs=True, no_radio=True, no_gpu=True,
                 )
                 with mock.patch.dict(os.environ, dev_env, clear=False), \

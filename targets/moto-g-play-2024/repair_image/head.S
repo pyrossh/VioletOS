@@ -1,5 +1,5 @@
-// arm64 Image entry for the Fogona WLAN probe. Sets up a stack inside the
-// image, catches any exception at the current EL, and calls probe_main.
+// The repair images as the bootloader starts them: an arm64 Image, whose stack is in it. Any
+// exception, at the level it runs at, goes to image_fault (mod.rs).
     .section .text.head, "ax"
     .globl _start
 _start:
@@ -15,7 +15,6 @@ _start:
 entry:
     msr     daifset, #0xf
     mov     x19, x0                 // FDT
-    mrs     x20, cntpct_el0         // entry time, for report delays
     adr     x1, vectors
     mrs     x2, CurrentEL
     cmp     x2, #(2 << 2)
@@ -39,23 +38,34 @@ entry:
     adrp    x1, _stack_top
     add     x1, x1, :lo12:_stack_top
     mov     sp, x1
+    adrp    x0, _start              // linked for address 0 (link.ld)
+    add     x0, x0, :lo12:_start
+    adrp    x1, _rela_start
+    add     x1, x1, :lo12:_rela_start
+    adrp    x2, _rela_end
+    add     x2, x2, :lo12:_rela_end
+5:  cmp     x1, x2
+    b.hs    6f
+    ldp     x3, x4, [x1], #16       // where; what kind: with -pie, always this one
+    ldr     x5, [x1], #8
+    add     x5, x5, x0
+    str     x5, [x3, x0]
+    b       5b
+6:
     mov     x0, x19
-    mov     x1, x20
-    adrp    x2, _start
-    add     x2, x2, :lo12:_start
-    adrp    x3, _image_end
-    add     x3, x3, :lo12:_image_end
-    bl      probe_main
+    adrp    x1, _start
+    add     x1, x1, :lo12:_start
+    adrp    x2, _image_end
+    add     x2, x2, :lo12:_image_end
+    bl      image_main
 3:  wfe
     b       3b
 
-// Any exception: the probe's fault_report(entry) picks the reset delay.
 fault:
-    mov     x0, x20
     adrp    x2, _stack_top
     add     x2, x2, :lo12:_stack_top
     mov     sp, x2
-    bl      fault_report
+    bl      image_fault
 4:  wfe
     b       4b
 
@@ -65,41 +75,6 @@ vectors:
     b       fault
     .balign 128
     .endr
-
-    .globl  psci_reset
-psci_reset:
-    movz    w0, #0x0009
-    movk    w0, #0x8400, lsl #16
-    smc     #0
-    ret
-
-// Secondary cores brought up with PSCI CPU_ON park here (MMU off).
-    .globl  secondary_park
-secondary_park:
-    msr     daifset, #0xf
-1:  wfe
-    b       1b
-
-// Secondary entry that powers itself straight back off (PSCI CPU_OFF).
-    .globl  secondary_off
-secondary_off:
-    msr     daifset, #0xf
-    movz    w0, #0x0002
-    movk    w0, #0x8400, lsl #16
-    smc     #0
-2:  wfe
-    b       2b
-
-    .globl  read_counter
-read_counter:
-    isb
-    mrs     x0, cntpct_el0
-    ret
-
-    .globl  read_cntfrq
-read_cntfrq:
-    mrs     x0, cntfrq_el0
-    ret
 
     .section .bss, "aw", %nobits
     .balign 16

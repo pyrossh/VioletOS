@@ -18,7 +18,7 @@ PARTS = (
     "modem_blob", "audio_blob", "wlan_dsp_blob", "ipa_fw_blob", "rfs_fsg_blob", "wlan_board_blob", "wlan_regdb_blob",
     "speaker_parameters", "speaker_calibration", "speaker_music_0", "speaker_music_1",
     "gpu_sqe_blob", "gpu_zap_mdt_blob", "gpu_zap_b02_blob", "vk_probe", "vk_dynamic", "vk_neon", "vk_prism", "vk_moon", "vk_sunset",
-    "fp_fpc_ta_blob", "fp_chipone_ta_blob",
+    "fp_fpc_ta_blob",
 )
 
 
@@ -44,12 +44,7 @@ def compile(out, cc, rustc, options, root, cores):
         "-Copt-level=2", "-Ccodegen-units=1", "-Clto=fat", "-Ctarget-cpu=cortex-a53", *cfgs,
         *cas.rust_remap_flags(REPO, out, sysroot=cas.rust_sysroot(rustc)), HERE / "main.rs", "-o", "loader.a",
         env={**os.environ, "FOGONA_LAYOUT_RS": str(layout)})
-    objects = ["loader-head.o", "loader.a"]
-    if "fp_probe" in options:
-        assemble(out, cc, HERE / "fp_probe.c", "loader-fp-probe.o", "-O2", "-Wall", "-Wextra", "-Werror", "-mstrict-align",
-                 "-fno-builtin", "-fno-stack-protector", "-fno-pic")
-        objects.append("loader-fp-probe.o")
-    return objects
+    return ["loader-head.o", "loader.a"]
 
 
 def link(out, cc, objects, parts):

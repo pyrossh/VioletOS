@@ -6,17 +6,19 @@
 #[path = "../../services/storage/journal.rs"]
 mod journal;
 mod probe_restart;
+mod repair_image;
 mod restart;
 mod slot_health;
 mod storage_layout;
 mod ufs;
 
-use core::{cell::UnsafeCell, fmt::{self, Write}};
+use core::fmt::{self, Write};
+use repair_image::usb::{Request, Requests, BLOCK, RESTART_TO_BOOTLOADER, WRITE};
+use repair_image::Usb;
 use slot_health::{BootSlot, FirmwarePart, EXTRA_BOOT_LUN_PARTS, REQUIRED_BOOT_LUN_PARTS, REQUIRED_XBL_PARTS};
 
 const COUNT: usize = 2 * (REQUIRED_XBL_PARTS.len() + REQUIRED_BOOT_LUN_PARTS.len() + 1);
 const EXTRA: usize = 2 * EXTRA_BOOT_LUN_PARTS.len();
-const BLOCK: usize = 4096;
 // Report IDs below the first partition: GPT blocks, then the descriptor page.
 const GPT_LUNS: [u8; 4] = [1, 2, 3, 5];
 const GPT_HEAD: u32 = 6; // protective MBR, header and 128 entries
@@ -137,30 +139,34 @@ impl Audit {
     }
 }
 
-// One CPU polls control transfers with interrupts masked, after initialization.
-struct Reader(UnsafeCell<Option<Audit>>);
-unsafe impl Sync for Reader {}
-static READER: Reader = Reader(UnsafeCell::new(None));
-
-#[no_mangle]
-pub extern "C" fn backup_open() -> i32 {
-    let Ok(audit) = Audit::open() else { return 0 };
-    unsafe { *READER.0.get() = Some(audit); }
-    1
+/// The audit, if the storage could be read.
+pub struct Image(Option<Audit>);
+impl Image {
+    pub const NEW: Image = Image(None);
 }
-
-#[no_mangle]
-pub unsafe extern "C" fn backup_read(id: u32, out: *mut u8) -> i32 {
-    let bytes = core::slice::from_raw_parts_mut(out, BLOCK);
-    if let Some(audit) = (*READER.0.get()).as_mut() {
-        return i32::from(audit.read(id, bytes).is_ok());
+impl Requests for Image {
+    const PRODUCT: &'static str = env!("FOGONA_IMAGE_PRODUCT");
+    fn read(&mut self, id: u32, out: &mut [u8; BLOCK]) -> bool {
+        if let Some(audit) = &mut self.0 {
+            return audit.read(id, out).is_ok();
+        }
+        // Report initialization failure without stalling USB. Expose no blocks.
+        let reason = b"error\tUFS or boot partition map unavailable\n";
+        out.fill(0);
+        out[..reason.len()].copy_from_slice(reason);
+        id == 0
     }
-    // Report initialization failure without stalling USB. Expose no blocks.
-    if id != 0 { return 0; }
-    let reason = b"error\tUFS or boot partition map unavailable\n";
-    bytes.fill(0);
-    bytes[..reason.len()].copy_from_slice(reason);
-    1
+    fn restart(&mut self, r: &Request) -> bool {
+        r.kind == WRITE && r.length == 0 && r.request == RESTART_TO_BOOTLOADER && probe_restart::reset_bootloader()
+    }
+}
+pub fn run(usb: &mut Usb) -> ! {
+    usb.image.0 = Audit::open().ok();
+    usb.line(b"diagnose ready ", usb.image.0.is_some().into());
+    // Never automatically boot an unproven slot after disconnect.
+    loop {
+        usb.poll();
+    }
 }
 
 #[panic_handler]

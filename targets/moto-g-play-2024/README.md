@@ -375,14 +375,12 @@ replied to ARP over the WLAN link. The packet test passed twice, including
 an image rebuilt from the checked-in probe using the existing VioletOS
 station parser and hostap supplicant.
 
-The standalone probe exercises the hardware before the seL4 Radio service
-owns it. The seL4 build with WLAN firmware adds the Settings scan and WPA2
-join path. The loader snapshots modem EFS, stages the signed image, and installs the
+The build with WLAN firmware adds the Settings scan and WPA2 join path. The loader snapshots modem EFS, stages the signed image, and installs the
 WLAN DMA mapping. The supervisor requests authentication and releases the
 modem from reset once the kernel interrupt controller and Radio mappings are ready. The Radio process serves the modem and
 drives the WLAN queues, and reports a connection after lwIP acquires a DHCP
 lease. This path requires WPA2-Personal with CCMP and without mandatory
-management frame protection. [Fogona WLAN probe](../../spikes/fogona-wlan/README.md)
+management frame protection.
 
 ### Extract WLAN firmware
 
@@ -841,7 +839,6 @@ that in every build:
 1. The [loader](loader/main.rs) arms it first, with a 30 s bite, and serves it
    with every line it logs. It reads the bite time back and leaves the
    watchdog off if the register did not keep it (`loader: wdt bite 0x0`).
-   `fp_probe.c`, which arms it for itself, leaves it armed if the loader did.
 2. The supervisor's health check serves it every 100 ms, not the timekeeper,
    which would go on if the supervisor were stuck.
 3. The mark switches it off for good, about 20 s after the components start,

@@ -1,13 +1,13 @@
 ENTRY(_start)
 SECTIONS
 {
-    /* Raw diagnostic kernels have no dynamic linker to relocate Rust's
-       static slices, formatting vtables or GOT. Match the ABL load address. */
-    . = DEFINED(probe_base) ? probe_base : 0;
+    /* It runs wherever the bootloader puts it: head.S adds that place to every
+       address that is kept in the image (.rela.dyn). */
+    . = 0;
     .text : { KEEP(*(.text.head)) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }
-    .payload : ALIGN(4096) { KEEP(*(.payload)) }
-    .data : { *(.data .data.*) }
+    .rela.dyn : ALIGN(8) { _rela_start = .; *(.rela .rela.*) _rela_end = .; }
+    .data : ALIGN(4096) { *(.data .data.*) *(.got .got.*) }
     . = ALIGN(4096);
     _bss_start = .;
     .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) }

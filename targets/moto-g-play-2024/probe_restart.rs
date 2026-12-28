@@ -24,10 +24,10 @@ fn pon_write(offset: u8, value: u8) -> bool {
     barrier();
     pon_ready(BASE) && pon_read(offset) == Some(value)
 }
-#[no_mangle]
-pub extern "C" fn reset_bootloader() -> i32 {
-    if !restart::prepare(pon_read, pon_write) { return 0; }
+/// The next start goes to the bootloader.
+pub fn reset_bootloader() -> bool {
+    if !restart::prepare(pon_read, pon_write) { return false; }
     unsafe { (0x0c12565c as *mut u32).write_volatile(0x77665500); }
     barrier();
-    1
+    true
 }

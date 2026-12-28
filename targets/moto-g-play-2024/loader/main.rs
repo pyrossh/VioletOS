@@ -333,8 +333,6 @@ extern "C" fn loader_main(tree_at: u64, entered: u64) -> ! {
         wlan::begin();
     }
     touch::start(payload::touch());
-    #[cfg(fp_probe)]
-    probe();
     clocks::quiet_pins();
 
     let processors = processors(tree_at);
@@ -381,35 +379,6 @@ extern "C" fn loader_main(tree_at: u64, entered: u64) -> ! {
         CHIP_KIND as u64 & !4095..(CHIP_KIND as u64 | 4095) + 1,
     ];
     start::start(&start::Last { kernel, written: &written, entered })
-}
-
-/// A development image's look at the fingerprint sensor (fp_probe.c).
-#[cfg(fp_probe)]
-fn probe() {
-    extern "C" {
-        fn fogona_fp_probe(text: extern "C" fn(*const core::ffi::c_char), number: extern "C" fn(*const core::ffi::c_char, u64));
-    }
-    fn of<'a>(text: *const core::ffi::c_char) -> &'a str {
-        // SAFETY: the texts in that file.
-        unsafe { core::ffi::CStr::from_ptr(text) }.to_str().unwrap_or("")
-    }
-    extern "C" fn text(what: *const core::ffi::c_char) {
-        say(of(what));
-    }
-    extern "C" fn number(what: *const core::ffi::c_char, value: u64) {
-        line(of(what), value);
-    }
-    unsafe { fogona_fp_probe(text, number) }
-}
-#[cfg(fp_probe)]
-#[no_mangle]
-extern "C" fn read_counter() -> u64 {
-    machine::ticks()
-}
-#[cfg(fp_probe)]
-#[no_mangle]
-extern "C" fn read_cntfrq() -> u64 {
-    machine::frequency()
 }
 
 /// From head.S: something above did what this phone cannot do.

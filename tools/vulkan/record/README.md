@@ -37,8 +37,7 @@ on success. No pointer, shader or command from an application is used.
 
 For an isolated full build, use the board's normal firmware paths and
 --require-gpu, VIOLET_RELEASE=0, VIOLET_SYSTEM_VERSION=21 and
-VIOLET_TURNIP_QUALIFY=1. Do not combine with --fp-probe, which uses a
-temporary logging buffer inside the GPU pool. A release build must reject
+VIOLET_TURNIP_QUALIFY=1. A release build must reject
 this option. Never use an image built with a stale initfs. Boot temporarily
 on an identified development handset as in the board guide. Check the
 targeted boot log and wait for the matching healthy status after each boot.

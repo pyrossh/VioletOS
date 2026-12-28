@@ -1388,8 +1388,9 @@ def build_dag(jobs: int, rustc_bin: Path, cargo_bin: Path, cc_bin: str, cas: Com
         dag, cas, rustc_bin, cc_bin, "crypt_host", REPO / "services/storage/crypt/tests/host.rs",
         REPO / "build/tests/crypt/host", priority=4,
     )
-    for name, source in (("viewer_card", "tools/emulator/card.rs"), ("simulator_screen", "targets/mac-simulator/screen.rs")):
-        add_rustc_test(dag, cas, rustc_bin, cc_bin, name, REPO / source, REPO / "build/tests/viewer" / name)
+    for name, source in (("viewer_card", "tools/emulator/card.rs"), ("simulator_screen", "targets/mac-simulator/screen.rs"),
+                         ("repair_usb", "targets/moto-g-play-2024/repair_image/usb.rs")):
+        add_rustc_test(dag, cas, rustc_bin, cc_bin, name, REPO / source, REPO / "build/tests/small" / name)
 
     def cargo_build_tests(extra_args: list[str]) -> tuple[bool, list[tuple[str, str]], str]:
         p = subprocess.run(

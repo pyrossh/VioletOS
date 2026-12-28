@@ -386,7 +386,6 @@ def refuse_release_options(
     *,
     timeout_sec=0,
     audio_bench=False,
-    fp_probe=False,
     skip_initfs=False,
     no_radio=False,
     no_gpu=False,
@@ -398,8 +397,6 @@ def refuse_release_options(
         raise SystemExit("--audio-bench is for developer bench images. A release never has it.")
     if timeout_sec:
         raise SystemExit("--timeout-sec is for timed trial images. A release never has it.")
-    if fp_probe:
-        raise SystemExit("--fp-probe is for bring-up images. A release never has it.")
     if skip_initfs:
         raise SystemExit("--skip-initfs reuses a cached app image. A release must build fresh apps.")
     if no_radio:
@@ -427,14 +424,13 @@ def usb_test_options(environ):
     return ["usb_test_prompts"]
 
 
-def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmware=None, speaker_acdb=None, speaker_profile=None, audio_bench=False, cores=8, fp_probe=False, fp_service=False, fp_radio_raw=None, gpu_firmware=None, gpu_zap_dir=None, ipa_firmware=None, firmware_source="ufs", allow_any_signed_modem=True, initfs_layout="auto"):
+def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmware=None, speaker_acdb=None, speaker_profile=None, audio_bench=False, cores=8, fp_service=False, fp_radio_raw=None, gpu_firmware=None, gpu_zap_dir=None, ipa_firmware=None, firmware_source="ufs", allow_any_signed_modem=True, initfs_layout="auto"):
     pkg = packages_build()
     pkg.refuse_diagnostics(os.environ)
     refuse_release_options(
         os.environ,
         timeout_sec=timeout_sec,
         audio_bench=audio_bench,
-        fp_probe=fp_probe,
         skip_initfs=skip_initfs,
     )
     if os.environ.get("VIOLET_RELEASE") == "1":
@@ -451,7 +447,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     if qualify or play:
         if os.environ.get("VIOLET_RELEASE") not in ("0", "1") or gpu_firmware is None:
             raise SystemExit("Vulkan games need the GPU firmware, and VIOLET_RELEASE to be 0 or 1")
-        if fp_probe or skip_initfs:
+        if skip_initfs:
             raise SystemExit("Turnip tests need a fresh initfs and exclusive use of the GPU pool")
     rate_diag = os.environ.get("VIOLET_GPU_RATE_DIAG") == "1"
     # The GPU clock governor (services/gpu/README.md): "auto", or a fixed step to compare with.
@@ -741,27 +737,18 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
             path = out / f"speaker-music-{channel}.bin"
             path.write_bytes(data)
             parts[f"speaker_music_{channel}"] = path
-    if fp_probe or fp_service:
+    if fp_service:
         fp_dir = out / "fp-ta"
         fpc_blob = fp_dir / "fpctzapp.fpta"
-        need_extract = (
-            fp_radio_raw is not None
-            or not fpc_blob.is_file()
-            or (fp_probe and not (fp_dir / "fngap64.fpta").is_file())
-        )
-        if need_extract:
+        if fp_radio_raw is not None or not fpc_blob.is_file():
             py = REPO / "build/sel4/venv/bin/python3"
             extract_cmd = [py, HERE / "extract_fp_ta.py", "--out-dir", fp_dir]
             if fp_radio_raw is not None:
                 extract_cmd += ["--radio-raw", fp_radio_raw]
             run(extract_cmd)
-        if fp_service and not fp_probe:
-            packed_fpc = fp_dir / "fpctzapp.fptz"
-            packed_fpc.write_bytes(pack_fptz(fpc_blob.read_bytes()))
-            fpc_blob = packed_fpc
-        parts["fp_fpc_ta_blob"] = fpc_blob
-        if fp_probe:
-            parts["fp_chipone_ta_blob"] = fp_dir / "fngap64.fpta"
+        packed_fpc = fp_dir / "fpctzapp.fptz"
+        packed_fpc.write_bytes(pack_fptz(fpc_blob.read_bytes()))
+        parts["fp_fpc_ta_blob"] = packed_fpc
     if gpu_firmware is not None:
         gpu_dir, zap_dir = verify_gpu_firmware_dirs(gpu_firmware, gpu_zap_dir)
         parts |= {"gpu_sqe_blob": gpu_dir / "a630_sqe.fw", "gpu_zap_mdt_blob": zap_dir / "a610_zap.mdt", "gpu_zap_b02_blob": zap_dir / "a610_zap.b02"}
@@ -794,7 +781,7 @@ def build(out, timeout_sec=0, skip_initfs=False, wlan_firmware=None, audio_firmw
     objects = loader.compile(out, cc, rustc, [name for name, has in {
         "fogona_wlan": wlan_firmware is not None, "fogona_gpu": gpu_firmware is not None, "fogona_vulkan": gpu_firmware is not None and play,
         "fogona_turnip_qualify": gpu_firmware is not None and qualify, "clock_observer": observe,
-        "fp_probe": fp_probe, "fp_service": fp_service}.items() if has], (ROOT_PA, ROOT_BYTES, root_entry), cores)
+        "fp_service": fp_service}.items() if has], (ROOT_PA, ROOT_BYTES, root_entry), cores)
 
     def link_loader_image(embed_initfs):
         return loader.link(out, cc, objects, parts | ({"initfs_cpio": initfs_path} if embed_initfs else {}))
@@ -965,9 +952,8 @@ def main():
     p.add_argument("--audio-bench", action="store_true", help="allow bounded microphone capture and route overrides over diagnostic USB")
     p.add_argument("--speaker-acdb", type=Path, help="the factory speaker device graph (default: the shared firmware cache)")
     p.add_argument("--speaker-profile", type=Path, help="the RETUS Music presets of the speakers (default: the shared firmware cache)")
-    p.add_argument("--fp-probe", action="store_true", help="include Phase 1 read-only UFS/GPIO/QSEECOM fingerprint probe in the EL1 loader")
     p.add_argument("--fp-service", action="store_true", help="include Phase 2 isolated FINGERPRINT seL4 service and RO TA staging")
-    p.add_argument("--fp-radio-raw", type=Path, help="override stock fogona radio.raw path for --fp-probe/--fp-service TA extraction")
+    p.add_argument("--fp-radio-raw", type=Path, help="override stock fogona radio.raw path for --fp-service TA extraction")
     p.add_argument("--no-gpu", action="store_true", help="omit Adreno 610 firmware and GPU service bring-up")
     p.add_argument("--require-gpu", action="store_true", help="fail the build instead of warning if Adreno 610 firmware is missing")
     p.add_argument("--gpu-firmware", type=Path, help="directory containing Adreno 610 SQE firmware (a630_sqe.fw, and default for a610_zap.{mdt,b02})")
@@ -991,7 +977,6 @@ def main():
         os.environ,
         timeout_sec=args.timeout_sec,
         audio_bench=args.audio_bench,
-        fp_probe=args.fp_probe,
         skip_initfs=args.skip_initfs,
         no_radio=args.no_radio,
         no_gpu=args.no_gpu,
@@ -1021,7 +1006,7 @@ def main():
         require_gpu=require_gpu,
     )
     release_defaults(os.environ)
-    build(args.out, timeout_sec=args.timeout_sec, skip_initfs=args.skip_initfs, wlan_firmware=args.wlan_firmware, audio_firmware=args.audio_firmware, speaker_acdb=args.speaker_acdb, speaker_profile=args.speaker_profile, audio_bench=args.audio_bench, cores=args.cores, fp_probe=args.fp_probe, fp_service=args.fp_service, fp_radio_raw=args.fp_radio_raw, gpu_firmware=args.gpu_firmware, gpu_zap_dir=args.gpu_zap_dir, ipa_firmware=args.ipa_firmware, firmware_source=args.firmware_source, allow_any_signed_modem=args.allow_any_signed_modem, initfs_layout=args.initfs_layout)
+    build(args.out, timeout_sec=args.timeout_sec, skip_initfs=args.skip_initfs, wlan_firmware=args.wlan_firmware, audio_firmware=args.audio_firmware, speaker_acdb=args.speaker_acdb, speaker_profile=args.speaker_profile, audio_bench=args.audio_bench, cores=args.cores, fp_service=args.fp_service, fp_radio_raw=args.fp_radio_raw, gpu_firmware=args.gpu_firmware, gpu_zap_dir=args.gpu_zap_dir, ipa_firmware=args.ipa_firmware, firmware_source=args.firmware_source, allow_any_signed_modem=args.allow_any_signed_modem, initfs_layout=args.initfs_layout)
 
 
 if __name__ == "__main__":

@@ -18,25 +18,23 @@ def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage
     if check_storage and (apply or reset_id is None or userdata_bytes is not None):
         raise ValueError("storage checks require a session ID and cannot format storage")
     board = Path(__file__).resolve().parent
-    usb = REPO / "spikes/fogona-wlan"
+    common = board / "repair_image"
     out.mkdir(parents=True, exist_ok=True)
     ndk = Path(os.environ.get("ANDROID_NDK_HOME", Path.home() / "Library/Android/sdk/ndk/28.2.13676358"))
     cc = next(ndk.glob("toolchains/llvm/prebuilt/*/bin/clang"))
     arch = "aarch64-unknown-none"
     archive = out / "backup.a"
-    cflags = ["-DFOGONA_BACKUP"]
+    session = None
     rustflags = []
     source = board / "backup.rs"
     if diagnose_id is not None:
         session = f"VioletOS Diagnose {diagnose_id}"
-        cflags.append(f'-DFOGONA_DIAGNOSE_PRODUCT="{session}"')
         source = board / "diagnose.rs"
         rustflags.append("--cfg=fogona_diagnose")
     elif reset_id is not None:
         if not re.fullmatch(r"[a-f0-9]{16}", reset_id) or (not check_storage and (not userdata_bytes or userdata_bytes <= 0)):
             raise ValueError("expected a reset session ID and userdata size")
         session = f"VioletOS Reset {reset_id}"
-        cflags.append(f'-DFOGONA_RESET_PRODUCT="{session}"')
         if check_storage:
             rustflags.append("--cfg=storage_check")
         if apply:
@@ -49,19 +47,13 @@ def build(out, *, reset_id=None, userdata_bytes=None, apply=False, check_storage
     subprocess.run([find_rustc(arch), "--edition=2021", "--target", arch, "-O", "--cfg", "fogona_backup",
                     "-C", "relocation-model=pic", "-C", "panic=abort", "--crate-type=staticlib",
                     *rustflags, source, "-o", archive], check=True,
-                    env=dict(os.environ, VIOLET_RESET_SIZE=str((out / "size.rs").resolve())))
-    objects = [sel4_numbers.strings(find_rustc(arch), out / "strings.o")]
-    for src in [usb / "head.S", usb / "probe_usb.c"]:
-        obj = out / (src.stem + ".o")
-        subprocess.run([cc, "--target=aarch64-none-elf", "-mcpu=cortex-a53", "-mgeneral-regs-only",
-                        "-mstrict-align", "-ffunction-sections", "-fdata-sections", "-ffreestanding",
-                        "-fno-builtin", "-fno-stack-protector", "-fpie", "-fvisibility=hidden", "-O2",
-                        *cflags, "-c", src, "-o", obj],check=True)
-        objects.append(obj)
+                    env=dict(os.environ, VIOLET_RESET_SIZE=str((out / "size.rs").resolve()), FOGONA_IMAGE_PRODUCT=session or ""))
+    strings = sel4_numbers.strings(find_rustc(arch), out / "strings.o")
+    head = out / "head.o"
+    subprocess.run([cc, "--target=aarch64-none-elf", "-mcpu=cortex-a53", "-c", common / "head.S", "-o", head], check=True)
     elf = out / "backup.elf"
-    base = ["--defsym=probe_base=0x40000000"] if diagnose_id else []
-    subprocess.run([cc.with_name("ld.lld"), *base, "--gc-sections", "-z", "max-page-size=4096",
-                    "-T",usb / "link.ld",*objects,archive,"-o",elf],check=True)
+    subprocess.run([cc.with_name("ld.lld"), "-pie", "--no-dynamic-linker", "--gc-sections", "-z", "max-page-size=4096",
+                    "-T", common / "link.ld", head, strings, archive, "-o", elf], check=True)
     image = out / "Image"
     subprocess.run([cc.with_name("llvm-objcopy"),"-O","binary",elf,image],check=True)
     pack_boot_v4(image.read_bytes(),out / "boot.img")
