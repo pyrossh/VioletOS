@@ -44,7 +44,7 @@ If another document says something else, this one wins. To change a rule, change
 
 ## The kernel
 
-12. **seL4 stays until a Rust kernel can take its place.** The candidate is [rel4-integral](https://github.com/reL4team2/rel4-integral), which has ARM64 and several cores but no licence. Use none of its code until it has one we can accept. Of the others we looked at, rel4-lab has no ARM64, and rust-micro has no licence and only the other kind of scheduling (MCS).
+12. **The kernel is seL4, in C.** No other kernel for now, neither one in Rust from elsewhere nor one of our own (decided December 29, 2026). [rel4-integral](https://github.com/reL4team2/rel4-integral) is the nearest in Rust, but its Rust code has no licence, and it has no GICv3, which our boards need. rel4-lab has no ARM64, and rust-micro has no licence and only the other kind of scheduling (MCS).
 13. **Learn from [rust-sel4](https://github.com/seL4/rust-sel4) and Microkit, do not adopt Microkit.** It fixes all programs when the system is built and needs a kernel with MCS; ours starts and stops apps on a kernel without it.
 
 ## The computer
