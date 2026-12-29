@@ -42,8 +42,13 @@ mod sae;
 /// the Open Runtime's drop (before any join without one, and on a leave).
 /// Only the join request right after a whole upload uses it (`take_fresh`).
 static mut CREDENTIAL: credential::Store = credential::Store::new();
-/// The wall clock the last join request carried (PROFILE's tail), Unix seconds.
-static mut JOIN_TIME: u64 = 0;
+/// The wall clock the last join request carried (PROFILE's tail). It goes on, so that a certificate that
+/// has run out since is not good for joining again.
+static mut JOIN_TIME: join::Clock = join::Clock::NONE;
+/// What time that is now. The loop asks on every pass.
+fn join_time() -> u64 {
+    unsafe { (*core::ptr::addr_of_mut!(JOIN_TIME)).now() }
+}
 /// The joined link's key management and Transition Disable bits, for the reply.
 static mut JOINED_KEYS: (u8, u8) = (0, 0);
 extern "C" {
@@ -60,7 +65,7 @@ impl join::Env for RadioEnv {
         tls::shared()
     }
     fn unix_time(&mut self) -> u64 {
-        unsafe { JOIN_TIME }.max(u64::from(wpa::unix_time()))
+        join_time().max(u64::from(wpa::unix_time()))
     }
     fn eap_slot(&mut self) -> &mut Option<eap::Eap> {
         static mut EAP: Option<eap::Eap> = None;
@@ -379,7 +384,7 @@ pub fn run() -> ! {
             if matches.next().is_some() || !ap.joinable() {
                 return Message::error(INVALID);
             }
-            unsafe { JOIN_TIME = u64::from_le_bytes(m.tail) };
+            unsafe { (*core::ptr::addr_of_mut!(JOIN_TIME)).set(u64::from_le_bytes(m.tail)) };
             // A key from the app (Settings derives it from the password) is kept for
             // this boot, for this join and for rejoining after a link failure.
             if m.data != [0; 32] && ap.wpa2_psk_ccmp {
@@ -820,6 +825,7 @@ pub fn run() -> ! {
     loop {
         let mut m = Message::default();
         wpa::tick_clock();
+        join_time();
         // 1 on a joined network, 2 through the phone's relay once it reaches the internet.
         let online = if !active.get() || reconnecting.get() {
             0
@@ -918,10 +924,10 @@ unsafe fn relink(dev: *mut wlan_axi::Axi, ap: &passive_scan::AccessPoint) -> boo
     let axi = &mut *dev;
     if matches!(ap.akm, 1 | 5 | 8) {
         // WPA3 or 802.1X: SAE or EAP again, with the credential this link
-        // joined with (join.rs join_one, its WPA2 fallback included).
+        // joined with (join.rs rejoin).
         let ssid = &ap.ssid[..ap.ssid_len];
         let Some(c) = (*core::ptr::addr_of!(CREDENTIAL)).get(ssid) else { return false };
-        return join::join_one(axi, ap, &c, wpa::have_key(ssid), &mut RadioEnv).is_ok() && wpa::join_ip(dev);
+        return join::rejoin(axi, ap, &c, wpa::have_key(ssid), &mut RadioEnv).is_ok() && wpa::join_ip(dev);
     }
     // associate() drops the old link's key state, so the handshake starts clean.
     axi.associate(ap).is_ok() && (ap.open || wpa::authorize(axi, ap).is_ok()) && wpa::join_ip(dev)

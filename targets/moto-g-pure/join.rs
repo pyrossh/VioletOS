@@ -23,7 +23,7 @@
 //!
 //! `secure` is the whole join radio.rs runs for a network with a credential
 //! (every access point with its name, 5 GHz first), `join_one` one access
-//! point of it, which radio.rs's rejoin after a link failure also uses.
+//! point of it, and `rejoin` what radio.rs does after a link failure.
 //! `secret` is Radio's answer to a WIFI_SECRET piece.
 //!
 //! The hardware is reached only through wlan_axi.rs (`Axi`) and `Env`, so the
@@ -84,6 +84,25 @@ pub fn plan(ap: &AccessPoint, credential: Option<&Credential>, psk: bool) -> Res
         _ if ap.wpa2_psk_ccmp => Ok((link, Method::Psk)),
         _ if ap.sae || ap.eap => Err(JOIN_NO_KEY),
         _ => Err(JOIN_NOT_FOUND),
+    }
+}
+
+/// A time that was told once, and goes on from there: seconds since 1970, and the tick at those. The
+/// 32-bit tick counter wraps every few minutes, so `now` has to be asked more often than that.
+pub struct Clock(Option<(u64, u32)>);
+impl Clock {
+    pub const NONE: Self = Self(None);
+    pub fn set(&mut self, unix: u64) {
+        self.0 = (unix != 0).then(|| (unix, now()));
+    }
+    /// 0 if it was never told.
+    pub fn now(&mut self) -> u64 {
+        let Some((unix, at)) = &mut self.0 else { return 0 };
+        let second = unsafe { ticks_per_ms } * 1000;
+        let whole = now().wrapping_sub(*at) / second;
+        *unix += u64::from(whole);
+        *at = at.wrapping_add(whole * second);
+        *unix
     }
 }
 
@@ -185,6 +204,12 @@ pub fn join_one(axi: &mut Axi, ap: &AccessPoint, c: &Credential, psk: bool, env:
         }
         result => result,
     }
+}
+
+/// Join `link` again after it failed: the same way as before. What joined with WPA3 is not tried with
+/// WPA2 now, though its access point has both: who made the link fail may be the one who answers.
+pub fn rejoin(axi: &mut Axi, link: &AccessPoint, c: &Credential, psk: bool, env: &mut dyn Env) -> Result<Joined, u32> {
+    join_one(axi, link, c, psk && link.akm != 8, env)
 }
 
 /// WPA2-Personal on `link`: association, then the handshake with the PSK.

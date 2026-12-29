@@ -852,6 +852,11 @@ impl Axi {
                     eapol[..size].copy_from_slice(&body[..size]);
                     return Ok((0, size));
                 }
+                // On a network with a password all else is encrypted. Without its key anybody can say
+                // that they are the phone.
+                if self.ap.wpa2 && !(self.pairwise_ready && super::station::decrypted(p)) {
+                    continue;
+                }
                 return Ok((len, 0));
             }
         }

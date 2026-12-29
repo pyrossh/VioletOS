@@ -372,6 +372,12 @@ pub fn decrypted(packet: &[u8]) -> bool {
             || super::passive_scan::rx_payload(packet).and_then(|f| f.get(1)).is_some_and(|b| b & 0x40 != 0))
 }
 
+/// Whether a native 802.11 frame is one piece of several. Nobody puts them together here, and one alone
+/// must not pass for the whole.
+pub fn in_pieces(frame: &[u8]) -> bool {
+    frame[1] & 4 != 0 || frame[22] & 15 != 0
+}
+
 /// `open`: the link is an open network, whose frames carry no cipher.
 pub fn ethernet(packet: &[u8], mac: &[u8; 6], ap: &[u8; 6], out: &mut [u8], open: bool) -> Option<usize> {
     if packet.len() < 16
@@ -405,7 +411,7 @@ pub fn ethernet(packet: &[u8], mac: &[u8; 6], ap: &[u8; 6], out: &mut [u8], open
     if f.get(hdr..hdr + 6)? != [0xaa, 0xaa, 3, 0, 0, 0] {
         return None;
     }
-    let payload = f.get(hdr + 6..)?;
+    let payload = f.get(hdr + 6..).filter(|payload| payload.len() >= 2 && !in_pieces(f))?;
     let n = 12 + payload.len();
     if n > out.len() {
         return None;

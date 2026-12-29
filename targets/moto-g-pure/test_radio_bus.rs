@@ -69,9 +69,9 @@ impl Model {
         packet.extend_from_slice(frame);
         self.inject(0, &packet);
     }
-    /// Let `ms` of model time pass with nobody looking.
+    /// Let `ms` of model time pass with nobody looking. It wraps, as a phone's does.
     pub fn advance(&mut self, ms: u32) {
-        self.time += ms;
+        self.time = self.time.wrapping_add(ms);
     }
     /// Deliver a received frame with its RX descriptor, as the firmware hands it over.
     pub fn receive_packet(&mut self, packet: &[u8]) {

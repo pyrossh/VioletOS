@@ -72,7 +72,6 @@ fn exchange(driver: &mut Driver, station: &mut Station) -> Result<(), u32> {
         if size == 0 {
             continue;
         }
-        received += 1;
         let about = packet[6];
         let heard = station.hear(&mut packet[..size], driver);
         let seen = match heard {
@@ -84,8 +83,10 @@ fn exchange(driver: &mut Driver, station: &mut Station) -> Result<(), u32> {
         radio_io::trace(4, 0x10000 | seen << 8 | u32::from(about));
         match heard {
             Heard::Done => return Ok(()),
-            Heard::Nothing => {}
-            Heard::Refused | Heard::GaveUp => return Err(JOIN_AUTH),
+            Heard::Nothing => received += 1,
+            // Anybody can send that: signed wrong, sent again.
+            Heard::Refused => {}
+            Heard::GaveUp => return Err(JOIN_AUTH),
         }
     }
     Err(if received >= 3 { JOIN_AUTH } else { JOIN_HANDSHAKE_TIMEOUT })

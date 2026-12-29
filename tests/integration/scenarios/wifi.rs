@@ -11,7 +11,7 @@ use crate::radio::credential::{self, Credential};
 use crate::radio::join::{self, Env, Method};
 use crate::radio::passive_scan::{AccessPoint, Results};
 use crate::radio::wlan_axi::Axi;
-use crate::radio::{eap, handshake, keys, radio_io, tls};
+use crate::radio::{eap, handshake, keys, radio_io, station, tls};
 use crate::world::serve_through_runtime;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -370,6 +370,118 @@ fn transition_mode_falls_back_to_wpa2_on_the_same_access_point() {
     assert!(air.borrow().sae_frames.is_empty() && env.psk.len() == 1);
 }
 
+/// A network that was joined with WPA3 and has WPA2 too. Somebody ends the link, and answers in the access
+/// point's place: SAE fails, and then the phone must not say anything that a password can be guessed from.
+#[test]
+fn a_link_with_wpa3_is_never_joined_again_with_wpa2() {
+    let r = scan_of(&[(BSSID, 6, TRANSITION)]);
+    let record = sae_credential(b"correct horse", 0);
+    let c = credential::parse(&record).unwrap();
+    let air = Ap::new(BSSID, STATION, peer(b"correct horse"), None);
+    let mut axi = on_air(&air, STATION);
+    let joined = join::secure(&mut axi, &r.aps[..r.ap_count], &r.aps[0], &c, true, &mut TestEnv::new()).expect("joined");
+    assert_eq!(joined.link.akm, 8);
+    for sae in [ap::Sae::Silent, peer(b"not the password")] {
+        let rogue = Ap::new(BSSID, STATION, sae, None);
+        let mut axi = on_air(&rogue, STATION);
+        let mut env = TestEnv::new();
+        assert!(join::rejoin(&mut axi, &joined.link, &c, true, &mut env).is_err());
+        assert!(env.psk.is_empty() && rogue.borrow().association.is_none() && rogue.borrow().agree.is_none());
+    }
+    // The access point itself is joined again, and a link that had WPA2 keeps it.
+    let air = Ap::new(BSSID, STATION, peer(b"correct horse"), None);
+    let mut axi = on_air(&air, STATION);
+    assert_eq!(join::rejoin(&mut axi, &joined.link, &c, true, &mut TestEnv::new()).expect("again").link.akm, 8);
+    let air = Ap::new(BSSID, STATION, ap::Sae::Silent, None);
+    let mut axi = on_air(&air, STATION);
+    let old = AccessPoint { akm: 2, mfp: 0, ..joined.link };
+    assert_eq!(join::rejoin(&mut axi, &old, &c, true, &mut TestEnv::new()).expect("again").link.akm, 2);
+}
+
+/// Certificates are good for a time, so the time of a join has to go on until the next.
+#[test]
+fn the_time_of_a_join_goes_on() {
+    let mut clock = join::Clock::NONE;
+    assert_eq!(clock.now(), 0);
+    // The counter wraps on the way.
+    radio_io::reset();
+    radio_io::with(|m| m.advance(u32::MAX - 1_000_500));
+    clock.set(1_800_000_000);
+    for minute in 1..=60 {
+        radio_io::with(|m| m.advance(60_000));
+        assert_eq!(clock.now(), 1_800_000_000 + 60 * minute);
+    }
+    clock.set(0);
+    assert_eq!(clock.now(), 0);
+}
+
+/// What anybody nearby can send to the phone's own network with a password, before and after the one phone
+/// that is on it has its key.
+#[test]
+fn a_hotspot_takes_only_what_its_phone_encrypted() {
+    const PHONE: [u8; 6] = [2, 9, 9, 9, 9, 9];
+    // A received frame: its cipher (4: CCMP, and it was right), and whether it says it is encrypted.
+    let frame = |cipher: u8, secret: bool, pieces: (u8, u8), body: &[u8]| {
+        let mut p = vec![0u8; 16];
+        (p[3], p[8], p[9]) = (0x40, 1, cipher << 4);
+        p.extend([0x88, 1 | if secret { 0x40 } else { 0 } | pieces.0, 0, 0]);
+        [BSSID, PHONE, BSSID].iter().for_each(|address| p.extend(address));
+        p.extend([pieces.1, 0, 0, 0, 0xaa, 0xaa, 3, 0, 0, 0]);
+        p.extend(body);
+        let size = p.len() as u16;
+        p[..2].copy_from_slice(&size.to_le_bytes());
+        p
+    };
+    let management = |kind: u8, body: &[u8]| {
+        let mut p = vec![0u8; 16];
+        (p[2], p[3]) = (1, 0xe0);
+        p.extend([kind, 0, 0, 0]);
+        [BSSID, PHONE, BSSID].iter().for_each(|address| p.extend(address));
+        p.extend([0, 0]);
+        p.extend(body);
+        let size = p.len() as u16;
+        p[..2].copy_from_slice(&size.to_le_bytes());
+        p
+    };
+    /// Nobody listens to what the hotspot says.
+    struct Quiet;
+    impl radio_io::Air for Quiet {
+        fn management(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+            Vec::new()
+        }
+        fn eapol(&mut self, _: &[u8]) -> Vec<Vec<u8>> {
+            Vec::new()
+        }
+        fn unasked(&mut self) -> Vec<Vec<u8>> {
+            Vec::new()
+        }
+    }
+    radio_io::reset();
+    radio_io::with(|m| m.air = Some(Box::new(Quiet)));
+    let mut axi = Axi::started(BSSID);
+    (axi.ap_mode, axi.ap.wpa2, axi.ap.bssid, axi.ap.channel, axi.ap.ssid_len) = (true, true, BSSID, 1, 4);
+    axi.ap.ssid[..4].copy_from_slice(b"test");
+    let (mut out, mut key) = ([0; 1518], [0; 1536]);
+    let mut hear = |axi: &mut Axi, packet: Vec<u8>| {
+        radio_io::with(|m| m.receive_packet(&packet));
+        axi.ap_poll(&mut out, &mut key).unwrap()
+    };
+    hear(&mut axi, management(0xb0, &[0, 0, 1, 0, 0, 0]));
+    hear(&mut axi, management(0, &[&[0x11, 0, 10, 0, 0, 4][..], b"test", station::RSN].concat()));
+    assert_eq!(axi.client_state, 2, "a phone, of which nothing is known yet");
+    let ip = [&[8, 0, 0x45, 0][..], &[0x41; 40]].concat();
+    // The handshake's packets come as they are. What follows is too short to have a kind, and was read as one more.
+    assert_eq!(hear(&mut axi, frame(0, false, (0, 0), &[0x88, 0x8e, 2, 3, 0, 0])), (0, 4));
+    assert_eq!(hear(&mut axi, frame(0, false, (0, 0), &[])), (0, 0));
+    assert_eq!(hear(&mut axi, frame(0, false, (0, 0), &[8])), (0, 0));
+    assert_eq!(hear(&mut axi, frame(0, false, (0, 0), &ip)), (0, 0));
+    axi.install_ccmp(true, 0, &[7; 16], &[]).unwrap();
+    assert_eq!(hear(&mut axi, frame(4, true, (0, 0), &ip)), (12 + ip.len(), 0));
+    for other in [frame(0, false, (0, 0), &ip), frame(4, false, (0, 0), &ip), frame(2, true, (0, 0), &ip), frame(4, true, (4, 0), &ip), frame(4, true, (0, 1), &ip)] {
+        assert_eq!(hear(&mut axi, other), (0, 0));
+    }
+}
+
 /// What the 4-way handshake tells of a join that fails, and of one that does not.
 #[test]
 fn a_wrong_password_silence_and_a_changed_beacon_are_told_apart() {
@@ -385,6 +497,11 @@ fn a_wrong_password_silence_and_a_changed_beacon_are_told_apart() {
         result
     };
     assert_eq!(join(&|_, _, _| ()), Ok(()));
+    // Packets that anybody nearby can send, which say that they are signed: they are not a wrong password.
+    let mut forged = vec![0x5a; 99];
+    forged[..9].copy_from_slice(&[2, 3, 0, 95, 2, 0x01, 0x8a, 0, 16]);
+    forged[97..].fill(0);
+    assert_eq!(join(&|air, _, _| air.forged = vec![forged.clone(); 5]), Ok(()));
     assert_eq!(join(&|_, _, env| env.psk_key[31] ^= 1), Err(JOIN_AUTH));
     assert_eq!(join(&|air, _, _| air.quiet = true), Err(JOIN_HANDSHAKE_TIMEOUT));
     // Somebody else's beacon promised less than the access point says: its last byte says no protection.

@@ -2,7 +2,7 @@
 use super::handshake::access_point::{self, Step};
 use super::handshake::{Heard, Station};
 use super::keys::{self, Driver};
-use super::{passive_scan::AccessPoint, radio_io, wlan_axi::Axi};
+use super::{join, passive_scan::AccessPoint, radio_io, wlan_axi::Axi};
 use crate::protocol::*;
 use core::slice;
 
@@ -212,19 +212,10 @@ unsafe extern "C" fn radio_l2_recv(p: *mut u8, n: usize) -> i32 {
         }
     }
 }
-/// Unix time from the phone, kept as (seconds, tick at those seconds). The 32-bit tick
-/// counter wraps every few minutes, so `tick_clock` re-anchors it on every loop pass.
-static mut PHONE_CLOCK: Option<(u32, u32)> = None;
-pub fn tick_clock() {
-    unsafe {
-        if let Some((secs, at)) = PHONE_CLOCK {
-            let per_s = ticks_per_ms * 1000;
-            let whole = radio_io::now().wrapping_sub(at) / per_s;
-            if whole > 0 {
-                PHONE_CLOCK = Some((secs + whole, at.wrapping_add(whole * per_s)));
-            }
-        }
-    }
+/// Unix time from the phone. It goes on because the loop calls `tick_clock` on every pass.
+static mut PHONE_CLOCK: join::Clock = join::Clock::NONE;
+pub fn tick_clock() -> u32 {
+    unsafe { (*core::ptr::addr_of_mut!(PHONE_CLOCK)).now() as u32 }
 }
 extern "C" {
     fn station_net_phone_time(out: *mut u32) -> i32;
@@ -235,7 +226,7 @@ pub unsafe fn phone_time() -> bool {
     if station_net_phone_time(&mut secs) != 1 || secs < 1_704_067_200 {
         return false;
     }
-    PHONE_CLOCK = Some((secs, radio_io::now()));
+    (*core::ptr::addr_of_mut!(PHONE_CLOCK)).set(secs.into());
     true
 }
 /// The best Unix time Radio has (0: none): `radio_unix_time`.
@@ -248,8 +239,7 @@ extern "C" fn radio_unix_time() -> u32 {
     if r.op == OK && r.value != 0 {
         return r.value;
     }
-    tick_clock();
-    unsafe { PHONE_CLOCK.map_or(0, |(secs, _)| secs) }
+    tick_clock()
 }
 pub unsafe fn join_ip(dev: *mut Axi) -> bool {
     DEVICE = dev;

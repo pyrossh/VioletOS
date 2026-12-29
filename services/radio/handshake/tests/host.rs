@@ -93,10 +93,41 @@ fn a_driver_that_fails_ends_the_link_for_good() {
     assert_eq!(phone.hear(&mut host.new_group(), &mut driver), Heard::GaveUp);
     driver.broken = false;
     assert_eq!(phone.hear(&mut host.new_group(), &mut driver), Heard::GaveUp);
-    // No random numbers: no keys.
-    let mut driver = Driver { broken: true, ..Driver::default() };
-    assert_eq!(station(Way::Password, &SECRET, false).hear(&mut host.first(), &mut driver), Heard::GaveUp);
-    assert!(driver.sent.is_empty());
+}
+
+/// Anybody can send the first packet, so it ends nothing, not even where the driver has no numbers or no room
+/// for the answer. The access point asks again.
+#[test]
+fn a_first_packet_without_an_answer_ends_nothing() {
+    let (mut phone, mut host, mut driver) = joined(Way::Password);
+    driver.broken = true;
+    host.nonce = [0x66; 32];
+    assert_eq!(phone.hear(&mut host.first(), &mut driver), Heard::Nothing);
+    assert_eq!((driver.sent.len(), driver.drawn), (0, 2), "no answer without a number");
+    driver.broken = false;
+    assert_eq!(phone.hear(&mut host.first(), &mut driver), Heard::Nothing);
+    let mut third = host.hear(&driver.sent.pop().unwrap()).unwrap();
+    // Somebody else's, whose answer found no room: the one that went still counts.
+    driver.broken = true;
+    host.nonce = [0x99; 32];
+    assert_eq!(phone.hear(&mut host.first(), &mut driver), Heard::Nothing);
+    driver.broken = false;
+    assert_eq!(phone.hear(&mut third, &mut driver), Heard::Done);
+    assert_eq!(driver.pairwise.len(), 2);
+}
+
+/// Its own third packet is signed right too, and is no answer.
+#[test]
+fn an_access_point_does_not_answer_itself() {
+    let (mut phone, mut host) = (station(Way::Password, &SECRET, false), AccessPoint::IDLE);
+    let (mut ours, mut theirs) = (Driver::default(), Driver { drawn: 100, ..Driver::default() });
+    host.start(&HOST, &OWN, &SECRET, 0, &mut theirs);
+    phone.hear(&mut theirs.sent.pop().unwrap(), &mut ours);
+    host.hear(&mut ours.sent.pop().unwrap(), 1, &mut theirs);
+    let third = theirs.sent.pop().unwrap();
+    assert!(host.hear(&mut third.clone(), 2, &mut theirs) && host.step == Step::Third && theirs.pairwise.is_empty());
+    phone.hear(&mut third.clone(), &mut ours);
+    assert!(host.hear(&mut ours.sent.pop().unwrap(), 3, &mut theirs) && host.step == Step::Done);
 }
 
 /// Every bit of every packet turned, every length: no panic, and never a key from a packet that was changed.

@@ -146,6 +146,8 @@ pub struct Ap {
     /// More for the handshake's third packet.
     pub extra: Vec<u8>,
     pub quiet: bool,
+    /// Key packets of somebody else's, which are there before its first.
+    pub forged: Vec<Vec<u8>>,
     begun: u8,
     unasked: Vec<Vec<u8>>,
 }
@@ -165,6 +167,7 @@ impl Ap {
             agree: None,
             extra: Vec::new(),
             quiet: false,
+            forged: Vec::new(),
             begun: 0,
             unasked: Vec::new(),
         }))
@@ -223,6 +226,9 @@ impl Ap {
     fn first(&mut self) {
         if !self.quiet && self.begun < 4 {
             self.begun += 1;
+            for packet in std::mem::take(&mut self.forged) {
+                self.unasked.push(self.ethernet(&packet));
+            }
             let packet = self.agree.as_mut().unwrap().first();
             self.unasked.push(self.ethernet(&packet));
         }

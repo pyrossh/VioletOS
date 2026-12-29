@@ -89,13 +89,15 @@ impl AccessPoint {
     }
     /// A packet of kind 0x888e from the phone. False: this handshake failed.
     pub fn hear(&mut self, packet: &mut [u8], now: u32, link: &mut impl Link) -> bool {
-        use frame::{PAIRWISE, SECURE, SIGNED};
+        use frame::{ACK, PAIRWISE, REQUEST, SECURE, SIGNED};
         if matches!(self.step, Step::Idle | Step::Done | Step::Failed) {
             return self.step != Step::Failed;
         }
         let Ok((head, packet)) = frame::read(packet) else { return true };
         self.received = self.received.saturating_add(1);
-        if !(self.from..=self.counter).contains(&head.counter) || head.info & (SIGNED | PAIRWISE) != SIGNED | PAIRWISE {
+        // Not one that asks for an answer: that is its own, which somebody sent back.
+        let kind = head.info & (SIGNED | PAIRWISE | ACK | REQUEST);
+        if !(self.from..=self.counter).contains(&head.counter) || kind != SIGNED | PAIRWISE {
             return true;
         }
         if self.step == Step::First {

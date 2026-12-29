@@ -245,7 +245,8 @@ pub fn ethernet(packet: &[u8], cfg: &Config, client: &[u8; 6], out: &mut [u8]) -
     if f.get(hdr..hdr + 6)? != [0xaa, 0xaa, 3, 0, 0, 0] {
         return None;
     }
-    let payload = f.get(hdr + 6..)?;
+    // At least its kind; the start of a frame in pieces is no frame.
+    let payload = f.get(hdr + 6..).filter(|payload| payload.len() >= 2 && !super::station::in_pieces(f))?;
     let n = 12 + payload.len();
     if n > out.len() {
         return None;

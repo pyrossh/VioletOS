@@ -146,8 +146,8 @@ impl Station {
             data = open;
         }
         let heard = match (is(PAIRWISE), is(SIGNED)) {
-            (true, _) if is(NUMBER) => return Heard::Refused,
-            (true, false) => self.first(head, sign, data, link),
+            (true, _) if is(NUMBER) => Some(Heard::Refused),
+            (true, false) => Some(self.first(head, sign, data, link)),
             (true, true) => self.third(head, sign, data, link),
             (false, true) => self.new_group(head, sign, data, link),
             // The group's keys, from anybody.
@@ -169,12 +169,13 @@ impl Station {
         self.keys.as_ref().is_some_and(|(keys, _)| keys.signed(sign, packet))
     }
 
-    /// The access point's number. Anybody can send that: the keys in use stay until the third packet.
-    fn first(&mut self, head: &Head, sign: Sign, data: &[u8], link: &mut impl Link) -> Option<Heard> {
+    /// The access point's number. Anybody can send that: the keys in use stay until the third packet, and
+    /// nothing in it, nor what becomes of the answer, ends the link.
+    fn first(&mut self, head: &Head, sign: Sign, data: &[u8], link: &mut impl Link) -> Heard {
         use frame::{HEAD, PAIRWISE, SECURE, SIGNED};
         // It may name the secret it means. There is only one here, and with another the third packet fails.
         if Data::read(data).is_none() {
-            return Some(Heard::Nothing);
+            return Heard::Nothing;
         }
         // A first packet that comes again has the same answer, so that a third one to either will do.
         let nonce = match self.nonce {
@@ -182,7 +183,7 @@ impl Station {
             None => {
                 let mut nonce = [0; 32];
                 if !link.random(&mut nonce) {
-                    return None;
+                    return Heard::Nothing;
                 }
                 *self.nonce.insert(nonce)
             }
@@ -193,8 +194,11 @@ impl Station {
         let [ours, more] = &self.ours;
         let size = frame::write(&mut packet, sign as u16 | PAIRWISE | SIGNED | secure, 0, head.counter, &nonce, &[ours.get(), more.get()]);
         keys.sign(sign, &mut packet[..size]);
-        self.next = Some((keys, head.nonce));
-        link.send(&packet[..size]).then_some(Heard::Nothing)
+        // One that did not go counts for nothing: the access point asks again.
+        if link.send(&packet[..size]) {
+            self.next = Some((keys, head.nonce));
+        }
+        Heard::Nothing
     }
 
     /// The access point has the keys, and gives those for everybody.
