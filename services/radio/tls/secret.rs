@@ -9,8 +9,10 @@ impl Random {
             let mut block = [0; 32];
             hmac(Hash::Sha256, &self.0, &[&[0]], &mut block);
             out.copy_from_slice(&block[..out.len()]);
-            let old = self.0;
+            let mut old = self.0;
             hmac(Hash::Sha256, &old, &[&[1]], &mut self.0);
+            super::wipe(&mut old);
+            super::wipe(&mut block);
         }
     }
 }
@@ -32,7 +34,7 @@ pub fn expand(hash: Hash, secret: &[u8], label: &[u8], seed: &[&[u8]], out: &mut
     let (mut chain, mut block) = ([0; 64], [0; 64]);
     let size = code(label, seed, &mut chain);
     for out in out.chunks_mut(size) {
-        let last = chain;
+        let mut last = chain;
         let mut own = key.clone();
         own.update(&last[..size]);
         own.update(label);
@@ -40,6 +42,7 @@ pub fn expand(hash: Hash, secret: &[u8], label: &[u8], seed: &[&[u8]], out: &mut
         own.finish(&mut block);
         out.copy_from_slice(&block[..out.len()]);
         code(&last[..size], &[], &mut chain);
+        super::wipe(&mut last);
     }
     super::wipe(&mut chain);
     super::wipe(&mut block);

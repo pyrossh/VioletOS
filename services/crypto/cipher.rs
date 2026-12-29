@@ -90,7 +90,9 @@ impl Gcm {
         let aes = Aes::new(key)?;
         let mut zero = [0; 16];
         aes.encrypt(&mut zero);
-        Some(Self { aes, hash: GHash::new(&zero.into()) })
+        let hash = GHash::new(&zero.into());
+        crate::wipe(&mut zero);
+        Some(Self { aes, hash })
     }
     fn count(&self, nonce: &[u8; 12], number: u32) -> Block {
         let mut block = [0; 16];

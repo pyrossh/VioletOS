@@ -51,7 +51,7 @@ def certificates():
     """An authority `root` and what it signed, others that it did not, and clients' own: each as .pem and .der, its
     key as .key, .key.der (as SEC 1 or PKCS #1) and .pkcs8.der."""
     done = PKI / "done"
-    if done.exists() and time.time() - done.stat().st_mtime < 5 * 86400:
+    if done.exists() and time.time() - done.stat().st_mtime < 5 * 86400 and done.stat().st_mtime > Path(__file__).stat().st_mtime:
         return
     shutil.rmtree(PKI, ignore_errors=True)
     PKI.mkdir(parents=True)
@@ -64,8 +64,9 @@ def certificates():
     old = libre()
 
     def key(name, kind):
+        bits, kind = {"rsa1024": ("1024", "rsa")}.get(kind, ("2048", kind))
         if kind == "rsa":
-            sh("openssl", "genrsa", "-out", PKI / f"{name}.key", "2048")
+            sh("openssl", "genrsa", "-out", PKI / f"{name}.key", bits)
         else:
             sh("openssl", "ecparam", "-name", kind, "-genkey", "-noout", "-out", PKI / f"{name}.key")
         sh("openssl", "rsa" if kind == "rsa" else "ec", "-in", PKI / f"{name}.key", *(["-traditional"] if kind == "rsa" and not old else []),
@@ -99,7 +100,7 @@ def certificates():
     signed("rsa", "rsa", "root", server.format(HOST))
     signed("child", small, "rsa", server.format(HOST))
     signed("last", small, "root", authority.format(",pathlen:1"), "-sha512")
-    signed("below", small, "last", authority.format(",pathlen:0"), "-sha1")
+    signed("below", small, "last", authority.format(",pathlen:0"))
     signed("deep", small, "below", server.format(HOST), "-sha224")
     signed("under", small, "below", authority.format(""))
     signed("deeper", small, "under", server.format(HOST))
@@ -107,6 +108,17 @@ def certificates():
     signed("unknown", small, "stranger", server.format(HOST))
     signed("forged", small, "impostor", server.format(HOST))
     signed("strange", small, "root", server.format(HOST) + "1.2.3.4=critical,ASN1:UTF8String:what\n")
+    # What a careful authority would not sign with, or for.
+    signed("old", small, "root", server.format(HOST), "-sha1")
+    signed("oldec", small, "between", server.format(HOST), "-sha1")
+    signed("short", "rsa1024", "root", server.format(HOST))
+    # Authorities for other names only, and for people only: neither says that it is critical.
+    signed("branch", small, "root", authority.format("") + "nameConstraints=permitted;DNS:branch.test\n")
+    signed("abroad", small, "branch", server.format(HOST))
+    signed("people", small, "root", authority.format("") + "extendedKeyUsage=clientAuth\n")
+    signed("person", small, "people", server.format(HOST))
+    signed("servers", small, "root", authority.format("") + "extendedKeyUsage=clientAuth,serverAuth\n")
+    signed("server", small, "servers", server.format(HOST))
     signed("star", small, "root", "subjectAltName=DNS:*.wild.test,DNS:exact.test\n")
     signed("client-ec", small, "root", client, subject="phone")
     signed("client-p384", "secp384r1", "root", client, subject="phone")

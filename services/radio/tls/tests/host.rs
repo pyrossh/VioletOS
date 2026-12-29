@@ -61,7 +61,7 @@ fn every_suite_with_every_choice() {
             (Curve::P256, Hash::Sha256, true, None),
             (Curve::P384, Hash::Sha384, false, Some("client-ec")),
             (Curve::P256, Hash::Sha512, true, Some("client-rsa")),
-            (Curve::P384, Hash::Sha1, true, Some("client-p384")),
+            (Curve::P384, Hash::Sha224, true, Some("client-p384")),
         ] {
             let mut server = server(suite.exchange == Exchange::Signed(BY_ECDSA));
             (server.curve, server.hash, server.extended) = (curve, hash, extended);
@@ -182,6 +182,14 @@ fn certificates_that_do_not_count() {
     assert_eq!(check(&["rsa"], HOST, now() + 10 * 86_400), Err(alert::CERTIFICATE_EXPIRED));
     assert_eq!(check(&["rsa"], HOST, now() - 10 * 86_400), Err(alert::CERTIFICATE_EXPIRED));
     assert_eq!(check(&[], HOST, now()), Err(alert::DECODE_ERROR));
+    // Signed with SHA-1, by either kind of key, and a key that is too short
+    assert_eq!(check(&["old"], HOST, now()), Err(alert::UNKNOWN_CA));
+    assert_eq!(check(&["oldec", "between"], HOST, now()), Err(alert::BAD_CERTIFICATE));
+    assert_eq!(check(&["short"], HOST, now()), Err(alert::BAD_CERTIFICATE));
+    // Under an authority that may sign for other names, or not for servers
+    assert_eq!(check(&["abroad", "branch"], HOST, now()), Err(alert::UNSUPPORTED_CERTIFICATE));
+    assert_eq!(check(&["person", "people"], HOST, now()), Err(alert::BAD_CERTIFICATE));
+    assert_eq!(check(&["server", "servers"], HOST, now()), Ok(true));
     // One part of a name for the star
     for (host, good) in [("a.wild.test", true), ("A.Wild.Test", true), ("a.b.wild.test", false), ("wild.test", false), (".wild.test", false), ("star", false), ("exact.test", true)] {
         assert_eq!(check(&["star"], host, now()).is_ok(), good, "{host}");
@@ -190,6 +198,30 @@ fn certificates_that_do_not_count() {
     assert!(check(&["wrongname"], "wrongname", now()).is_err() && check(&["client-rsa"], "phone", now()).is_ok());
     // No authority: a server's own, and what is none
     assert!(Anchor::new(&file("rsa.der")).is_none() && Anchor::new(&root[1..]).is_none() && Anchor::new(&[&root[..], &[0]].concat()).is_none());
+}
+
+/// It never said that it takes SHA-1 for what proves the server's key.
+#[test]
+fn a_server_that_signs_with_sha1() {
+    let (root, mut buffers) = (file("root.der"), Box::new(Buffers::new()));
+    for ec in [true, false] {
+        let mut server = server(ec);
+        server.hash = Hash::Sha1;
+        let mut session = Session::new(&mut buffers, asked(&root, &SUITES[usize::from(!ec)..], None), &[9; 32]).unwrap();
+        talk(&mut session, &mut server, |_| {});
+        assert!(!session.established() && !server.up && session.error() == i32::from(alert::ILLEGAL_PARAMETER), "{ec}");
+    }
+}
+
+/// What a server says after a fatal alert does not make it a good end.
+#[test]
+fn nothing_after_a_fatal_alert() {
+    let (root, mut buffers, mut server) = (file("root.der"), Box::new(Buffers::new()), server(true));
+    let mut session = Session::new(&mut buffers, asked(&root, &SUITES, None), &[9; 32]).unwrap();
+    talk(&mut session, &mut server, |_| {});
+    server.say(tls::ALERT, &[2, alert::INTERNAL_ERROR, 1, alert::CLOSE_NOTIFY]);
+    talk(&mut session, &mut server, |_| {});
+    assert!(session.ended() && !session.closed() && session.error() == 256 + i32::from(alert::INTERNAL_ERROR));
 }
 
 /// Nothing that is cut off or changed gets through, and nothing panics.

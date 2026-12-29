@@ -72,6 +72,8 @@ use message::*;
 /// How a handshake names what makes signatures.
 pub const BY_RSA: u8 = 1;
 pub const BY_ECDSA: u8 = 3;
+/// What a server may sign with, the best first. Not SHA-1 (RFC 9155).
+const SIGNED_WITH: [Hash; 4] = [Hash::Sha256, Hash::Sha384, Hash::Sha512, Hash::Sha224];
 /// Extensions of a hello.
 const SERVER_NAME: u16 = 0;
 const GROUPS: u16 = 10;
@@ -462,7 +464,7 @@ impl<'a> Session<'a> {
             to.extension(POINT_FORMATS, |to| to.put(&[1, 0]));
             to.extension(SIGNATURES, |to| {
                 to.sized(|to| {
-                    for hash in [Hash::Sha256, Hash::Sha384, Hash::Sha512, Hash::Sha224, Hash::Sha1] {
+                    for hash in SIGNED_WITH {
                         to.put(&[hash_number(hash), BY_ECDSA, hash_number(hash), BY_RSA]);
                     }
                 })
@@ -505,7 +507,8 @@ impl<'a> Session<'a> {
     }
     fn content(&mut self, kind: u8, content: &[u8]) -> Result<(), Alert> {
         match kind {
-            ALERT => return content.chunks(2).try_for_each(|one| self.alert(one)),
+            // After the first that ends it no other counts.
+            ALERT => return content.chunks(2).try_for_each(|one| if self.ended() { Ok(()) } else { self.alert(one) }),
             HANDSHAKE if self.next == Next::Data => {
                 // It may ask for a new handshake at any time, and gets none.
                 if content.is_empty() || content.len() % 4 != 0 || content.iter().any(|&byte| byte != HELLO_REQUEST) {
@@ -706,7 +709,8 @@ impl<'a> Session<'a> {
         let (hash, kind) = (fields.number(1)? as u8, fields.number(1)? as u8);
         let signature = fields.sized(2)?;
         fields.end()?;
-        let hash = hash_of(hash).filter(|_| self.suite.exchange == Exchange::Signed(kind)).ok_or(alert::ILLEGAL_PARAMETER)?;
+        let fits = |hash: &Hash| SIGNED_WITH.contains(hash) && self.suite.exchange == Exchange::Signed(kind);
+        let hash = hash_of(hash).filter(fits).ok_or(alert::ILLEGAL_PARAMETER)?;
         let (mut hasher, mut digest) = (Hasher::new(hash), [0; 64]);
         [&self.client[..], &self.server, about].into_iter().for_each(|piece| hasher.update(piece));
         let size = hasher.finish(&mut digest);

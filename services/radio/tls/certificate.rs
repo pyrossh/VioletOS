@@ -4,6 +4,8 @@ use super::der::{Der, BITS, BYTES, LIST, NAME, NUMBER, SET};
 use super::{alert, Alert};
 use crypto::{Curve, Hash, RsaPublic};
 
+/// The shortest RSA key that counts, in bytes. A shorter one is within reach of who can pay for it.
+const LEAST: usize = 2048 / 8;
 /// rsaEncryption, and before their last byte the signatures with RSA (1.2.840.113549.1.1).
 pub const RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
 /// id-ecPublicKey, and the two curves.
@@ -37,7 +39,7 @@ impl<'a> PublicKey<'a> {
                 let mut key = whole.inside(LIST)?;
                 let (modulus, exponent) = (key.number()?, key.number()?);
                 key.end().and(whole.end())?;
-                Some(Self::Rsa { modulus, exponent })
+                (modulus.len() >= LEAST).then_some(Self::Rsa { modulus, exponent })
             }
             EC => {
                 let curve = curve(kind.take(NAME)?)?;
@@ -86,7 +88,7 @@ pub struct Certificate<'a> {
     usage: Option<u8>,
     /// The other names (subjectAltName).
     names: Option<Der<'a>>,
-    /// Whether it may be a server's (extendedKeyUsage).
+    /// Whether it may be a server's, or an authority's that signs for servers (extendedKeyUsage).
     pub server: bool,
     /// Something in it that must be understood is not.
     strange: bool,
@@ -191,6 +193,12 @@ impl<'a> Certificate<'a> {
                 self.strange |= critical && !only_where(value).unwrap_or(false);
                 return Some(());
             }
+            // nameConstraints: which names an authority may sign for. They need not be marked as critical, and
+            // are not read here, so nothing under such an authority counts.
+            [0x55, 0x1d, 30] => {
+                self.strange = true;
+                return Some(());
+            }
             _ => {
                 self.strange |= critical;
                 return Some(());
@@ -198,12 +206,12 @@ impl<'a> Certificate<'a> {
         }
         value.end()
     }
+    /// Not with SHA-1: two certificates with the same one can be made (RFC 9155).
     fn signed_by(&self, key: &PublicKey) -> bool {
         let mut algorithm = Der(self.algorithm);
         let Some(name) = algorithm.take(NAME) else { return false };
         let hash = match (key, name.split_last()) {
             (PublicKey::Rsa { .. }, Some((which, family))) if family == &RSA[..8] => match which {
-                5 => Hash::Sha1,
                 14 => Hash::Sha224,
                 11 => Hash::Sha256,
                 12 => Hash::Sha384,
@@ -211,7 +219,6 @@ impl<'a> Certificate<'a> {
                 _ => return false,
             },
             (PublicKey::Ec(..), _) => match name.strip_prefix(ECDSA) {
-                Some([1]) => Hash::Sha1,
                 Some([3, 1]) => Hash::Sha224,
                 Some([3, 2]) => Hash::Sha256,
                 Some([3, 3]) => Hash::Sha384,
@@ -339,7 +346,7 @@ pub fn check<'a>(mut chain: &'a [u8], anchor: &Anchor, host: &[u8], unix: u64) -
         }
         let above = next(&mut chain)?.filter(|above| above.subject == last.issuer).ok_or(alert::UNKNOWN_CA)?;
         above.good(now)?;
-        if above.authority.is_none_or(|most| most < between) || !above.may(SIGNS_CERTIFICATES) || !last.signed_by(&above.key) {
+        if above.authority.is_none_or(|most| most < between) || !above.may(SIGNS_CERTIFICATES) || !above.server || !last.signed_by(&above.key) {
             return Err(alert::BAD_CERTIFICATE);
         }
         // One that an authority gave itself, for a new key, does not count.
